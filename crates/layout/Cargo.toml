@@ -1,0 +1,13 @@
+[package]
+name = "starfish_layout"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+starfish_dom = { path = "../dom" }
+starfish_style = { path = "../style" }
+
+[dev-dependencies]
+starfish_html = { path = "../html" }
+starfish_css = { path = "../css" }

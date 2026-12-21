@@ -1,0 +1,13 @@
+starfish-rattle
+
+Code under crates/ is ported from starfish-rs (https://github.com/bwikbs/starfish-rs),
+MIT License, Copyright (c) 2026 bwikbs.
+
+crates/glyph follows fontdue 0.9.3, MIT License, Copyright (c) 2019 Joe C (mooman219).
+crates/ttf follows the outline order of ttf-parser 0.25, MIT OR Apache-2.0,
+Copyright (c) 2018 Yevhenii Reizner.
+crates/otl follows the lookup order of rustybuzz 0.20, MIT License,
+Copyright (c) HarfBuzz developers.
+
+tests/golden/demo.png and docs/examples/demo.html come from starfish-rs.
+The DejaVu fonts are read from the system and are not distributed here.
