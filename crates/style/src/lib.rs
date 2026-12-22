@@ -89,7 +89,8 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                     let mut style = parent.inherit_from();
                     let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
-                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, &mut style);
+                    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
+                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, in_flex, &mut style);
                     (matcher.marks(&hits), style)
                 }
             };

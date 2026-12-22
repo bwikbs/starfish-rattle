@@ -660,6 +660,27 @@ fn decorations_stop_at_floats_positioned_boxes_and_atomic_inlines() {
     }
 }
 
+/// A flex item is a block, whatever its `display`.
+#[test]
+fn decorations_go_into_flex_items() {
+    for parent in ["flex", "inline-flex"] {
+        for (css, goes_on) in [
+            ("display: inline-block", true),
+            ("display: inline-flex", true),
+            ("display: inline", true),
+            ("float: left", false),
+            ("position: absolute", false),
+            ("position: fixed; display: inline-block", false),
+        ] {
+            let css = format!("p {{ display: {parent}; text-decoration: underline }} i {{ {css} }}");
+            assert_eq!(decorations("<p><i>x", &css).len(), usize::from(goes_on), "{css}");
+        }
+        // It is no item itself, but in one.
+        let css = format!("p {{ display: {parent}; text-decoration: underline }} i {{ display: inline-block }}");
+        assert_eq!(decorations("<p><b><i>x", &css), []);
+    }
+}
+
 /// Each of these has a list of its own, as long as all the boxes around it without a limit.
 #[test]
 fn deep_decorations_are_limited() {

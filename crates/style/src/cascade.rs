@@ -56,11 +56,13 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 
 /// Cascade the declarations of `matched_rules`, given by their index in
 /// `rules` and their specificity, onto `style`, seeded by inheritance/initial.
+/// `in_flex` is whether the parent is a flex container.
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
     ctx: EmContext,
     families: &mut FontFamilies,
+    in_flex: bool,
     style: &mut ComputedStyle,
 ) {
     let mut matched: Vec<MatchedDecl> = Vec::new();
@@ -109,9 +111,14 @@ pub(crate) fn cascade(
             apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
         }
     }
+    finish(style, border_color, &pending, in_flex);
+}
+
+/// What needs the final values of other properties.
+fn finish(style: &mut ComputedStyle, border_color: Option<Rgba>, pending: &Pending, in_flex: bool) {
     finish_borders(style, border_color);
-    effects::finish(style, &pending);
-    finish_decorations(style);
+    effects::finish(style, pending);
+    finish_decorations(style, in_flex);
 }
 
 /// The most boxes whose lines one text can have.
@@ -120,11 +127,11 @@ pub(crate) fn cascade(
 const MAX_DECORATIONS: usize = 32;
 
 /// `style.decorations` starts as the parent's. They do not go into a float, an absolutely positioned
-/// box or an atomic inline (CSS Text Decoration 3 §2.1).
-fn finish_decorations(style: &mut ComputedStyle) {
+/// box or an atomic inline (CSS Text Decoration 3 §2.1). A flex item is no atomic inline, as it is a block.
+fn finish_decorations(style: &mut ComputedStyle, in_flex: bool) {
     if style.float != Float::None
         || matches!(style.position, Position::Absolute | Position::Fixed)
-        || matches!(style.display, Display::InlineBlock | Display::InlineFlex)
+        || (!in_flex && matches!(style.display, Display::InlineBlock | Display::InlineFlex))
     {
         style.decorations = None;
     }
@@ -161,6 +168,7 @@ fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computed::{BoxShadow, TextDecorationLine};
     use starfish_css::parse_stylesheet;
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
@@ -175,7 +183,20 @@ mod tests {
         let mut style = ComputedStyle::initial();
         let rules = place_rules(&sheets);
         let same = Specificity { a: 0, b: 0, c: 1 };
-        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), &mut style);
+        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), false, &mut style);
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
+    }
+
+    #[test]
+    fn what_waits_for_the_color_gets_it() {
+        let (color, other) = (Rgba { r: 1, g: 2, b: 3, a: 4 }, Rgba { r: 5, g: 6, b: 7, a: 8 });
+        let mut style = ComputedStyle::initial();
+        style.color = color;
+        style.text_decoration_line = TextDecorationLine::UNDERLINE;
+        style.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other });
+        finish(&mut style, None, &Pending { shadow_is_current_color: true }, false);
+        assert_eq!(style.border_color, color);
+        assert_eq!(style.box_shadow.map(|s| s.color), Some(color));
+        assert_eq!(style.decorations.map(|d| d[0].color), Some(color));
     }
 }
