@@ -301,6 +301,25 @@ mod tests {
     }
 
     #[test]
+    fn one_auto_margin_takes_what_is_left() {
+        for (css, left, right) in [
+            ("width:100px;margin:0 20px 0 auto", 180.0, 20.0),
+            ("width:100px;margin:0 auto 0 20px", 20.0, 180.0),
+            // Too wide: `auto` is 0, and the right margin takes the overflow.
+            ("width:400px;margin:0 20px 0 auto", 0.0, -100.0),
+            ("width:400px;margin:0 auto", 0.0, -100.0),
+        ] {
+            let (doc, t) = build(
+                "<div id='a'>x</div>",
+                &format!("body{{margin:0}} #a{{{css}}}"),
+            );
+            let tree = layout(&doc, &t, 300.0, &DefaultMeasurer);
+            let d = by_id(&tree, &doc, "a").dimensions;
+            assert_eq!((d.margin.left, d.margin.right), (left, right), "{css}");
+        }
+    }
+
+    #[test]
     fn smoke_page_has_height_and_ordering() {
         let html = "<html><body>\
             <h1 id='h'>Hello</h1>\
@@ -368,6 +387,54 @@ mod tests {
                 "<div id=a></div><div id=b></div><div id=c></div>",
             ),
             [(8.0, 10.0), (14.0, 0.0), (14.0, 10.0)]
+        );
+    }
+
+    #[test]
+    fn the_margins_of_an_empty_block_meet_unless_something_is_under_it() {
+        let html = "<div id=a><div id=b></div></div><p id=c>x</p>";
+        for (css, want) in [
+            ("height:0", [(30.0, 0.0), (30.0, 0.0), (30.0, 10.0)]),
+            (
+                "border-style:solid;border-width:0 0 5px",
+                [(20.0, 5.0), (20.0, 5.0), (55.0, 10.0)],
+            ),
+            (
+                "padding-bottom:5px",
+                [(20.0, 5.0), (20.0, 5.0), (55.0, 10.0)],
+            ),
+        ] {
+            let css = format!("#b{{margin:20px 0 30px;{css}}}");
+            assert_eq!(tops(&css, html), want, "{css}");
+        }
+    }
+
+    #[test]
+    fn what_is_under_the_last_child_keeps_its_margin_inside() {
+        let html = "<div id=a><p id=b>x</p></div><div id=c>x</div>";
+        for (css, want) in [
+            (
+                "border-style:solid;border-width:0 0 5px",
+                [(16.0, 31.0), (16.0, 10.0), (47.0, 10.0)],
+            ),
+            (
+                "padding-bottom:5px",
+                [(16.0, 31.0), (16.0, 10.0), (47.0, 10.0)],
+            ),
+            ("height:12px", [(16.0, 12.0), (16.0, 10.0), (28.0, 10.0)]),
+        ] {
+            assert_eq!(tops(&format!("#a{{{css}}}"), html), want, "{css}");
+        }
+    }
+
+    #[test]
+    fn percentage_margins_are_of_the_width_of_the_parent() {
+        assert_eq!(
+            tops(
+                "#a{width:100px} #b{margin-top:50%}",
+                "<div id=a><div id=b>x</div></div>"
+            ),
+            [(50.0, 10.0), (50.0, 10.0)]
         );
     }
 
