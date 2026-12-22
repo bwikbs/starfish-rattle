@@ -177,10 +177,21 @@ mod tests {
         // 3 wide: the half is the mean of all three. (200 * 255 + 100 * 51) / 306 = 183.3.
         let (w, h, half) = half(3, 1, &[200, 0, 0, 255, 100, 0, 0, 51, 0, 77, 0, 0]);
         assert_eq!((w, h, half), (1, 1, vec![183, 0, 0, 102]));
-        // A thin image that is a third as wide starts from the half, one that is not from itself.
-        let thin = image(8, 2, &[RED, BLUE].repeat(8));
-        assert_eq!(stretched(&thin, 3, 1).len(), 3);
-        assert_eq!(stretched(&thin, 4, 1), [[127, 0, 127]; 4]);
+        // 3 and 5 high: the last row takes what is left over.
+        let gray = |v: u8| [v, v, v, 255];
+        assert_eq!(super::half(1, 3, &[gray(0), gray(30), gray(90)].concat()).2, gray(40));
+        let five = [gray(0), gray(10), gray(20), gray(60), gray(100)].concat();
+        assert_eq!(super::half(1, 5, &five).2, [gray(5), gray(60)].concat());
+    }
+
+    #[test]
+    fn a_half_has_to_be_large_enough_both_ways() {
+        let stripes = image(8, 8, &[RED, BLUE].repeat(32));
+        assert_eq!(stretched(&stripes, 4, 4), [[127, 0, 127]; 16]);
+        // Enough across but not down, and the other way round: from the image itself.
+        assert_eq!(stretched(&stripes, 2, 5), [[128, 0, 128]; 10]);
+        let rows: Vec<[u8; 4]> = (0..64).map(|i| if i / 8 % 2 == 0 { RED } else { BLUE }).collect();
+        assert_eq!(stretched(&image(8, 8, &rows), 5, 2), [[128, 0, 128]; 10]);
     }
 
     #[test]
