@@ -1,0 +1,707 @@
+// Ported from starfish-rs crates/html/src/tokenizer.rs @ 31d09d3, raw text modes @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
+//! Character-driven HTML tokenizer (pragmatic subset of the WHATWG spec).
+//!
+//! Tokens are pulled one at a time via [`Tokenizer::next_token`]. Tag and
+//! attribute names are lowercased before emission; `Character` is emitted per
+//! character (the tree builder coalesces runs into Text nodes).
+
+use starfish_dom::Attr;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Token {
+    Doctype {
+        name: String,
+    },
+    StartTag {
+        name: String,
+        attrs: Vec<Attr>,
+        self_closing: bool,
+    },
+    EndTag {
+        name: String,
+    },
+    Character(char),
+    Comment(String),
+    Eof,
+}
+
+/// What the text after a start tag is. `RawText` (script/style) is literal;
+/// `RcData` (textarea/title) also decodes character references. In both, `<`
+/// is text except in the matching end tag.
+#[derive(PartialEq, Eq)]
+enum TokenizerMode {
+    Data,
+    RawText,
+    RcData,
+}
+
+pub struct Tokenizer<'a> {
+    input: &'a str,
+    pos: usize,
+    mode: TokenizerMode,
+    /// Lowercased name of the end tag that leaves `RawText`/`RcData`.
+    mode_end_tag: String,
+}
+
+impl<'a> Tokenizer<'a> {
+    pub fn new(input: &'a str) -> Tokenizer<'a> {
+        Tokenizer {
+            input,
+            pos: 0,
+            mode: TokenizerMode::Data,
+            mode_end_tag: String::new(),
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.input[self.pos..].chars().next()
+    }
+
+    /// Consume and return the next char, advancing `pos` by its UTF-8 length.
+    fn next_char(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+
+    /// Pull the next token. Returns `Token::Eof` at end (idempotent).
+    pub fn next_token(&mut self) -> Token {
+        if self.mode == TokenizerMode::Data {
+            // Empty end tags `</>` are ignored: in a loop, as input can hold any number.
+            while self.input[self.pos..].starts_with("</>") {
+                self.pos += 3;
+            }
+        } else if self.at_close_tag() {
+            self.mode = TokenizerMode::Data;
+        }
+
+        let Some(c) = self.next_char() else {
+            return Token::Eof;
+        };
+        if c == '<' && self.mode == TokenizerMode::Data {
+            self.tag_open()
+        } else if c == '&' && self.mode != TokenizerMode::RawText {
+            Token::Character(self.consume_char_reference())
+        } else {
+            Token::Character(c)
+        }
+    }
+
+    /// True if the text at `pos` is `</` + `mode_end_tag` (ASCII
+    /// case-insensitive) followed by a name boundary (whitespace, `/`, `>`, EOF).
+    fn at_close_tag(&self) -> bool {
+        let Some(after) = self.input[self.pos..].strip_prefix("</") else {
+            return false;
+        };
+        // `get` fails where a multibyte char straddles the name's length.
+        let len = self.mode_end_tag.len();
+        let (Some(name), Some(rest)) = (after.get(..len), after.get(len..)) else {
+            return false;
+        };
+        name.eq_ignore_ascii_case(&self.mode_end_tag)
+            && match rest.chars().next() {
+                None => true,
+                Some(c) => c.is_ascii_whitespace() || c == '/' || c == '>',
+            }
+    }
+
+    /// After `<`.
+    fn tag_open(&mut self) -> Token {
+        match self.peek() {
+            Some('/') => {
+                self.next_char();
+                self.end_tag_open()
+            }
+            Some('!') => {
+                self.next_char();
+                self.markup_declaration_open()
+            }
+            Some(c) if c.is_ascii_alphabetic() => self.tag_name(false),
+            _ => Token::Character('<'),
+        }
+    }
+
+    /// After `</`.
+    fn end_tag_open(&mut self) -> Token {
+        match self.peek() {
+            Some(c) if c.is_ascii_alphabetic() => self.tag_name(true),
+            _ => self.bogus_comment(),
+        }
+    }
+
+    /// Accumulate a tag name and any attributes; emit the start/end tag.
+    fn tag_name(&mut self, end: bool) -> Token {
+        let mut name = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() || c == '/' || c == '>' {
+                break;
+            }
+            name.push(c.to_ascii_lowercase());
+            self.next_char();
+        }
+
+        let mut attrs: Vec<Attr> = Vec::new();
+        let mut self_closing = false;
+
+        loop {
+            self.skip_whitespace();
+            match self.peek() {
+                None => break,
+                Some('>') => {
+                    self.next_char();
+                    break;
+                }
+                Some('/') => {
+                    self.next_char();
+                    // self-closing if followed by '>'
+                    self.skip_whitespace();
+                    if self.peek() == Some('>') {
+                        self.next_char();
+                        self_closing = true;
+                        break;
+                    }
+                    // stray '/': reconsume as before-attribute-name
+                    continue;
+                }
+                Some(_) => {
+                    let attr = self.attribute();
+                    // duplicate attributes: first wins
+                    if !attr.name.is_empty() && !attrs.iter().any(|a| a.name == attr.name) {
+                        attrs.push(attr);
+                    }
+                }
+            }
+        }
+
+        if end {
+            Token::EndTag { name }
+        } else {
+            if !self_closing {
+                match name.as_str() {
+                    "script" | "style" => {
+                        self.mode = TokenizerMode::RawText;
+                        self.mode_end_tag = name.clone();
+                    }
+                    "textarea" | "title" => {
+                        self.mode = TokenizerMode::RcData;
+                        self.mode_end_tag = name.clone();
+                    }
+                    _ => {}
+                }
+            }
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            }
+        }
+    }
+
+    /// Parse a single attribute starting at a name char. Leaves `pos` at the
+    /// char after the value (or after the name for valueless attrs).
+    fn attribute(&mut self) -> Attr {
+        let mut name = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() || c == '=' || c == '/' || c == '>' {
+                break;
+            }
+            name.push(c.to_ascii_lowercase());
+            self.next_char();
+        }
+
+        self.skip_whitespace();
+        if self.peek() != Some('=') {
+            // valueless attribute
+            return Attr {
+                name,
+                value: String::new(),
+            };
+        }
+        self.next_char(); // consume '='
+        self.skip_whitespace();
+
+        let value = match self.peek() {
+            Some('"') => {
+                self.next_char();
+                self.attribute_value_quoted('"')
+            }
+            Some('\'') => {
+                self.next_char();
+                self.attribute_value_quoted('\'')
+            }
+            Some('>') | None => String::new(),
+            Some(_) => self.attribute_value_unquoted(),
+        };
+
+        Attr { name, value }
+    }
+
+    fn attribute_value_quoted(&mut self, quote: char) -> String {
+        let mut value = String::new();
+        while let Some(c) = self.peek() {
+            if c == quote {
+                self.next_char();
+                break;
+            }
+            if c == '&' {
+                self.next_char();
+                value.push(self.consume_char_reference());
+            } else {
+                value.push(c);
+                self.next_char();
+            }
+        }
+        value
+    }
+
+    fn attribute_value_unquoted(&mut self) -> String {
+        let mut value = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() || c == '>' {
+                break;
+            }
+            if c == '&' {
+                self.next_char();
+                value.push(self.consume_char_reference());
+            } else {
+                value.push(c);
+                self.next_char();
+            }
+        }
+        value
+    }
+
+    /// After `<!`: dispatch to comment, doctype, or bogus comment.
+    fn markup_declaration_open(&mut self) -> Token {
+        if self.input[self.pos..].starts_with("--") {
+            self.pos += 2;
+            self.comment()
+        } else if self.input[self.pos..]
+            .get(..7)
+            .map(|s| s.eq_ignore_ascii_case("doctype"))
+            .unwrap_or(false)
+        {
+            self.pos += 7;
+            self.doctype()
+        } else {
+            self.bogus_comment()
+        }
+    }
+
+    /// `<!-- ... -->`; accumulate until `-->` (or EOF).
+    fn comment(&mut self) -> Token {
+        let mut data = String::new();
+        loop {
+            if self.input[self.pos..].starts_with("-->") {
+                self.pos += 3;
+                break;
+            }
+            match self.next_char() {
+                Some(c) => data.push(c),
+                None => break, // unterminated at EOF
+            }
+        }
+        Token::Comment(data)
+    }
+
+    /// Accumulate until `>` (or EOF); used for `<!`-junk and `</`-junk.
+    fn bogus_comment(&mut self) -> Token {
+        let mut data = String::new();
+        while let Some(c) = self.peek() {
+            if c == '>' {
+                self.next_char();
+                break;
+            }
+            data.push(c);
+            self.next_char();
+        }
+        Token::Comment(data)
+    }
+
+    /// After `<!doctype`: read a name, discard the rest until `>`.
+    fn doctype(&mut self) -> Token {
+        self.skip_whitespace();
+        let mut name = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() || c == '>' {
+                break;
+            }
+            name.push(c.to_ascii_lowercase());
+            self.next_char();
+        }
+        // discard the rest up to '>'
+        while let Some(c) = self.peek() {
+            self.next_char();
+            if c == '>' {
+                break;
+            }
+        }
+        Token::Doctype { name }
+    }
+
+    fn skip_whitespace(&mut self) {
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() {
+                self.next_char();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Consume a character reference, the `&` already having been consumed.
+    /// Returns the decoded char; on no match, returns a literal `&` and leaves
+    /// the scan position unchanged (lenient).
+    fn consume_char_reference(&mut self) -> char {
+        let rest = &self.input[self.pos..];
+
+        if let Some(after) = rest.strip_prefix('#') {
+            // numeric reference
+            let (is_hex, digits_start) = if after.starts_with(['x', 'X']) {
+                (true, 1)
+            } else {
+                (false, 0)
+            };
+            let body = &after[digits_start..];
+            let end = if is_hex {
+                body.find(|c: char| !c.is_ascii_hexdigit())
+            } else {
+                body.find(|c: char| !c.is_ascii_digit())
+            }
+            .unwrap_or(body.len());
+
+            if end == 0 || !body[end..].starts_with(';') {
+                return '&'; // malformed: literal '&'
+            }
+            let radix = if is_hex { 16 } else { 10 };
+            let code = u32::from_str_radix(&body[..end], radix).ok();
+            // advance past `#`, optional x, digits, and `;`
+            self.pos += 1 + digits_start + end + 1;
+            let ch = code
+                .and_then(char::from_u32)
+                .filter(|c| *c != '\0')
+                .unwrap_or('\u{FFFD}');
+            return ch;
+        }
+
+        // named reference (minimal set)
+        for (name, ch) in NAMED_REFS {
+            if rest.starts_with(name) {
+                self.pos += name.len();
+                return *ch;
+            }
+        }
+
+        '&'
+    }
+}
+
+const NAMED_REFS: &[(&str, char)] = &[
+    ("amp;", '&'),
+    ("lt;", '<'),
+    ("gt;", '>'),
+    ("quot;", '"'),
+    ("apos;", '\''),
+    ("nbsp;", '\u{00A0}'),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(s: &str) -> Vec<Token> {
+        let mut t = Tokenizer::new(s);
+        let mut out = Vec::new();
+        loop {
+            let tok = t.next_token();
+            let done = tok == Token::Eof;
+            out.push(tok);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn attr(name: &str, value: &str) -> Attr {
+        Attr {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn plain_text() {
+        assert_eq!(
+            tokens("Hi"),
+            vec![Token::Character('H'), Token::Character('i'), Token::Eof]
+        );
+    }
+
+    #[test]
+    fn start_tag_with_attr() {
+        assert_eq!(
+            tokens(r#"<div class="a">"#),
+            vec![
+                Token::StartTag {
+                    name: "div".into(),
+                    attrs: vec![attr("class", "a")],
+                    self_closing: false,
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn self_closing() {
+        assert_eq!(
+            tokens("<br/>"),
+            vec![
+                Token::StartTag {
+                    name: "br".into(),
+                    attrs: vec![],
+                    self_closing: true,
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn single_quoted_and_valueless() {
+        assert_eq!(
+            tokens("<a href='x' disabled>"),
+            vec![
+                Token::StartTag {
+                    name: "a".into(),
+                    attrs: vec![attr("href", "x"), attr("disabled", "")],
+                    self_closing: false,
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn end_tag() {
+        assert_eq!(
+            tokens("</p>"),
+            vec![Token::EndTag { name: "p".into() }, Token::Eof]
+        );
+    }
+
+    #[test]
+    fn comment() {
+        assert_eq!(
+            tokens("<!-- hi -->"),
+            vec![Token::Comment(" hi ".into()), Token::Eof]
+        );
+    }
+
+    #[test]
+    fn doctype() {
+        assert_eq!(
+            tokens("<!DOCTYPE html>"),
+            vec![
+                Token::Doctype {
+                    name: "html".into()
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn char_references() {
+        let toks = tokens("a&amp;b&lt;c&#65;&#x42;");
+        let chars: String = toks
+            .iter()
+            .filter_map(|t| match t {
+                Token::Character(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chars, "a&b<cAB");
+    }
+
+    #[test]
+    fn uppercase_normalization() {
+        assert_eq!(
+            tokens("<DIV CLASS=X>"),
+            vec![
+                Token::StartTag {
+                    name: "div".into(),
+                    attrs: vec![attr("class", "X")],
+                    self_closing: false,
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn unterminated_comment_at_eof() {
+        assert_eq!(
+            tokens("<!-- oops"),
+            vec![Token::Comment(" oops".into()), Token::Eof]
+        );
+    }
+
+    #[test]
+    fn nbsp_and_invalid_ref() {
+        // &nbsp; -> U+00A0 ; bare & with no match stays literal
+        let toks = tokens("&nbsp;&zzz");
+        let chars: String = toks
+            .iter()
+            .filter_map(|t| match t {
+                Token::Character(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chars, "\u{00A0}&zzz");
+    }
+
+    // --- raw text modes ---
+
+    /// All Character tokens as one string.
+    fn rawtext_body(toks: &[Token]) -> String {
+        toks.iter()
+            .filter_map(|t| match t {
+                Token::Character(c) => Some(*c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rawtext_close_tag_multibyte_no_panic() {
+        // A near-miss close tag with a multibyte char must not panic on a
+        // mid-UTF-8 slice; content runs to EOF.
+        let toks = tokens("<script>x</abc\u{1F600}>");
+        let text: String = toks
+            .iter()
+            .filter_map(|t| match t {
+                Token::Character(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        assert!(text.starts_with('x'));
+    }
+
+    #[test]
+    fn rawtext_script_keeps_lt_and_amp_literal() {
+        let toks = tokens("<script>if(a<b){x&y}</script>");
+        assert_eq!(
+            toks[0],
+            Token::StartTag {
+                name: "script".into(),
+                attrs: vec![],
+                self_closing: false,
+            }
+        );
+        // `<b` is NOT a tag and `&` is NOT decoded: one literal run.
+        assert_eq!(rawtext_body(&toks), "if(a<b){x&y}");
+        assert_eq!(
+            toks[toks.len() - 2],
+            Token::EndTag {
+                name: "script".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rawtext_style_keeps_lt_and_amp_literal() {
+        let toks = tokens("<style>a<b & c</style>");
+        assert_eq!(rawtext_body(&toks), "a<b & c");
+        assert_eq!(
+            toks[toks.len() - 2],
+            Token::EndTag {
+                name: "style".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rcdata_textarea_decodes_entities_but_not_tags() {
+        let toks = tokens("<textarea>a&amp;b<c></textarea>");
+        // &amp; decodes to &, but `<c>` is plain text (not a tag), `>` included.
+        assert_eq!(rawtext_body(&toks), "a&b<c>");
+        assert_eq!(
+            toks[toks.len() - 2],
+            Token::EndTag {
+                name: "textarea".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rcdata_title_decodes_entity() {
+        let toks = tokens("<title>x &amp; y</title>");
+        assert_eq!(rawtext_body(&toks), "x & y");
+    }
+
+    #[test]
+    fn rawtext_close_tag_case_insensitive() {
+        let toks = tokens("<script>x</SCRIPT>");
+        assert_eq!(rawtext_body(&toks), "x");
+        assert_eq!(
+            toks[toks.len() - 2],
+            Token::EndTag {
+                name: "script".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rawtext_near_miss_close_tag_is_text() {
+        // `</scriptx>` is not the close tag (no name boundary after "script");
+        // `</scripty` and the rest stay literal until the real </script>.
+        let toks = tokens("<script>a</scriptx>b</script>");
+        assert_eq!(rawtext_body(&toks), "a</scriptx>b");
+    }
+
+    #[test]
+    fn rawtext_eof_without_close_tag() {
+        let toks = tokens("<script>abc");
+        assert_eq!(rawtext_body(&toks), "abc");
+        assert_eq!(toks.last(), Some(&Token::Eof));
+    }
+
+    #[test]
+    fn self_closing_script_stays_data_mode() {
+        // A self-closed <script/> does not enter RAWTEXT: the following `<b`
+        // tokenizes as a normal start tag.
+        let toks = tokens("<script/><b>x");
+        assert!(matches!(toks[1], Token::StartTag { ref name, .. } if name == "b"));
+    }
+
+    #[test]
+    fn many_empty_end_tags() {
+        assert_eq!(tokens(&"</>".repeat(200_000)), vec![Token::Eof]);
+        // They are text inside raw text.
+        assert_eq!(rawtext_body(&tokens("<style></></style>")), "</>");
+    }
+
+    #[test]
+    fn raw_text_ends_at_a_close_tag_cut_off_by_eof() {
+        assert_eq!(
+            tokens("<style>a</style")[1..],
+            [
+                Token::Character('a'),
+                Token::EndTag {
+                    name: "style".into()
+                },
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn numeric_reference_out_of_range() {
+        assert_eq!(
+            rawtext_body(&tokens("&#0;&#xD800;&#x110000;&#99999999999;&#;&#x;")),
+            "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}&#;&#x;"
+        );
+    }
+}
