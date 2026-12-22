@@ -506,7 +506,9 @@ mod tests {
                     &css[..i]
                 );
                 parse_stylesheet(&css[i..]);
-                for opener in ["/*", "\"", "'", "f(", "{", "}", "\\", "!", "@", "1e", "-."] {
+                for opener in [
+                    "/*", "\"", "'", "f(", "url(", "{", "}", "\\", "!", "@", "1e", "-.",
+                ] {
                     parse_stylesheet(&format!("{}{opener}", &css[..i]));
                     parse_stylesheet(&format!("{}{opener}{}", &css[..i], &css[i..]));
                 }
@@ -517,8 +519,8 @@ mod tests {
     #[test]
     fn deep_nesting_ends() {
         for unit in [
-            "([{", "([)]", "(", "[", "{", "f(", "rgb(", "a{b:", "a{b:f(", "@m{", "f(}", ")", "}",
-            "/*", "a>", ".a ",
+            "([{", "([)]", "(", "[", "{", "f(", "url(", "url( \"", "rgb(", "a{b:", "a{b:f(", "@m{",
+            "f(}", ")", "}", "/*", "a>", ".a ",
         ] {
             let deep = unit.repeat(20_000);
             for prefix in ["", "a{", "a{b:"] {
@@ -650,6 +652,58 @@ mod tests {
         // In a prelude.
         assert_eq!(outline("@x [;{}] (}) {p{a:b}} q{color:blue}"), ["q:color"]);
         assert_eq!(outline("p[{}]{a:b} q{color:blue}"), ["q:color"]);
+    }
+
+    #[test]
+    fn unquoted_url_hides_brackets_up_to_its_parenthesis() {
+        for url in [
+            "url(a[1.png)",
+            "URL(a{1.png)",
+            "url(a(1.png)",
+            "url( ;}a.png )",
+            "url(a\\)[b)",
+            "url(it's.png)",
+            "url(a\"b)",
+            "url(//h/*.png)",
+            "url( \")[\" )",
+        ] {
+            for (css, want) in [
+                // In a value, a prelude, a statement, a bad declaration and a nested at-rule.
+                (
+                    format!("p{{order:1;background:{url};widows:3}}h1{{color:red}}"),
+                    vec!["p:order,background,widows", "h1:color"],
+                ),
+                (format!("p {url}{{a:b}}h1{{color:red}}"), vec!["h1:color"]),
+                (format!("@import {url};h1{{color:red}}"), vec!["h1:color"]),
+                (
+                    format!("p{{bad {url};color:red}}h1{{color:red}}"),
+                    vec!["p:color", "h1:color"],
+                ),
+                (
+                    format!("p{{@x {url}{{a:b}}color:red}}h1{{color:red}}"),
+                    vec!["p:color", "h1:color"],
+                ),
+            ] {
+                assert_eq!(outline(&css), want, "{css}");
+            }
+        }
+        let r = one_rule("p { x: f(URL( a[/*b*/\\)c )) Url(d(e) 1px }");
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![
+                Component::Function {
+                    name: "f".into(),
+                    raw_args: "URL( a[/*b*/\\)c )".into()
+                },
+                Component::Function {
+                    name: "url".into(),
+                    raw_args: "d(e".into()
+                },
+                px(1.0),
+            ]
+        );
+        // Without its `)` it runs to the end.
+        assert_eq!(outline("p{a:b;x:url(c;d:e}h1{color:red}"), ["p:a,x"]);
     }
 
     #[test]

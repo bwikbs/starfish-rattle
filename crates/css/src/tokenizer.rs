@@ -41,11 +41,17 @@ pub struct Tokenizer<'a> {
     input: &'a str,
     /// Always on a char boundary between tokens.
     pos: usize,
+    /// Between an unquoted `url(` and its `)`, where brackets, quotes and `/*` are text.
+    in_url: bool,
 }
 
 impl<'a> Tokenizer<'a> {
     pub fn new(input: &'a str) -> Tokenizer<'a> {
-        Tokenizer { input, pos: 0 }
+        Tokenizer {
+            input,
+            pos: 0,
+            in_url: false,
+        }
     }
 
     /// The byte offset where the next token starts, or the comments before it.
@@ -61,6 +67,7 @@ impl<'a> Tokenizer<'a> {
         };
         match b {
             _ if is_whitespace(b) => self.consume_whitespace(),
+            _ if self.in_url => self.consume_url(),
             b'{' => self.single(Token::LeftBrace),
             b'}' => self.single(Token::RightBrace),
             b'(' => self.single(Token::LeftParen),
@@ -83,7 +90,7 @@ impl<'a> Tokenizer<'a> {
 
     /// Lets the parser take the span of a token without the comments before it.
     pub(crate) fn skip_comments(&mut self) {
-        while self.peek() == Some(b'/') && self.peek_at(1) == Some(b'*') {
+        while !self.in_url && self.peek() == Some(b'/') && self.peek_at(1) == Some(b'*') {
             self.pos += 2;
             loop {
                 match self.peek() {
@@ -164,11 +171,40 @@ impl<'a> Tokenizer<'a> {
 
     fn consume_ident_like(&mut self) -> Token {
         let name = self.consume_name();
-        if self.peek() == Some(b'(') {
-            self.single(Token::Function(name))
-        } else {
-            Token::Ident(name)
+        if self.peek() != Some(b'(') {
+            return Token::Ident(name);
         }
+        self.pos += 1;
+        if name.eq_ignore_ascii_case("url") {
+            let mut rest = self.input[self.pos..].bytes();
+            let first = rest.find(|b: &u8| !is_whitespace(*b));
+            self.in_url = !matches!(first, Some(b'"' | b'\''));
+        }
+        Token::Function(name)
+    }
+
+    /// The `)` of an unquoted `url(`, or the text before it as a `Str`, so that it looks like
+    /// `url("..")` to the parser. Whitespace splits the text, which only a bad url has inside.
+    // shortcut: a bad url, such as `url(a"b)`, ends where it should but does not make its
+    // declaration invalid; `Token` needs a variant for that.
+    fn consume_url(&mut self) -> Token {
+        if self.peek() == Some(b')') {
+            self.in_url = false;
+            return self.single(Token::RightParen);
+        }
+        let mut s = String::new();
+        while let Some(b) = self.peek() {
+            if b == b')' || is_whitespace(b) {
+                break;
+            }
+            if b == b'\\' && !matches!(self.peek_at(1), Some(b'\n' | b'\r' | 0x0c)) {
+                self.pos += 1;
+            }
+            if let Some(c) = self.bump_char() {
+                s.push(c);
+            }
+        }
+        Token::Str(s)
     }
 
     fn consume_name(&mut self) -> String {
@@ -405,6 +441,53 @@ mod tests {
         assert_eq!(lex("'\\é平'")[0], Token::Str("é平".into()));
     }
 
+    #[test]
+    fn unquoted_url_is_text_up_to_its_parenthesis() {
+        let url = |name: &str, text: &str| {
+            let mut toks = vec![Token::Function(name.into())];
+            if !text.is_empty() {
+                toks.push(Token::Str(text.into()));
+            }
+            toks.extend([Token::RightParen, Token::Ident("x".into()), Token::Eof]);
+            toks
+        };
+        for (css, text) in [
+            ("url()x", ""),
+            ("url(a.png)x", "a.png"),
+            ("url(a[1{(.png)x", "a[1{(.png"),
+            ("url(a;b}c]d)x", "a;b}c]d"),
+            ("url(//h/*a)x", "//h/*a"),
+            ("url(/*a*/)x", "/*a*/"),
+            ("url(a'b\"c)x", "a'b\"c"),
+            ("url(a\\)b\\\\)x", "a)b\\"),
+            ("url(평\\화)x", "평화"),
+        ] {
+            assert_eq!(lex(css), url("url", text), "{css}");
+            let upper = css.replacen("url", "URL", 1);
+            assert_eq!(lex(&upper), url("URL", text), "{upper}");
+        }
+        assert_eq!(lex("url( \n a )").len(), 6); // with two `Whitespace`
+        // Only `url` is special, and only without quotes.
+        assert_eq!(lex("curl([)")[1], Token::LeftBracket);
+        assert_eq!(lex("url (/**/[)")[3], Token::LeftBracket);
+        assert_eq!(
+            lex("url( \n\")\" [/**/)"),
+            vec![
+                Token::Function("url".into()),
+                Token::Whitespace,
+                Token::Str(")".into()),
+                Token::Whitespace,
+                Token::LeftBracket,
+                Token::RightParen,
+                Token::Eof
+            ]
+        );
+        // The end of the input closes it.
+        for css in ["url(", "url( ", "url(a[", "url(a\\", "url(a\\)", "url(/*"] {
+            assert!(!lex(css).contains(&Token::RightParen), "{css}");
+        }
+    }
+
     /// Joins pseudorandom pieces that matter to the tokenizer.
     #[test]
     fn any_input_ends_and_every_token_advances() {
@@ -442,6 +525,7 @@ mod tests {
             "!",
             "é",
             "平",
+            "url(",
             "\u{1F600}",
             "\u{FFFD}",
         ];
