@@ -1,6 +1,7 @@
 // Ported from starfish-rs crates/paint/src/display.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 // The canvas background and the rounding of borders are from the same file @ 8866dd1.
-//! The display list: the box tree in pre-order, each box as its background, borders and text.
+//! The display list: the backgrounds and borders of all blocks, then all text, each in tree order
+//! (CSS 2 Appendix E, for a page without floats, positioning and inline boxes that paint).
 
 use starfish_dom::{Document, NodeId};
 use starfish_font::FontDb;
@@ -16,7 +17,7 @@ pub enum PaintCmd {
     GlyphRun { origin: (f32, f32), text: String, font_size: f32, weight: FontWeight, color: Rgba, ascent: f32 },
 }
 
-/// The canvas background, then the boxes in paint order. `canvas` is the (width, height) of the image.
+/// The canvas background, then all backgrounds and borders, then all text. `canvas` is the (width, height) of the image.
 pub fn build_display_list(
     tree: &BoxTree,
     doc: &Document,
@@ -30,11 +31,12 @@ pub fn build_display_list(
         let rect = Rect { x: 0.0, y: 0.0, width: canvas.0, height: canvas.1 };
         out.push(PaintCmd::FillRect { rect, color: style.background_color });
     }
+    let mut texts = Vec::new();
     for id in tree.preorder() {
         let b = tree.get(id);
         let Some(style) = styled.get(b.style.node()) else { continue };
         match b.kind {
-            BoxKind::TextRun => emit_text(b, style, fonts, &mut out),
+            BoxKind::TextRun => emit_text(b, style, fonts, &mut texts),
             BoxKind::BlockContainer => {
                 if source != Some(b.style.node()) {
                     emit_background(b, style, &mut out);
@@ -45,6 +47,7 @@ pub fn build_display_list(
             BoxKind::InlineBox | BoxKind::AnonymousBlock | BoxKind::LineBox => {}
         }
     }
+    out.extend(texts);
     out
 }
 
@@ -146,6 +149,23 @@ mod tests {
         let border = cmds.iter().position(|c| is_fill(c, BLUE)).expect("border");
         let glyphs = cmds.iter().position(|c| matches!(c, PaintCmd::GlyphRun { .. })).expect("glyphs");
         assert!(background < border && border < glyphs, "{cmds:?}");
+    }
+
+    #[test]
+    fn a_later_background_goes_below_earlier_text() {
+        let cmds = list(
+            "<p>under</p><div>over</div>",
+            "body{margin:0} p{margin:0} div{margin-top:-10px;background:#ff0000}",
+        );
+        assert_eq!(fills(&cmds[..1]), [(rect(0.0, 9.0, 800.0, 19.0), RED)]);
+        let texts: Vec<&str> = cmds[1..]
+            .iter()
+            .map(|c| match c {
+                PaintCmd::GlyphRun { text, .. } => text.as_str(),
+                PaintCmd::FillRect { .. } => "a fill",
+            })
+            .collect();
+        assert_eq!(texts, ["under", "over"]);
     }
 
     #[test]
