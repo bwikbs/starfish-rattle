@@ -33,7 +33,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 ### 1.2 넣지 않는 것
 
 - **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
-- **알면서 두는 차이:** 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87). `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다. 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
+- **알면서 두는 차이:** 배경이 없는 둥근 상자의 그림자는 모서리의 일부만 덮인 픽셀에서도 온전히 진하다(Chrome은 덮이지 않은 만큼만 칠한다. 불투명한 배경이 있으면 보이지 않는다). 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87). `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다. 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -575,13 +575,12 @@ pub struct RoundRect { pub x: f32, pub y: f32, pub width: f32, pub height: f32, 
 pub struct Mask { pub x: i32, pub y: i32, pub width: usize, pub height: usize, pub coverage: Vec<u8> }
 
 impl Mask {
-    /// `shape`에서 `hole`을 뺀 영역. 픽셀 값은 넓이를 255로 반올림한 것이다. 마스크는 `shape`를 사방으로 `margin`
-    /// 넓혀 `clip`(왼쪽, 위, 오른쪽, 아래)으로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
-    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, clip: [i32; 4]) -> Option<Mask>;
-    /// 반지름 `radius`의 상자 흐림을 가로·세로 세 번. 0이면 그대로.
-    pub fn blur(&mut self, radius: u32);
-    /// `shape`가 완전히 덮는 픽셀(coverage 255)을 0으로.
-    pub fn cut(&mut self, shape: &RoundRect);
+    /// `shape`에서 `hole`을 뺀 영역. 픽셀 값은 넓이를 255로 반올림한 것이다. 마스크는 `shape`를 `clip`(왼쪽, 위,
+    /// 오른쪽, 아래)으로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
+    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, clip: [i32; 4]) -> Option<Mask>;
+    /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
+    /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
+    pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
 /// 디코드한 이미지와, 줄여 그릴 때 쓰는 절반 크기들(1 × 1까지). straight RGBA8.
@@ -623,7 +622,7 @@ impl Pixmap {
 | 둥근 모서리 | 모서리마다 κ = 0.5522848의 3차 곡선을 선분으로 평탄화하고 넓이를 부호 있는 누적으로 구한다(`crates/glyph`의 방법). `1a56606`의 `append_rounded_rect`와 같은 점 | 곡선 위 픽셀에서만 채널 차 최대 30(6.1절) |
 | 그라디언트 | `t = 0.5 + ((p - 중심) · 방향) / 길이`, 양쪽 색을 **미리 곱한** `f32`로 섞고 `c + dst * (1 - a)`를 반올림 | ≤ 2. 곱하지 않고 섞으면 46까지 벌어진다 |
 | 레이어 합성 | `round(c * o + dst * (1 - a * o / 255))` (`c`, `a`는 레이어의 미리 곱한 값) | 1,200개 중 3개가 1 |
-| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850`. 마스크의 `clip`은 페이지를 사방으로 반지름의 3배 넓힌 것이다 | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절). 페이지의 변에 걸린 흐린 그림자는 일부러 다르다: starfish-rs는 흐리기 전에 마스크를 페이지로 잘라 Chrome과 최대 81 다르고, 넓히면 8이다(`shadedge`) |
+| 그림자 | `Mask::shadow` → `fill_mask`: coverage 마스크 → 상자 흐림 3번(반지름 `min(round(blur / 2), 128)`: Chrome에서 256px보다 큰 blur는 256px과 같아 보인다) → 상자가 완전히 덮는 픽셀을 비움. 오늘 `raster.rs:1581-1632, 1706-1850`. 마스크는 `clip`보다 사방으로 반지름의 3배 넓다(`shadow`가 스스로 넓힌다) | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절). 페이지의 변에 걸린 흐린 그림자는 일부러 다르다: starfish-rs는 흐리기 전에 마스크를 페이지로 잘라 Chrome과 최대 81 다르고, 넓히면 8이다(`shadedge`) |
 | 이미지 | 오늘 `raster.rs:2699-2829, 4176-4199`와 `image_store.rs:29-51`: 목적지가 원본의 절반 이하이면 절반 크기에서 시작해 bilinear | 0 (추정, 같은 식) |
 | 좁은 사각형 | `fill_rect`의 변을 `round()` 대신 `floor(v + 0.5)`로, `x + w <= 0`이나 `y + h <= 0`이면 그리지 않음 | 일부러 다르다. Chrome과 44가지 조합이 모두 같아진다(지금은 `x = -0.4, w = 0.3`과 `x = -0.5, w = 0.9`가 다름. 식을 `f32`로 계산해 대조함, 측정) |
 
