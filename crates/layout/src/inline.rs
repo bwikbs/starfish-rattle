@@ -33,8 +33,8 @@ fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
 struct Word {
     text: String,
     style: BoxStyleRef,
-    /// Whitespace was collapsed right before this word (false for the first).
-    space_before: bool,
+    /// The run whose collapsed whitespace is right before this word.
+    space_before: Option<BoxStyleRef>,
 }
 
 /// A word placed on a line.
@@ -55,27 +55,34 @@ struct PlacedWord {
 ///
 /// `pending_space` threads collapsed whitespace across run boundaries: a run's
 /// leading/trailing space sets it so the next word records the space, even
-/// though that word may live in a different run.
-fn collect_words(tree: &BoxTree, id: BoxId, out: &mut Vec<Word>, pending_space: &mut bool) {
+/// though that word may live in a different run. Of spaces that meet, the first
+/// one stays (CSS Text 3 §4.1.1).
+fn collect_words(
+    tree: &BoxTree,
+    id: BoxId,
+    out: &mut Vec<Word>,
+    pending_space: &mut Option<BoxStyleRef>,
+) {
     for child in &tree.get(id).children {
         let child_box = tree.get(*child);
         match child_box.kind {
             BoxKind::TextRun => {
                 let text = child_box.text.as_deref().unwrap_or_default();
-                if text.starts_with(' ') {
-                    *pending_space = true;
+                if text.starts_with(' ') && pending_space.is_none() {
+                    *pending_space = Some(child_box.style);
                 }
                 for word in text.split(' ').filter(|w: &&str| !w.is_empty()) {
                     out.push(Word {
                         text: word.to_string(),
                         style: child_box.style,
-                        space_before: *pending_space,
+                        // Words inside a run are single-space separated.
+                        space_before: pending_space.replace(child_box.style),
                     });
-                    // Words inside a run are single-space separated.
-                    *pending_space = true;
                 }
-                // Otherwise the next run's first word abuts directly.
-                *pending_space = text.ends_with(' ');
+                if !text.ends_with(' ') {
+                    // The next run's first word abuts directly.
+                    *pending_space = None;
+                }
             }
             BoxKind::InlineBox => collect_words(tree, *child, out, pending_space),
             // `build_children` leaves no block in an inline box.
@@ -101,27 +108,38 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     let strut = extent(&inherited, &m.line_metrics(&FontQuery::of(&inherited)));
 
     let mut words: Vec<Word> = Vec::new();
-    collect_words(tree, container, &mut words, &mut false);
+    collect_words(tree, container, &mut words, &mut None);
+
+    let widths: Vec<f32> = words
+        .iter()
+        .map(|w| m.measure(&w.text, &FontQuery::of(&style_of(styled, w.style))))
+        .collect();
+    // A line breaks only at a space, so what has to fit is a word together with
+    // all that are joined to it.
+    let mut joined = widths.clone();
+    for i in (1..words.len()).rev() {
+        if words[i].space_before.is_none() {
+            joined[i - 1] += joined[i];
+        }
+    }
 
     // Greedy line breaking.
     let mut lines: Vec<Vec<PlacedWord>> = Vec::new();
     let mut cur: Vec<PlacedWord> = Vec::new();
     let mut cursor_x = 0.0f32;
-    for word in words {
+    for (i, word) in words.into_iter().enumerate() {
         let word_style = style_of(styled, word.style);
         let font = FontQuery::of(&word_style);
-        let width = m.measure(&word.text, &font);
-        let space = if word.space_before {
-            m.measure(" ", &font)
-        } else {
-            0.0
-        };
+        let width = widths[i];
+        let space = word.space_before.map_or(0.0, |run| {
+            m.measure(" ", &FontQuery::of(&style_of(styled, run)))
+        });
         let metrics = m.line_metrics(&font);
         let (above, below) = extent(&word_style, &metrics);
 
         let x = if cur.is_empty() {
             0.0
-        } else if cursor_x + space + width <= avail + FITS {
+        } else if word.space_before.is_none() || cursor_x + space + joined[i] <= avail + FITS {
             cursor_x + space
         } else {
             lines.push(std::mem::take(&mut cur));

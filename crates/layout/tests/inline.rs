@@ -376,6 +376,48 @@ fn whitespace_between_inline_boxes_is_a_space() {
 }
 
 #[test]
+fn a_space_has_the_font_of_the_run_it_is_in() {
+    // `DefaultMeasurer`: 5 px per char in the paragraph, 10 px in `b`.
+    for (html, x) in [
+        ("a <b>b</b>", 10.0),
+        ("a<b> b</b>", 15.0),
+        ("<b>a </b>b", 20.0),
+        // Of two that meet the first stays.
+        ("a <b> b</b>", 10.0),
+        ("<b>a </b> b", 20.0),
+        ("<b>a </b> <b> b</b>", 20.0),
+    ] {
+        let (doc, t) = build(
+            &format!("<p id='p'>{html}</p>"),
+            "body,p{margin:0} p{font-size:10px} b{font-size:20px}",
+        );
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+        assert_eq!(kids(&tree, line)[1].dimensions.content.x, x, "{html}");
+    }
+}
+
+#[test]
+fn a_line_breaks_only_at_a_space() {
+    for (html, avail, want) in [
+        ("<b>aaaa</b>, bbbb", 40.0, vec!["aaaa,", "bbbb"]),
+        ("cc <b>aaaa</b>, bb", 70.0, vec!["cc", "aaaa,", "bb"]),
+        ("cc <b>aaaa</b>, bb", 80.0, vec!["ccaaaa,", "bb"]),
+        ("c <b>a</b><i>a</i><b>a</b> b", 40.0, vec!["c", "aaa", "b"]),
+        ("c <b>a</b><i>a</i><b>a</b> b", 50.0, vec!["caaa", "b"]),
+    ] {
+        let (doc, t) = build(&format!("<p id='p'>{html}</p>"), "body,p{margin:0}");
+        let tree = layout(&doc, &t, avail, &Fixed);
+        let lines = kids(&tree, by_id(&tree, &doc, "p"));
+        let text = |l: &&LayoutBox| -> String {
+            let runs = kids(&tree, l).into_iter();
+            runs.map(|r| r.text.clone().unwrap()).collect()
+        };
+        assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), want, "{html}");
+    }
+}
+
+#[test]
 fn anonymous_block_inherits_text_align() {
     let (doc, t) = build(
         "<div id='d'>aaa<p>b</p></div>",
