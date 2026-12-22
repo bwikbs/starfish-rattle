@@ -182,6 +182,13 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_starts_off_the_page_reaches_into_it() {
+        let pm = rasterize(&[run(&"l".repeat(80), -100.0)], 200, 24, &fonts());
+        let inked = |from: u32| (from..from + 20).any(|x| (0..24).any(|y| pm.pixel(x, y) != WHITE));
+        assert!((0..200).step_by(20).all(inked));
+    }
+
+    #[test]
     fn runs_off_the_page_are_cut() {
         let cmds = [run("Hi", -5.0), run("Hi", 1e30), run("Hi", f32::NAN), run("Hi", f32::NEG_INFINITY)];
         assert_eq!(rasterize(&cmds, 8, 8, &fonts()).width(), 8);

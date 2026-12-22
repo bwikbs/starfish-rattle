@@ -901,6 +901,8 @@ impl FontDb {
     pub fn advance_width(&self, text: &str, weight: u16, size: f32) -> f32;
     /// `ascent = round(ascender * scale)`, `descent = round(-descender * scale)`, `line_gap = max(round(line_gap * scale), 0)`.
     pub fn line_metrics(&self, weight: u16, size: f32) -> FontMetrics;
+    /// 윤곽을 감싸는 상자 `[left, bottom, right, top]`(펜 기준 px, y는 위쪽이 +, 곡선의 제어점 포함). 윤곽이 없으면 `None`. 페인트가 페이지 밖 글리프를 래스터 전에 거르는 데 쓴다.
+    pub fn glyph_box(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<[f32; 4]>;
     pub fn rasterize_indexed_glyph(&self, face: FaceId, glyph_id: u16, size: f32) -> GlyphBitmap;
 }
 ```

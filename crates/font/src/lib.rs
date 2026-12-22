@@ -235,9 +235,11 @@ mod tests {
     #[test]
     fn every_mask_is_within_its_glyph_box() {
         let f = db();
-        for id in 0..f.regular.number_of_glyphs() {
-            let g = f.rasterize_indexed_glyph(FaceId::Regular, id, 16.0);
-            let Some([left, bottom, right, top]) = f.glyph_box(FaceId::Regular, id, 16.0) else {
+        let all = (0..f.regular.number_of_glyphs()).map(|id| (id, 16.0));
+        // The curves of this one leave the box of the points on them by several px.
+        for (id, size) in all.chain([(glyph(&f, '\u{2d1e}'), 400.0)]) {
+            let g = f.rasterize_indexed_glyph(FaceId::Regular, id, size);
+            let Some([left, bottom, right, top]) = f.glyph_box(FaceId::Regular, id, size) else {
                 assert_eq!(g.width, 0, "glyph {id}");
                 continue;
             };

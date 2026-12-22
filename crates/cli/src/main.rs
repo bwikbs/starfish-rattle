@@ -142,9 +142,10 @@ mod tests {
             let args = [vec!["render", DEMO, "-o", out], args].concat();
             run(args.iter().map(|a| a.to_string()).collect()).unwrap();
             // The width is the first field of the first chunk.
-            assert_eq!(std::fs::read(out).unwrap()[16..20], width.to_be_bytes());
+            let png = std::fs::read(out).unwrap();
+            std::fs::remove_file(out).unwrap();
+            assert_eq!(png[16..20], width.to_be_bytes());
         }
-        std::fs::remove_file(out).unwrap();
     }
 
     #[test]
