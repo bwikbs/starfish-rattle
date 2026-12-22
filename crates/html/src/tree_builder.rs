@@ -33,8 +33,82 @@ fn is_void(name: &str) -> bool {
 fn is_head_element(name: &str) -> bool {
     matches!(
         name,
-        "base" | "basefont" | "bgsound" | "link" | "meta" | "title" | "style" | "script"
+        "base"
+            | "basefont"
+            | "bgsound"
+            | "link"
+            | "meta"
+            | "noframes"
+            | "title"
+            | "style"
+            | "script"
     )
+}
+
+/// The end tags that count before the body: they go on to it. The others are ignored there.
+fn is_end_of_head(name: &str) -> bool {
+    matches!(name, "body" | "br" | "html")
+}
+
+/// Whether `name` has HTML inside if it is in SVG itself ("HTML integration point"). It hides the
+/// HTML elements outside the `<svg>` from the tags in it.
+fn holds_html_in_svg(name: &str) -> bool {
+    matches!(name, "desc" | "foreignobject" | "title")
+}
+
+/// Whether a start tag ends the SVG it is in (HTML 13.2.6.5).
+fn ends_svg(name: &str, attrs: &[Attr]) -> bool {
+    const HTML_TAGS: &[&str] = &[
+        "b",
+        "big",
+        "blockquote",
+        "body",
+        "br",
+        "center",
+        "code",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "embed",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "hr",
+        "i",
+        "img",
+        "li",
+        "listing",
+        "menu",
+        "meta",
+        "nobr",
+        "ol",
+        "p",
+        "pre",
+        "ruby",
+        "s",
+        "small",
+        "span",
+        "strike",
+        "strong",
+        "sub",
+        "sup",
+        "table",
+        "tt",
+        "u",
+        "ul",
+        "var",
+    ];
+    HTML_TAGS.contains(&name)
+        || name == "font"
+            && attrs
+                .iter()
+                .any(|a| matches!(a.name.as_str(), "color" | "face" | "size"))
 }
 
 /// Whether `name` is in the spec's "special" category (HTML 13.2.4.2). Void
@@ -119,6 +193,8 @@ struct TreeBuilder {
     /// The head was re-opened for a late head element (`</head><style>`) whose
     /// content is still being read; closing it returns to AfterHead.
     head_reopened: bool,
+    /// Whether there was an `<svg>`. Without one, `in_svg` has nothing to look for.
+    has_svg: bool,
 }
 
 impl TreeBuilder {
@@ -129,6 +205,7 @@ impl TreeBuilder {
             mode: Mode::Initial,
             head: None,
             head_reopened: false,
+            has_svg: false,
         }
     }
 
@@ -207,7 +284,11 @@ impl TreeBuilder {
             if matches!(token, Token::Eof) {
                 break;
             }
+            let is_tag = matches!(token, Token::StartTag { .. } | Token::EndTag { .. });
             self.process(token);
+            if is_tag {
+                tok.in_svg = self.in_svg();
+            }
         }
         // <html> and <body>, the only ones that later tags add to.
         for el in self.open.iter().take(2) {
@@ -271,7 +352,7 @@ impl TreeBuilder {
                 self.synthesize_html();
                 self.add_attrs(self.current(), attrs);
             }
-            Token::EndTag { ref name } if !matches!(name.as_str(), "html" | "head" | "body") => {
+            Token::EndTag { ref name } if !is_end_of_head(name) && name != "head" => {
                 // stray end tag before html: ignore
             }
             other => {
@@ -292,6 +373,7 @@ impl TreeBuilder {
                 self.synthesize_head();
                 self.add_attrs(self.current(), attrs);
             }
+            Token::EndTag { ref name } if !is_end_of_head(name) && name != "head" => {}
             other => {
                 self.synthesize_head();
                 self.process(other);
@@ -328,6 +410,7 @@ impl TreeBuilder {
                 }
                 self.leave_reopened_head();
             }
+            Token::EndTag { ref name } if !is_end_of_head(name) => {}
             other => {
                 // anything not belonging in head: pop head, → AfterHead, reprocess
                 self.leave_head();
@@ -364,6 +447,7 @@ impl TreeBuilder {
                     self.leave_reopened_head();
                 }
             }
+            Token::EndTag { ref name } if !is_end_of_head(name) => {}
             other => {
                 self.synthesize_body();
                 self.process(other);
@@ -386,7 +470,31 @@ impl TreeBuilder {
         }
     }
 
+    /// Whether the next tag is in SVG, and not in HTML inside of it.
+    // shortcut: MathML is read as HTML; upgrade when elements have a namespace.
+    fn in_svg(&self) -> bool {
+        if !self.has_svg {
+            return false;
+        }
+        for &n in self.open.iter().rev() {
+            match self.doc.tag_name(n) {
+                Some("svg") => return true,
+                Some(tag) if holds_html_in_svg(tag) => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn in_body(&mut self, token: Token) {
+        let ends_svg = match &token {
+            Token::StartTag { name, attrs, .. } => ends_svg(name, attrs),
+            Token::EndTag { name } => name == "p" || name == "br",
+            _ => false,
+        };
+        while ends_svg && self.in_svg() {
+            self.open.pop();
+        }
         match token {
             Token::Character(c) => self.insert_text(c),
             Token::Comment(data) => {
@@ -394,27 +502,47 @@ impl TreeBuilder {
                 self.insert_comment_under(parent, &data);
             }
             Token::Doctype { .. } => {} // stray doctype in body: ignore
+            // In SVG, the slash of any tag counts, and no element is void.
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } if self.in_svg() => {
+                let el = self.insert_element(&name, attrs);
+                if !self_closing {
+                    self.open.push(el);
+                }
+            }
             Token::StartTag { ref name, .. } if name == "head" => {} // there is one
             // Under <html>, the body is what is open.
             Token::StartTag { name, attrs, .. } if name == "body" => {
                 self.add_attrs(self.open[1], attrs);
             }
-            Token::StartTag { name, attrs, .. } => {
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => {
                 self.auto_close_for(&name);
-                if is_void(&name) {
+                self.has_svg |= name == "svg";
+                if is_void(&name) || self_closing && name == "svg" {
                     self.insert_element(&name, attrs);
                 } else {
                     let el = self.insert_element(&name, attrs);
                     self.open.push(el);
                 }
             }
-            Token::EndTag { name } => {
-                if name == "body" || name == "html" {
-                    self.mode = Mode::AfterBody;
-                    return;
+            Token::EndTag { name } => match name.as_str() {
+                "body" | "html" => self.mode = Mode::AfterBody,
+                // These two leave an element even if there is none to close.
+                "br" => {
+                    self.insert_element("br", Vec::new());
                 }
-                self.close_element(&name);
-            }
+                "p" if !self.in_scope("p", true) => {
+                    self.insert_element("p", Vec::new());
+                }
+                _ => self.close_element(&name),
+            },
             Token::Eof => {
                 self.open.clear();
             }
@@ -497,8 +625,16 @@ impl TreeBuilder {
             "dt" | "dd" => self.close_item(&["dt", "dd"]),
             _ => {}
         }
-        if CLOSES_P.contains(&name) && self.p_in_button_scope() {
+        if CLOSES_P.contains(&name) && self.in_scope("p", true) {
             self.close_element("p");
+        }
+        // The end tags of the parts of a ruby can be left out. An `<rtc>` holds `<rt>` and `<rp>`.
+        if matches!(name, "rb" | "rtc" | "rp" | "rt") && self.in_scope("ruby", false) {
+            self.close_implied(if matches!(name, "rp" | "rt") {
+                "rtc"
+            } else {
+                ""
+            });
         }
         if name == "option" && self.open_has("option") {
             self.close_element("option");
@@ -509,6 +645,7 @@ impl TreeBuilder {
     /// "dd", "dt"). A special element, such as a nested `<ul>` or a table cell,
     /// hides the items outside it.
     fn close_item(&mut self, names: &[&str]) {
+        let mut holds_html = false;
         for i in (0..self.open.len()).rev() {
             let Some(tag) = self.doc.tag_name(self.open[i]) else {
                 return;
@@ -520,16 +657,35 @@ impl TreeBuilder {
             if is_special(tag) && !matches!(tag, "address" | "div" | "p") {
                 return;
             }
+            if tag == "svg" && holds_html {
+                return;
+            }
+            holds_html |= holds_html_in_svg(tag);
         }
     }
 
-    /// Whether an open `<p>` is in button scope (HTML 13.2.4.2).
-    fn p_in_button_scope(&self) -> bool {
+    /// Pop the elements that need no end tag (HTML 13.2.6.3), up to one named `except`.
+    fn close_implied(&mut self, except: &str) {
+        while let Some(
+            tag @ ("dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc"),
+        ) = self.doc.tag_name(self.current())
+            && tag != except
+        {
+            self.open.pop();
+        }
+    }
+
+    /// Whether an open `name` is in scope or in button scope (HTML 13.2.4.2).
+    fn in_scope(&self, name: &str, button: bool) -> bool {
+        let mut holds_html = false;
         for &n in self.open.iter().rev() {
             match self.doc.tag_name(n) {
-                Some("p") => return true,
+                Some(tag) if tag == name => return true,
+                Some("button") if button => return false,
+                Some("svg") if holds_html => return false,
+                Some(tag) if holds_html_in_svg(tag) => holds_html = true,
                 Some(
-                    "applet" | "button" | "caption" | "html" | "marquee" | "object" | "table"
+                    "applet" | "caption" | "html" | "marquee" | "object" | "select" | "table"
                     | "td" | "template" | "th",
                 ) => return false,
                 _ => {}

@@ -32,7 +32,7 @@ const MAX_SIDE: usize = 16384;
 const MAX_LINES: usize = 1 << 17;
 
 /// The longest outline (em, along x plus along y) and the largest box (em²) that are drawn, as the
-/// time a glyph takes grows with both. In real fonts they reach some 200 and 2200.
+/// time a glyph takes grows with both. In real fonts they reach some 62 and 11.
 const MAX_LENGTH: f32 = 2048.0;
 const MAX_AREA: f32 = 8192.0;
 

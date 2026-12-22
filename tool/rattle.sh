@@ -3,7 +3,7 @@
 #
 #   tool/rattle.sh check [CRATE]    compile a crate and those below it (default: every crate)
 #   tool/rattle.sh build [-O3]      compile every crate, link the program and print its path, which differs with -O3
-#   tool/rattle.sh test [CRATE]     run a crate's #[test]s and its tests/*.rs, each test in its own process
+#   tool/rattle.sh test [CRATE]     run the #[test]s of a crate, its tests/*.rs and its src/bin/*.rs, each in its own process
 #
 # CRATE is a folder of crates/ (dom) or a package (starfish_dom).
 # These builds are --unproved, so nothing vouches for them: a compiler bug can corrupt memory even in safe code.
@@ -157,9 +157,14 @@ run_tests() {
   mkdir -p "$folder"
   for crate in $4; do interfaces+=(--interface "${at[$crate]}.rti" --codegen-interface "${at[$crate]}.rtc"); done
   if ! errors=$("$rattle" test-list --crate-name "$2" "${options[@]}" "${interfaces[@]}" --output "$list" "$3" 2>&1); then
-    [ "$errors" != "error: \`$2\` has no tests" ] || return 0
-    echo "$errors" >&2
-    exit 1
+    if [ "$errors" != "error: \`$2\` has no tests" ]; then
+      echo "$errors" >&2
+      exit 1
+    fi
+    # As under cargo, it still has to compile.
+    compile "$folder" "$2" "$3" "$4" --tests "${options[@]}"
+    at[$2]=$usual
+    return 0
   fi
   # The third field of a test that is not run is `ignored`.
   if awk '$3 != "ignored" { found = 1 } END { exit !found }' "$list"; then has_tests=yes; fi
@@ -183,10 +188,10 @@ test_crate() {
   run_tests "$1" "$name" "$file" "$all"
 
   # As under cargo, these see the crate built without cfg(test).
-  for file in "crates/$1"/tests/*/main.rs; do
-    [ ! -e "$file" ] || die "$file: cargo runs it and this script does not; make it a file of tests/"
+  for file in "crates/$1"/{tests,src/bin}/*/main.rs; do
+    [ ! -e "$file" ] || die "$file: cargo runs it and this script does not; make it a file of the folder above"
   done
-  for file in "crates/$1"/tests/*.rs; do
+  for file in "crates/$1"/{tests,src/bin}/*.rs; do
     [ -e "$file" ] || continue
     [ "${at[$name]:-}" ] || compile_crate "$1"
     run_tests "$1" "$(basename "$file" .rs)" "$file" "$all $name"

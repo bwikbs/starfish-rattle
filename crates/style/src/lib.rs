@@ -520,6 +520,69 @@ mod tests {
     }
 
     #[test]
+    fn ua_display_of_the_html_standard() {
+        let display = |tag: &str| {
+            let mut doc = Document::new();
+            let el = doc.create_element(tag);
+            doc.append_child(doc.root(), el);
+            style_tree(&doc, &[]).computed(el).display
+        };
+        // HTML 15.3, but for tables and what depends on attributes. A list item has no marker yet.
+        for tag in [
+            "html", "body", "address", "blockquote", "center", "div", "figure", "figcaption", "footer", "form",
+            "header", "hr", "legend", "listing", "main", "p", "plaintext", "pre", "search", "xmp", "article",
+            "aside", "h1", "h2", "h3", "h4", "h5", "h6", "hgroup", "nav", "section", "dir", "dd", "dl", "dt",
+            "menu", "ol", "ul", "li", "fieldset", "details", "summary",
+        ] {
+            assert_eq!(display(tag), Display::Block, "{tag}");
+        }
+        for tag in [
+            "area", "base", "basefont", "datalist", "head", "link", "meta", "noembed", "noframes", "param", "rp",
+            "script", "style", "template", "title", "dialog",
+        ] {
+            assert_eq!(display(tag), Display::None, "{tag}");
+        }
+        for tag in ["span", "noscript", "ruby", "unknown"] {
+            assert_eq!(display(tag), Display::Inline, "{tag}");
+        }
+    }
+
+    #[test]
+    fn hidden_elements_hold_only_what_they_should() {
+        // HTML with the end tags left out that may be, and what is raw text in Chrome.
+        for (html, want) in [
+            ("<p>a<ruby>K<rp>(<rt>kan<rp>)</ruby>b", "aKkanb"),
+            ("<ruby>K<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>b", "Kkanb"),
+            ("<ruby>K<rtc>c<rp>(<rt>kan<rp>)<rb>L</ruby>b", "KckanLb"),
+            ("<datalist><option>x<option>y</datalist>b", "b"),
+            ("<template><p>x<li>y</template>b", "b"),
+            ("a<noframes><!-- <title></noframes>b", "ab"),
+            ("a<noembed><style></noembed>b", "ab"),
+            ("<svg><title>x</svg>b", "b"),
+            ("<svg><style>x</svg>b", "b"),
+        ] {
+            let (doc, t) = style(html, "");
+            let mut shown = String::new();
+            let mut stack = vec![doc.root()];
+            while let Some(n) = stack.pop() {
+                if let NodeKind::Text(text) = doc.kind(n) {
+                    shown.push_str(text);
+                }
+                if t.get(n).is_none_or(|s| s.display != Display::None) {
+                    stack.extend(doc.children(n).into_iter().rev());
+                }
+            }
+            assert_eq!(shown, want, "{html}");
+        }
+    }
+
+    #[test]
+    fn ua_center() {
+        let (doc, t) = style("<center><p>x</p></center>", "");
+        assert_eq!(t.computed(find(&doc, "p")).text_align, TextAlign::Center);
+    }
+
+    #[test]
     fn ua_head_none() {
         let doc = parse("<html><head><title>t</title></head><body>x</body></html>");
         let t = style_tree(&doc, &[]);
@@ -562,7 +625,7 @@ mod tests {
 
     #[test]
     fn ua_list_margins() {
-        for tag in ["ul", "ol"] {
+        for tag in ["ul", "ol", "menu", "dir"] {
             let (doc, t) = style(&format!("<{tag}><li>x</{tag}>"), "body { font-size: 20px }");
             let list = t.computed(find(&doc, tag));
             let (zero, em) = (Length::Px(0.0), Length::Px(20.0));
