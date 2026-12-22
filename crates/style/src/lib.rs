@@ -375,6 +375,17 @@ mod tests {
     }
 
     #[test]
+    fn font_size_percent_does_not_compound() {
+        let (doc, t) = style(
+            "<div><p>hi<b>x</b></p></div>",
+            "div { font-size: 20px } p { font-size: 30px; font-size: 150% } b { font-size: 50%; width: 1em }",
+        );
+        assert_eq!(t.computed(find(&doc, "p")).font_size, 30.0);
+        assert_eq!(t.computed(find(&doc, "b")).font_size, 15.0);
+        assert_eq!(t.computed(find(&doc, "b")).width, Length::Px(15.0));
+    }
+
+    #[test]
     fn rem_and_em_differ() {
         // Four font sizes, so that each unit shows which one it uses.
         let (doc, t) = style(
@@ -851,11 +862,18 @@ mod tests {
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
         // A color the engine doesn't know must not cost the border.
-        for color in ["papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)"] {
+        for color in [
+            "papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)",
+            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+        ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
             assert_eq!(border(&css), (1.0, solid, green()), "{color}");
         }
-        for word in ["initial", "unset", "Revert", "revert-layer"] {
+        for width in ["calc(1px + 1px)", "Min(1px, 2px)"] {
+            let css = format!("border: 2px solid red; border: {width} solid blue");
+            assert_eq!(border(&css), (3.0, solid, blue()), "{width}");
+        }
+        for word in ["none", "initial", "unset", "Revert", "revert-layer"] {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
@@ -864,6 +882,8 @@ mod tests {
             "-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue",
             "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
             "solid currentcolor red", "initial solid", "inherit",
+            "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
+            "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
         ] {
             assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
         }
