@@ -21,6 +21,14 @@ pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     }
 }
 
+/// What a line of this style takes above its baseline, and below it. Above is the
+/// ascent and half the leading, in whole pixels as browsers do.
+fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
+    let line_height = used_line_height(style, lm);
+    let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
+    (above, line_height - above)
+}
+
 /// A word of the flattened inline run.
 struct Word {
     text: String,
@@ -48,8 +56,6 @@ struct PlacedWord {
 /// `pending_space` threads collapsed whitespace across run boundaries: a run's
 /// leading/trailing space sets it so the next word records the space, even
 /// though that word may live in a different run.
-// shortcut: a block inside an inline box is skipped, as in 31d09d3; split the
-// inline box around it when a page needs it.
 fn collect_words(tree: &BoxTree, id: BoxId, out: &mut Vec<Word>, pending_space: &mut bool) {
     for child in &tree.get(id).children {
         let child_box = tree.get(*child);
@@ -72,6 +78,7 @@ fn collect_words(tree: &BoxTree, id: BoxId, out: &mut Vec<Word>, pending_space: 
                 *pending_space = text.ends_with(' ');
             }
             BoxKind::InlineBox => collect_words(tree, *child, out, pending_space),
+            // `build_children` leaves no block in an inline box.
             _ => {}
         }
     }
@@ -86,13 +93,12 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     styled: &StyledTree,
     m: &M,
 ) -> f32 {
-    let style = tree.get(container).style;
+    let element = tree.get(container).style.node();
     let origin = tree.get(container).dimensions.content;
     let avail = origin.width;
-    // Inherited, so an anonymous block has it from its element.
-    let align = styled
-        .get(style.node())
-        .map_or(TextAlign::Left, |s| s.text_align);
+    // What is read of it is inherited, so an anonymous block has its element's.
+    let inherited = style_of(styled, BoxStyleRef::Node(element));
+    let strut = extent(&inherited, &m.line_metrics(&FontQuery::of(&inherited)));
 
     let mut words: Vec<Word> = Vec::new();
     collect_words(tree, container, &mut words, &mut false);
@@ -111,10 +117,7 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
             0.0
         };
         let metrics = m.line_metrics(&font);
-        let line_height = used_line_height(&word_style, &metrics);
-        // The ascent and half the leading, in whole pixels as browsers do.
-        let leading = line_height - metrics.ascent - metrics.descent;
-        let above = metrics.ascent + (leading / 2.0).floor();
+        let (above, below) = extent(&word_style, &metrics);
 
         let x = if cur.is_empty() {
             0.0
@@ -132,7 +135,7 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
             width,
             metrics,
             above,
-            below: line_height - above,
+            below,
         });
     }
     if !cur.is_empty() {
@@ -143,27 +146,22 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     let mut line_y = 0.0f32;
     let mut line_boxes: Vec<BoxId> = Vec::new();
     for line in lines {
-        // No line is empty, so both maxima are defined.
-        let baseline = line
-            .iter()
-            .map(|w| w.above)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let below = line
-            .iter()
-            .map(|w| w.below)
-            .fold(f32::NEG_INFINITY, f32::max);
+        // The strut: a line is at least as high as one in the container's font
+        // (CSS 2.1 §10.8.1).
+        let baseline = line.iter().map(|w| w.above).fold(strut.0, f32::max);
+        let below = line.iter().map(|w| w.below).fold(strut.1, f32::max);
         let height = baseline + below;
 
         let used_width = line.iter().map(|w| w.x + w.width).fold(0.0f32, f32::max);
         let slack = (avail - used_width).max(0.0);
-        let offset = match align {
+        let offset = match inherited.text_align {
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
             TextAlign::Left | TextAlign::Justify => 0.0,
         };
 
         let top = origin.y + line_y;
-        let mut line_box = LayoutBox::new(BoxKind::LineBox, style);
+        let mut line_box = LayoutBox::new(BoxKind::LineBox, BoxStyleRef::Anonymous(element));
         line_box.baseline = baseline;
         line_box.dimensions.content = Rect {
             x: origin.x,
