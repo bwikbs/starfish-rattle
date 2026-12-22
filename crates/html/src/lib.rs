@@ -735,17 +735,41 @@ mod tests {
             ("<b><p>x</b>y</p>z", "<b></><p><b>x</>y</>z"),
             ("<b>1<p>2</b>3</p>", "<b>1</><p><b>2</>3</>"),
             ("<p>1<b>2<i>3</b>4</i>5", "<p>1<b>2<i>3</></><i>4</>5</>"),
-            ("<b><i><p>x</b>y</i>z", "<b><i></></><i></><p><i><b>x</>y</>z</>"),
+            (
+                "<b><i><p>x</b>y</i>z",
+                "<b><i></></><i></><p><i><b>x</>y</>z</>",
+            ),
             ("<b><span><p>x</b>y", "<b><span></></><p><b>x</>y</>"),
-            ("<b><u><i><s><em><p>x</b>y", "<b><u><i><s><em></></></></></><i><s><em><p><b>x</>y</></></></>"),
-            ("<b><div><div>x</b>y", "<b></><div><b></><div><b>x</>y</></>"),
-            ("<b><ul><li>x</li></b><li>y</ul>", "<b></><ul><b><li>x</></><li>y</></>"),
+            (
+                "<b><u><i><s><em><p>x</b>y",
+                "<b><u><i><s><em></></></></></><i><s><em><p><b>x</>y</></></></>",
+            ),
+            (
+                "<b><div><div>x</b>y",
+                "<b></><div><b></><div><b>x</>y</></>",
+            ),
+            (
+                "<b><ul><li>x</li></b><li>y</ul>",
+                "<b></><ul><b><li>x</></><li>y</></>",
+            ),
             // A block that ends before it does not end it.
-            ("<p><b>x</p>y<p>z</b>w", "<p><b>x</></><b>y</><p><b>z</>w</>"),
-            ("<p><b><font size=1>x<p>y", "<p><b><font size=1>x</></></><p><b><font size=1>y</></></>"),
-            ("<div><b>x</div><br>y<div>z", "<div><b>x</></><b><br></>y<div>z</></>"),
+            (
+                "<p><b>x</p>y<p>z</b>w",
+                "<p><b>x</></><b>y</><p><b>z</>w</>",
+            ),
+            (
+                "<p><b><font size=1>x<p>y",
+                "<p><b><font size=1>x</></></><p><b><font size=1>y</></></>",
+            ),
+            (
+                "<div><b>x</div><br>y<div>z",
+                "<div><b>x</></><b><br></>y<div>z</></>",
+            ),
             // Of more than three that are alike, three go on. The order of attributes is no difference.
-            ("<p><b><b><b><b>x<p>y", "<p><b><b><b><b>x</></></></></><p><b><b><b>y</></></></>"),
+            (
+                "<p><b><b><b><b>x<p>y",
+                "<p><b><b><b><b>x</></></></></><p><b><b><b>y</></></></>",
+            ),
             (
                 "<p><b c=1 d=1><b d=1 c=1><b c=1 d=1><b c=1 d=1><b>x<p>y",
                 "<p><b c=1 d=1><b d=1 c=1><b c=1 d=1><b c=1 d=1><b>x</></></></></></>\
@@ -760,7 +784,53 @@ mod tests {
             ("x</b>y", "xy"),
             ("<div><b>x</b></b>y", "<div><b>x</>y</>"),
             ("<b>x<object></b>y</object>z", "<b>x<object>y</>z</>"),
-            ("<b><table><td>x</b>y<i>z</table>w", "<b><table><td>xy<i>z</></></>w</>"),
+            (
+                "<b><table><td>x</b>y<i>z</table>w",
+                "<b><table><td>xy<i>z</></></>w</>",
+            ),
+            ("<b>x<marquee></b>y</marquee>z", "<b>x<marquee>y</>z</>"),
+            (
+                "<p><b>x</p><table><td><i>y</table>z",
+                "<p><b>x</></><table><td><i>y</></></><b>z</>",
+            ),
+            // Out of scope.
+            ("<b><svg><desc></b>x", "<b><svg><desc>x</></></>"),
+            // The new link is in the table, but what follows the table is in neither.
+            (
+                "<a>1<table><td><a>2</table>3",
+                "<a>1<table><td><a>2</></></>3</>",
+            ),
+            ("<a>1<table><a>2</a></table>3", "<a>1<table><a>2</></></>3"),
+            // Which tags open it again.
+            ("<p><b>x</p></br>y", "<p><b>x</></><b><br></>y</>"),
+            ("<p><b>x</p><rt>y", "<p><b>x</></><rt><b>y</></>"),
+            ("<p><b>x</p><source>y", "<p><b>x</></><source></><b>y</>"),
+            ("<p><b>x</p><img>y", "<p><b>x</></><b><img></>y</>"),
+            // Raw text is not formatted, but what follows it is.
+            (
+                "<p><b>x</p><style>y</style>z",
+                "<p><b>x</></><style>y</><b>z</>",
+            ),
+            (
+                "<p><b>x</p><textarea>y</textarea>z",
+                "<p><b>x</></><textarea>y</><b>z</>",
+            ),
+            (
+                "<svg><title><p><b>x</p>y",
+                "<svg><title><p><b>x</></><b>y</></></>",
+            ),
+            ("<marquee><b>x</marquee>y", "<marquee><b>x</></>y"),
+            (
+                "<p><b>x</p><svg><title>y",
+                "<p><b>x</></><b><svg><title>y</></></>",
+            ),
+            // Eight blocks at most, and the copy keeps its place after the other one.
+            (
+                "<section><b><div><div><div><div><div><div><div><div><div><i>x</b>y</div></div></\
+                 div></div></div></div></div></div></div></section>z",
+                "<section><b></><div><b></><div><b></><div><b></><div><b></><div><b></><div><b></\
+                 ><div><b></><div><b><div><i>xy</></></></></></></></></></></></><b><i>z</></>",
+            ),
             // SVG has its own elements of these names.
             ("<a><svg><a>x</a>y</a>z", "<a><svg><a>x</>y</></>z"),
             ("<p><b><svg></p>x", "<p><b><svg></></></><b>x</>"),
@@ -781,11 +851,58 @@ mod tests {
             let mut size = 0;
             for i in 0..doc.len() {
                 if let NodeKind::Element(e) = doc.kind(NodeId::from_index(i)) {
-                    size += 128 + e.attrs.iter().map(|a| a.name.len() + a.value.len()).sum::<usize>();
+                    size += 128
+                        + e.attrs
+                            .iter()
+                            .map(|a| a.name.len() + a.value.len())
+                            .sum::<usize>();
                 }
             }
-            assert!(size < 40 * html.len() + (1 << 20), "{size} of {}", html.len());
+            assert!(
+                size < 40 * html.len() + (1 << 20),
+                "{size} of {}",
+                html.len()
+            );
             assert!(depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH);
+        }
+    }
+
+    #[test]
+    fn raw_text_elements_keep_their_text() {
+        for tag in [
+            "style", "script", "title", "textarea", "noembed", "noframes",
+        ] {
+            let html = format!("<p><b>x</p><{tag}>t</{tag}>");
+            assert_eq!(brief(&html), format!("<p><b>x</></><{tag}>t</>"));
+        }
+    }
+
+    #[test]
+    fn the_list_of_formatting_is_limited() {
+        let open: String = (0..600).map(|i| format!("<b i{i}>")).collect();
+        let doc = parse(&format!("<p>{open}</p>x"));
+        // <html>, <head>, <body>, <p>, 600 and the copies of the last 512.
+        assert_eq!(depth_and_count(&doc, doc.root()).1, 4 + 600 + 512);
+    }
+
+    // Comparing copies of the attributes took 6 s.
+    #[test]
+    fn many_formatting_elements_with_attributes() {
+        let html: String = (0..50_000).map(|i| format!("<font z={i} y>")).collect();
+        assert_eq!(parse(&html).len(), 50_004);
+    }
+
+    #[test]
+    fn links_in_tables_stay_within_max_depth() {
+        for unit in [
+            "<a><table>",
+            "<a><table><p>",
+            "<a><b><table>",
+            "<a><table></a><i><p>x",
+        ] {
+            let doc = parse(&unit.repeat(1_000));
+            let depth = depth_and_count(&doc, doc.root()).0;
+            assert!((500..=MAX_DEPTH).contains(&depth), "{unit}: {depth}");
         }
     }
 
@@ -800,7 +917,10 @@ mod tests {
 
     #[test]
     fn nul_in_text() {
-        assert_body("a\0b<p>\0</p>", "(element body\n      \"ab\"\n      (element p))");
+        assert_body(
+            "a\0b<p>\0</p>",
+            "(element body\n      \"ab\"\n      (element p))",
+        );
         assert_body("\0", "(element body)");
         assert_body(
             "<svg>a\0<![CDATA[\0]]><desc>b\0<p>\0",

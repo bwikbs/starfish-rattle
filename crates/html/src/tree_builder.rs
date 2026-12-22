@@ -293,6 +293,13 @@ fn takes_formatting(name: &str) -> bool {
         )
 }
 
+/// An entry of the list of active formatting elements.
+struct Formatting {
+    el: NodeId,
+    /// Equal for elements with the same name and attributes, so that few have to be compared.
+    print: u64,
+}
+
 struct TreeBuilder {
     doc: Document,
     open: Vec<NodeId>,
@@ -305,12 +312,14 @@ struct TreeBuilder {
     has_svg: bool,
     /// The formatting elements that go on, and the ones that keep them out ("list of active
     /// formatting elements", HTML 13.2.4.3). At most `MAX_DEPTH`.
-    formatting: Vec<NodeId>,
+    formatting: Vec<Formatting>,
     /// Whether all of `formatting` is open. Any tag can change that.
     formatting_is_open: bool,
     /// What copies of formatting elements may still cost, about in bytes. A page of n tags could
     /// ask for n times `MAX_DEPTH` of them.
     copies_left: usize,
+    /// Whether an element is no longer in `open` though some inside of it are.
+    open_has_gaps: bool,
 }
 
 impl TreeBuilder {
@@ -325,6 +334,7 @@ impl TreeBuilder {
             formatting: Vec::new(),
             formatting_is_open: true,
             copies_left: input_len.saturating_mul(16).saturating_add(1 << 20),
+            open_has_gaps: false,
         }
     }
 
@@ -335,11 +345,25 @@ impl TreeBuilder {
             .expect("open stack non-empty in body modes")
     }
 
+    /// How deep the current element is, `<html>` being 1.
+    fn depth(&self) -> usize {
+        if !self.open_has_gaps {
+            return self.open.len();
+        }
+        let mut depth = 0;
+        let mut at = Some(self.current());
+        while let Some(n) = at {
+            depth += 1;
+            at = self.doc.parent(n);
+        }
+        depth - 1 // the document
+    }
+
     /// Append a new element to the current one. At `MAX_DEPTH` the current one
     /// closes first, so the new one becomes its sibling. The closed one's end
     /// tag then closes nothing, or an outer element of the same name.
     fn insert_element(&mut self, name: &str, attrs: Vec<Attr>) -> NodeId {
-        if self.open.len() == MAX_DEPTH {
+        while self.depth() >= MAX_DEPTH {
             self.open.pop();
         }
         let el = self.doc.create_element(name);
@@ -609,6 +633,16 @@ impl TreeBuilder {
         false
     }
 
+    /// Whether the current element holds only text, which is not formatted.
+    fn in_raw_text(&self) -> bool {
+        let raw = matches!(
+            self.doc.tag_name(self.current()),
+            Some("noembed" | "noframes" | "script" | "style" | "textarea" | "title")
+        );
+        // In SVG none of them does.
+        raw && !self.in_svg(&self.open[..self.open.len() - 1])
+    }
+
     fn in_body(&mut self, token: Token) {
         let ends_svg = match &token {
             Token::StartTag { name, attrs, .. } => ends_svg(name, attrs),
@@ -626,7 +660,7 @@ impl TreeBuilder {
                 }
             }
             Token::Character(c) => {
-                if !self.formatting_is_open && !self.in_svg(&self.open) {
+                if !self.formatting_is_open && !self.in_svg(&self.open) && !self.in_raw_text() {
                     self.reopen_formatting();
                 }
                 self.insert_text(c);
@@ -663,8 +697,11 @@ impl TreeBuilder {
                     && let Some(old) = self.last_formatting("a")
                 {
                     self.end_formatting("a");
-                    self.formatting.retain(|n| *n != old);
+                    self.formatting.retain(|n| n.el != old);
+                    let open = self.open.len();
                     self.open.retain(|n| *n != old);
+                    // What is open inside of it stays there.
+                    self.open_has_gaps |= self.open.len() < open;
                 }
                 if takes_formatting(&name) {
                     self.reopen_formatting();
@@ -813,8 +850,8 @@ impl TreeBuilder {
 
     /// Forget the formatting elements inside a table cell or the like that is closed.
     fn drop_hidden_formatting(&mut self) {
-        while let Some(i) = self.formatting.iter().rposition(|n| self.is_marker(*n))
-            && !self.open.contains(&self.formatting[i])
+        while let Some(i) = self.formatting.iter().rposition(|n| self.is_marker(n.el))
+            && !self.open.contains(&self.formatting[i].el)
         {
             self.formatting.truncate(i);
         }
@@ -831,23 +868,24 @@ impl TreeBuilder {
             .formatting
             .iter()
             .rev()
-            .take_while(|n| !self.is_marker(**n));
+            .take_while(|n| !self.is_marker(n.el));
         shown
-            .find(|n| self.doc.tag_name(**n) == Some(name))
-            .copied()
+            .find(|n| self.doc.tag_name(n.el) == Some(name))
+            .map(|n| n.el)
     }
 
     /// Append `el` to the list. Of more than three that are alike, the first goes.
     fn add_formatting(&mut self, el: NodeId) {
         self.drop_hidden_formatting();
+        let print = self.print_of(el);
         if !self.is_marker(el) {
             let mut alike = 0;
             let mut first = 0;
             for (i, n) in self.formatting.iter().enumerate().rev() {
-                if self.is_marker(*n) {
+                if self.is_marker(n.el) {
                     break;
                 }
-                if self.are_alike(*n, el) {
+                if n.print == print && self.are_alike(n.el, el) {
                     alike += 1;
                     first = i;
                 }
@@ -860,7 +898,7 @@ impl TreeBuilder {
         if self.formatting.len() == MAX_DEPTH {
             self.formatting.remove(0);
         }
-        self.formatting.push(el);
+        self.formatting.push(Formatting { el, print });
     }
 
     /// Whether two elements have the same name and attributes, in any order.
@@ -873,14 +911,36 @@ impl TreeBuilder {
             return false;
         }
         let sorted = |attrs: &[Attr]| {
-            let mut pairs: Vec<(String, String)> = attrs
-                .iter()
-                .map(|a| (a.name.clone(), a.value.clone()))
-                .collect();
-            pairs.sort();
-            pairs
+            let mut order: Vec<usize> = (0..attrs.len()).collect();
+            order.sort_by(|i, j| attrs[*i].name.cmp(&attrs[*j].name));
+            order
         };
-        a.attrs == b.attrs || sorted(&a.attrs) == sorted(&b.attrs)
+        // An element has each attribute once.
+        let (left, right) = (sorted(&a.attrs), sorted(&b.attrs));
+        left.iter()
+            .zip(&right)
+            .all(|(i, j)| a.attrs[*i] == b.attrs[*j])
+    }
+
+    /// The sum over the attributes makes their order no difference.
+    fn print_of(&self, n: NodeId) -> u64 {
+        let NodeKind::Element(e) = self.doc.kind(n) else {
+            return 0;
+        };
+        // FNV-1a
+        let hash = |parts: [&str; 2]| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for part in parts {
+                for b in part.bytes().chain([0xff]) {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            h
+        };
+        let name = hash([&e.name, ""]);
+        e.attrs
+            .iter()
+            .fold(name, |sum, a| sum.wrapping_add(hash([&a.name, &a.value])))
     }
 
     /// Open the formatting elements again that closed with their block, so that what follows is
@@ -891,16 +951,16 @@ impl TreeBuilder {
         let last_open = self
             .formatting
             .iter()
-            .rposition(|n| self.is_marker(*n) || self.open.contains(n));
+            .rposition(|n| self.is_marker(n.el) || self.open.contains(&n.el));
         for i in last_open.map_or(0, |i| i + 1)..self.formatting.len() {
             if self.copies_left == 0 {
                 self.formatting.clear();
                 return;
             }
-            let (name, attrs) = self.copy_of(self.formatting[i]);
+            let (name, attrs) = self.copy_of(self.formatting[i].el);
             let copy = self.insert_element(&name, attrs);
             self.open.push(copy);
-            self.formatting[i] = copy;
+            self.formatting[i].el = copy;
         }
     }
 
@@ -936,7 +996,7 @@ impl TreeBuilder {
             }
         }
         if self.doc.tag_name(self.current()) == Some(name)
-            && !self.formatting.contains(&self.current())
+            && !self.formatting.iter().any(|n| n.el == self.current())
         {
             self.open.pop();
             return;
@@ -947,7 +1007,7 @@ impl TreeBuilder {
                 return self.close_unless_special(name);
             };
             let Some(at) = self.open.iter().rposition(|n| *n == element) else {
-                self.formatting.retain(|n| *n != element);
+                self.formatting.retain(|n| n.el != element);
                 return;
             };
             if !self.finds_in_scope(false, |n, _| n == element) {
@@ -959,7 +1019,7 @@ impl TreeBuilder {
                 .find(|i| self.doc.tag_name(self.open[*i]).is_some_and(is_special));
             let Some(mut block_at) = block else {
                 self.open.truncate(at);
-                self.formatting.retain(|n| *n != element);
+                self.formatting.retain(|n| n.el != element);
                 return;
             };
             let block = self.open[block_at];
@@ -968,7 +1028,7 @@ impl TreeBuilder {
             let mut bookmark = self
                 .formatting
                 .iter()
-                .position(|n| *n == element)
+                .position(|n| n.el == element)
                 .unwrap_or(0);
             let mut last = block;
             let mut i = block_at;
@@ -977,7 +1037,7 @@ impl TreeBuilder {
                 i -= 1;
                 count += 1;
                 let node = self.open[i];
-                let mut listed = self.formatting.iter().position(|n| *n == node);
+                let mut listed = self.formatting.iter().position(|n| n.el == node);
                 if count > 3
                     && let Some(l) = listed.take()
                 {
@@ -993,7 +1053,7 @@ impl TreeBuilder {
                 };
                 let copy = self.detached_copy(node);
                 self.open[i] = copy;
-                self.formatting[l] = copy;
+                self.formatting[l].el = copy;
                 if last == block {
                     bookmark = l + 1;
                 }
@@ -1007,8 +1067,14 @@ impl TreeBuilder {
                 self.move_to(copy, child);
             }
             self.doc.append_child(block, copy);
-            self.formatting.insert(bookmark, copy);
-            self.formatting.retain(|n| *n != element);
+            let print = self
+                .formatting
+                .iter()
+                .find(|n| n.el == element)
+                .map_or(0, |n| n.print);
+            self.formatting
+                .insert(bookmark, Formatting { el: copy, print });
+            self.formatting.retain(|n| n.el != element);
             self.open.insert(block_at + 1, copy);
             self.open.remove(at);
         }

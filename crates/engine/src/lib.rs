@@ -116,6 +116,9 @@ mod tests {
             let html = format!("<style>{broken}</style><style>body{{background:#ff0000}}</style>");
             assert_eq!(render_html(&html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]), "{broken}");
         }
+        // Formatting that goes on from a paragraph is no part of it either.
+        let html = "<p><b></p><style>body{background:#ff0000}</style>";
+        assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));
         // The later one wins, and `<!-- -->` in one is no part of its text.
         let html = "<style>body{background:#0000ff}</style><style><!-- body{background:#ff0000} --></style>";
         assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));

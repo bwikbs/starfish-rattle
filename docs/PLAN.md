@@ -984,7 +984,7 @@ pub const MAX_DIMENSION: u32 = 20_000;
 /// Regular를 읽지 못하거나 파싱하지 못하면 사람이 읽을 메시지를 `Err`로.
 pub fn load_fonts(regular: &str, bold: Option<&str>) -> Result<FontDb, String>;
 
-/// 문서의 모든 `<style>` 요소의 텍스트를 문서 순서로 이어 붙인다(사이에 `\n`).
+/// 각 `<style>` 요소의 텍스트를 문서 순서로. 잇지 않고 하나씩 시트로 읽는다: 닫지 않은 주석이나 블록은 그 요소에서 끝난다.
 pub fn extract_css(doc: &Document) -> Vec<String>;
 
 /// HTML → 픽셀. `css`가 있으면 문서의 `<style>` 뒤에 오는 저자 시트로 더한다.
