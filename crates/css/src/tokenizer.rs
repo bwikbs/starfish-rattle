@@ -28,6 +28,10 @@ pub enum Token {
     Colon,
     Semicolon,
     Comma,
+    /// `<!--`
+    Cdo,
+    /// `-->`
+    Cdc,
     LeftBrace,
     RightBrace,
     LeftParen,
@@ -82,7 +86,15 @@ impl<'a> Tokenizer<'a> {
             b'@' => self.consume_at(),
             b'+' | b'-' | b'.' if self.is_number_start() => self.consume_numeric(),
             b'0'..=b'9' => self.consume_numeric(),
-            _ if is_ident_start(b) => self.consume_ident_like(),
+            b'<' if self.input[self.pos..].starts_with("<!--") => {
+                self.pos += 4;
+                Token::Cdo
+            }
+            b'-' if self.input[self.pos..].starts_with("-->") => {
+                self.pos += 3;
+                Token::Cdc
+            }
+            _ if self.starts_ident() => self.consume_ident_like(),
             // ASCII, because every other byte starts an identifier.
             _ => self.single(Token::Delim(b as char)),
         }
@@ -162,7 +174,7 @@ impl<'a> Tokenizer<'a> {
 
     fn consume_at(&mut self) -> Token {
         self.pos += 1;
-        if matches!(self.peek(), Some(b) if is_ident_start(b)) {
+        if self.starts_ident() {
             Token::AtKeyword(self.consume_name())
         } else {
             Token::Delim('@')
@@ -215,6 +227,13 @@ impl<'a> Tokenizer<'a> {
         self.input[start..self.pos].to_string()
     }
 
+    /// Whether an identifier starts here. A `-` starts one only before a letter or another `-`,
+    /// so that `2-3` is two numbers.
+    fn starts_ident(&self) -> bool {
+        let letter = usize::from(self.peek() == Some(b'-'));
+        matches!(self.peek_at(letter), Some(b) if is_ident_start(b))
+    }
+
     /// Whether a `+`, `-` or `.` here starts a number.
     fn is_number_start(&self) -> bool {
         let digits = if self.peek() == Some(b'.') || self.peek_at(1) != Some(b'.') {
@@ -251,7 +270,7 @@ impl<'a> Tokenizer<'a> {
 
         match self.peek() {
             Some(b'%') => self.single(Token::Percentage(value)),
-            Some(b) if is_ident_start(b) => Token::Dimension {
+            _ if self.starts_ident() => Token::Dimension {
                 value,
                 unit: self.consume_name().to_ascii_lowercase(),
             },
@@ -435,6 +454,43 @@ mod tests {
     }
 
     #[test]
+    fn a_minus_is_a_sign_a_name_or_a_delim() {
+        let unit = |value: f32, unit: &str| Token::Dimension {
+            value,
+            unit: unit.into(),
+        };
+        for (css, want) in [
+            ("2-3", vec![Token::Number(2.0), Token::Number(-3.0)]),
+            ("2-.5", vec![Token::Number(2.0), Token::Number(-0.5)]),
+            ("2-a", vec![unit(2.0, "-a")]),
+            ("2--3", vec![unit(2.0, "--3")]),
+            ("2px-3", vec![unit(2.0, "px-3")]),
+            ("2-", vec![Token::Number(2.0), Token::Delim('-')]),
+            (
+                "2-%",
+                vec![Token::Number(2.0), Token::Delim('-'), Token::Delim('%')],
+            ),
+            ("-a", vec![Token::Ident("-a".into())]),
+            ("--", vec![Token::Ident("--".into())]),
+            ("-é", vec![Token::Ident("-é".into())]),
+            (
+                "- a",
+                vec![
+                    Token::Delim('-'),
+                    Token::Whitespace,
+                    Token::Ident("a".into()),
+                ],
+            ),
+            ("@-a", vec![Token::AtKeyword("-a".into())]),
+            ("@-1", vec![Token::Delim('@'), Token::Number(-1.0)]),
+        ] {
+            let mut toks = lex(css);
+            toks.pop();
+            assert_eq!(toks, want, "{css}");
+        }
+    }
+
+    #[test]
     fn whole_non_ascii_chars() {
         assert_eq!(lex("tést")[0], Token::Ident("tést".into()));
         assert_eq!(lex("#平和")[0], Token::Hash("平和".into()));
@@ -482,6 +538,29 @@ mod tests {
                 Token::Eof
             ]
         );
+        let quoted = |s: &str| {
+            vec![
+                Token::Function("url".into()),
+                Token::Str(s.into()),
+                Token::RightParen,
+                Token::Eof,
+            ]
+        };
+        assert_eq!(lex("url('a[)/*b')"), quoted("a[)/*b"));
+        // A backslash before a newline is no escape, so it is text and the newline whitespace.
+        for newline in ["\n", "\r\n", "\u{c}"] {
+            assert_eq!(
+                lex(&format!("url(a\\{newline}b)")),
+                vec![
+                    Token::Function("url".into()),
+                    Token::Str("a\\".into()),
+                    Token::Whitespace,
+                    Token::Str("b".into()),
+                    Token::RightParen,
+                    Token::Eof
+                ]
+            );
+        }
         // The end of the input closes it.
         for css in ["url(", "url( ", "url(a[", "url(a\\", "url(a\\)", "url(/*"] {
             assert!(!lex(css).contains(&Token::RightParen), "{css}");

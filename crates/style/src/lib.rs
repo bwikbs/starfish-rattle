@@ -16,8 +16,8 @@ pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
 
-use cascade::{Origin, cascade};
-use matching::Subject;
+use cascade::{Origin, cascade, place_rules};
+use matching::{Matcher, Subject};
 use properties::{EmContext, FontFamilies};
 
 /// The computed style of each element, indexed by `NodeId::index()`.
@@ -52,26 +52,44 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
     let mut root_font_size = initial.font_size;
 
     let mut families = FontFamilies::new();
-    let selectors = sheets.iter().flat_map(|(_, s)| &s.rules).flat_map(|r| &r.selectors);
-    let no_marks = vec![0; selectors.map(|s| s.parts.len()).sum()];
-    // The previous element and its ancestors, each with its selector marks.
-    let mut path: Vec<(NodeId, Vec<u8>)> = Vec::new();
+    let rules = place_rules(&sheets);
+    let mut matcher = Matcher::default();
+    for (i, placed) in rules.iter().enumerate() {
+        for selector in &placed.rule.selectors {
+            matcher.add(i, selector);
+        }
+    }
+    // The previous element and its ancestors: those that `matcher` has entered.
+    let mut path: Vec<(NodeId, Subject)> = Vec::new();
 
     // Pre-order, so a parent's style is there before its children need it. A loop, because `Document`
     // itself puts no limit on nesting.
     let mut next = doc.first_child(doc.root());
     while let Some(node) = next {
         if doc.tag_name(node).is_some() {
-            let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
-            let mut style = parent.inherit_from();
-            let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
-            while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
-                path.pop();
-            }
-            let parent_marks = path.last().map_or(&no_marks, |(_, marks)| marks);
             let subject = Subject::new(doc, node);
-            let marks = cascade(&subject, &sheets, parent_marks, ctx, &mut families, &mut style);
-            path.push((node, marks));
+            // The last one left is the previous sibling.
+            let mut left = None;
+            while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
+                left = path.pop().zip(matcher.leave());
+            }
+            // Siblings with equal subjects share a style. That is right only as long as nothing but the
+            // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
+            // structural selectors, `style=` or presentational attributes has to compare those here too.
+            let twin = left.filter(|((_, s), _)| *s == subject);
+            let (marks, style) = match twin.and_then(|((n, _), marks)| Some((marks, tree.get(n)?.clone()))) {
+                Some(same) => same,
+                None => {
+                    let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
+                    let mut style = parent.inherit_from();
+                    let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
+                    let hits = matcher.hits(&subject);
+                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, &mut style);
+                    (matcher.marks(&hits), style)
+                }
+            };
+            matcher.enter(marks);
+            path.push((node, subject));
             if doc.tag_name(node) == Some("html") {
                 root_font_size = style.font_size;
             }
@@ -99,7 +117,7 @@ fn next_in_document(doc: &Document, node: NodeId) -> Option<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_css::parse_stylesheet;
+    use starfish_css::{Combinator, SelectorPart, parse_stylesheet};
     use starfish_dom::NodeKind;
     use starfish_html::parse;
     use std::rc::Rc;
@@ -372,6 +390,17 @@ mod tests {
         let p = t.computed(find(&doc, "p"));
         assert_eq!(p.font_size, 40.0);
         assert_eq!(p.width, Length::Px(40.0));
+    }
+
+    #[test]
+    fn font_size_percent_does_not_compound() {
+        let (doc, t) = style(
+            "<div><p>hi<b>x</b></p></div>",
+            "div { font-size: 20px } p { font-size: 30px; font-size: 150% } b { font-size: 50%; width: 1em }",
+        );
+        assert_eq!(t.computed(find(&doc, "p")).font_size, 30.0);
+        assert_eq!(t.computed(find(&doc, "b")).font_size, 15.0);
+        assert_eq!(t.computed(find(&doc, "b")).width, Length::Px(15.0));
     }
 
     #[test]
@@ -914,11 +943,19 @@ mod tests {
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
         // A color the engine doesn't know must not cost the border.
-        for color in ["papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)"] {
+        for color in [
+            "papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)",
+            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "--f()", "--F(1)", "attr(x)", "if(else: red)",
+        ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
             assert_eq!(border(&css), (1.0, solid, green()), "{color}");
         }
-        for word in ["initial", "unset", "Revert", "revert-layer"] {
+        for width in ["calc(1px + 1px)", "Min(1px, 2px)", "-WebKit-calc(1px)", "random(1px, 2px)"] {
+            let css = format!("border: 2px solid red; border: {width} solid blue");
+            assert_eq!(border(&css), (3.0, solid, blue()), "{width}");
+        }
+        for word in ["none", "initial", "unset", "Revert", "revert-layer"] {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
@@ -927,6 +964,11 @@ mod tests {
             "-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue",
             "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
             "solid currentcolor red", "initial solid", "inherit",
+            "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
+            "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
+            "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
+            "attr( ) solid", "env() solid", "if() solid", "--() solid", "1px solid alpha(red)",
+            "-webkit-min(1px, 2px) solid",
         ] {
             assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
         }
@@ -990,6 +1032,27 @@ mod tests {
         assert!(Rc::ptr_eq(list("p"), list("i")));
     }
 
+    #[test]
+    fn font_family_lists_are_not_mixed_up() {
+        // The same place in each sheet and rule, and the UA sheet comes before both.
+        let sheet = |names: [&str; 4]| {
+            let [a, b, c, d] = names;
+            parse_stylesheet(&format!(
+                "#{a} {{ font-family: {a} }} #{b} {{ font-family: {b} }}
+                 #{c} {{ font-family: bad 1; font-family: {c}; font-family: bad 2 }}
+                 #{d} {{ color: red; font-family: {d}; font-family: \"{d}\", {a} }}"
+            ))
+        };
+        let doc = parse(&["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| format!("<i id={id}></i>")).concat());
+        let t = style_tree(&doc, &[sheet(["a", "b", "c", "d"]), sheet(["e", "f", "g", "h"])]);
+        for (id, want) in [
+            ("a", vec!["a"]), ("b", vec!["b"]), ("c", vec!["c"]), ("d", vec!["d", "a"]),
+            ("e", vec!["e"]), ("f", vec!["f"]), ("g", vec!["g"]), ("h", vec!["h", "e"]),
+        ] {
+            assert_eq!(*t.computed(find_id(&doc, id)).font_family, want, "{id}");
+        }
+    }
+
     // --- documents and selectors built to be expensive ---
 
     #[test]
@@ -1008,6 +1071,110 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The definition, without an index or a shared style: `parts` ends with the compound for `node`.
+    fn matches_naively(doc: &Document, node: NodeId, parts: &[SelectorPart]) -> bool {
+        let Some((SelectorPart::Compound(c), left)) = parts.split_last() else {
+            return false;
+        };
+        let class = doc.get_attribute(node, "class").unwrap_or("");
+        if c.tag.as_ref().is_some_and(|t| Some(t.as_str()) != doc.tag_name(node))
+            || c.ids.iter().any(|id| Some(id.as_str()) != doc.get_attribute(node, "id"))
+            || c.classes.iter().any(|want| !class.split_ascii_whitespace().any(|c| c == want))
+        {
+            return false;
+        }
+        let Some((SelectorPart::Combinator(combinator), left)) = left.split_last() else {
+            return true;
+        };
+        let mut above = doc.parent(node).filter(|p| doc.tag_name(*p).is_some());
+        while let Some(p) = above {
+            if matches_naively(doc, p, left) {
+                return true;
+            }
+            if *combinator == Combinator::Child {
+                return false;
+            }
+            above = doc.parent(p).filter(|p| doc.tag_name(*p).is_some());
+        }
+        false
+    }
+
+    /// Pseudorandom pages and sheets of a few names, so that most selectors match somewhere.
+    #[test]
+    fn styles_agree_with_naive_matching() {
+        let tags = ["<b>", "<b class=x>", "<b class='y x x'>", "<i id=n>", "<i class=y id=n>", "</b>", "</i>", "</b>"];
+        let compounds = ["b", "i", "*", ".x", ".y", "#n", "i.y", ".x.y", "b.y.x", "#n.y", "i#n"];
+        let mut state = 1u32;
+        let mut pick = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as usize % n
+        };
+        let mut hits = 0;
+        for _ in 0..300 {
+            let html: String = (0..30).map(|_| tags[pick(tags.len())]).collect();
+            let mut css = String::new();
+            for i in 0..12 {
+                for _ in 0..pick(2) {
+                    css.push_str(compounds[pick(compounds.len())]);
+                    css.push(',');
+                }
+                for _ in 0..pick(4) {
+                    css.push_str(compounds[pick(compounds.len())]);
+                    css.push_str([" ", ">"][pick(2)]);
+                }
+                css.push_str(&format!("{}{{width:{i}px;font-size:{}px}}", compounds[pick(compounds.len())], i + 100));
+            }
+            let doc = parse(&html);
+            let sheet = parse_stylesheet(&css);
+            let t = style_tree(&doc, &[parse_stylesheet(&css)]);
+            for node in (0..doc.len()).map(NodeId::from_index) {
+                let Some(s) = t.get(node) else { continue };
+                let mut best = None;
+                for (i, rule) in sheet.rules.iter().enumerate() {
+                    for selector in &rule.selectors {
+                        let hit = matches_naively(&doc, node, &selector.parts);
+                        assert_eq!(hit, matches(&doc, node, selector), "{html} {css}");
+                        if hit {
+                            best = best.max(Some((selector.specificity, i)));
+                            hits += 1;
+                        }
+                    }
+                }
+                let want = best.map_or(Length::Auto, |(_, i)| Length::Px(i as f32));
+                assert_eq!(s.width, want, "{html} {css}");
+            }
+        }
+        assert!(hits > 10_000, "{hits}");
+    }
+
+    /// Siblings that differ only in another attribute share a style. If one of these starts to count,
+    /// the second <p> gets another style next to its twin than behind an element that is none.
+    #[test]
+    fn a_shared_style_is_the_one_without_sharing() {
+        let css = "p { width: 7px } b p { color: blue }";
+        for attr in [
+            "style='color: red; display: inline'", "hidden", "align=center", "title=x", "lang=ko", "dir=rtl",
+            "data-x=1", "class=''", "id=x", "class=x", "",
+        ] {
+            let last = |between: &str| {
+                let (doc, t) = style(&format!("<p>a</p>{between}<p {attr}>b</p>"), css);
+                let mut n = doc.first_child(find(&doc, "body")).unwrap();
+                while let Some(next) = doc.next_sibling(n) {
+                    n = next;
+                }
+                assert_eq!(doc.tag_name(n), Some("p"));
+                t.computed(n).clone()
+            };
+            assert_eq!(last(""), last("<i></i>"), "{attr}");
+        }
+    }
+
+    #[test]
+    fn many_equal_siblings_and_rules() {
+        let (doc, t) = style(&"<p>x".repeat(20_000), &"p { color: red }".repeat(5_000));
+        assert_eq!(t.computed(find(&doc, "p")).color, red());
     }
 
     #[test]
@@ -1090,6 +1257,24 @@ mod tests {
         let (doc, innermost) = nested_divs(100_000);
         let t = style_tree(&doc, &[parse_stylesheet("div { color: red }")]);
         assert_eq!(t.computed(innermost).color, red());
+    }
+
+    /// Every element matches every compound here, so whatever is kept for each hit adds up.
+    #[test]
+    fn open_elements_keep_little_of_what_they_match() {
+        let sheet = parse_stylesheet(&"b b > b { } * { }".repeat(1000));
+        let mut matcher = Matcher::default();
+        for (i, rule) in sheet.rules.iter().enumerate() {
+            matcher.add(i, &rule.selectors[0]);
+        }
+        let doc = parse("<b>");
+        let subject = Subject::new(&doc, find(&doc, "b"));
+        for _ in 0..500 {
+            let hits = matcher.hits(&subject);
+            matcher.enter(matcher.marks(&hits));
+        }
+        assert_eq!(matcher.hits(&subject).len(), 4000);
+        assert!(matcher.kept_bytes() <= 500 * (4000 / 4 + 16), "{}", matcher.kept_bytes());
     }
 
     #[test]

@@ -325,9 +325,11 @@ pub const MAX_DEPTH: usize = 512;
 
 `31d09d3:crates/css/src/*`와 같다. 달라진 것은 `color`가 공개 모듈이 된 것과 `parse_color` 하나다.
 
+동작은 두 가지가 starfish-rs와 일부러 다르다(둘 다 CSS Syntax 3과 Chrome 159가 그렇다). 하나, 규칙 사이에 남은 `}`나 `;`를 건너뛰지 않고 다음 규칙의 셀렉터 부분으로 읽어, 그 규칙이 무효가 되어 버려진다(`p{a:b}} q{c:d} r{e:f}`에서 `q`가 사라진다, §5.5.3). 둘, 최상위에서 규칙 사이의 `<!--`와 `-->`는 건너뛴다. 규칙과 블록 안에서는 보통 토큰이라 셀렉터나 선언을 무효로 만든다.
+
 ```rust
 pub mod tokenizer {
-    /// CSS Syntax 3 토큰의 실용 부분집합(20종).
+    /// CSS Syntax 3 토큰의 실용 부분집합(22종).
     #[derive(Debug, Clone, PartialEq)]
     pub enum Token {
         Ident(String),
@@ -343,6 +345,10 @@ pub mod tokenizer {
         Colon,
         Semicolon,
         Comma,
+        /// `<!--`
+        Cdo,
+        /// `-->`
+        Cdc,
         LeftBrace,
         RightBrace,
         LeftParen,
@@ -526,6 +532,10 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree;
 /// `element`(요소 노드)가 `selector`에 맞는가.
 pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool;
 ```
+
+매칭은 문서 순서로 내려가며 한다. 셀렉터의 compound마다 id, class, 태그 중 처음 있는 것으로 색인해 두고(`matching.rs`의 `Matcher`), 요소는 자기 id·class·태그에 걸린 compound만 검사한다. 왼쪽 compound가 부모나 조상에서 맞았는지는 부모의 표시에서 읽는다. 열린 요소마다 compound 하나에 2비트(이 요소에서 맞음, 조상에서 맞음)이고, 깊은 문서에서 요소마다 곱해지는 메모리는 이것뿐이어야 한다.
+
+바로 앞 형제와 태그·id·class가 모두 같은 요소는 매칭과 cascade를 다시 하지 않고 그 형제의 스타일을 복사한다(`lib.rs`의 `style_tree`). **이 공유는 요소의 스타일이 부모와 태그·id·class만으로 정해지는 동안에만 옳다.** 속성 셀렉터, 형제 셀렉터(`+`, `~`), 구조 셀렉터(`:first-child`, `:nth-child()`, `:empty` 등)나 상태 셀렉터, `style=` 속성, `width=` 같은 표현 속성 중 하나라도 더하는 변경은 같은 커밋에서 그것을 비교 대상(`Subject`)에 넣거나 공유를 꺼야 한다. 색인은 이 조건과 무관하다.
 
 ### 3.5 `starfish_layout`
 

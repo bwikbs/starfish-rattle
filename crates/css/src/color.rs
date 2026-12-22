@@ -181,6 +181,9 @@ mod tests {
         assert_eq!(parse_rgb("1 2 3 / 50%"), rgba(1, 2, 3, 128));
         assert_eq!(parse_rgb("1 2 3/.25"), rgba(1, 2, 3, 64));
         assert_eq!(parse_rgb("100% 20 None / none"), rgba(255, 20, 0, 0));
+        // Two numbers need no space if the second has a sign.
+        assert_eq!(parse_rgb("1 2-3"), rgba(1, 2, 0, 255));
+        assert_eq!(parse_rgb("1 2+3"), rgba(1, 2, 3, 255));
         for bad in [
             "1 2",
             "1 2 3 4",
@@ -188,6 +191,12 @@ mod tests {
             "1 2 3 / 1 1",
             "/ 1 2 3",
             "1 2px 3",
+            "1 2-a",
+            "1 2 3 | 1",
+            "1 2 3 , 1",
+            "1 2 3 \\ 1",
+            "1 2 3 1 /",
+            "1 2 3 // 1",
         ] {
             assert_eq!(parse_rgb(bad), None, "{bad:?}");
         }

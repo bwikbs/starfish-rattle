@@ -3,16 +3,36 @@
 
 use std::rc::Rc;
 
-use starfish_css::{Declaration, Rgba, Specificity, Stylesheet};
+use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
 
 use crate::computed::{BorderStyle, ComputedStyle};
-use crate::matching::{Subject, match_step};
 use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
     UserAgent,
     Author,
+}
+
+/// A rule and its place in the cascade.
+pub(crate) struct PlacedRule<'a> {
+    origin: Origin,
+    pub rule: &'a Rule,
+    /// How many declarations all rules before it have, which makes an id for each declaration.
+    source_order: usize,
+}
+
+/// The rules of `sheets`, in precedence-base order.
+pub(crate) fn place_rules<'a>(sheets: &[(Origin, &'a Stylesheet)]) -> Vec<PlacedRule<'a>> {
+    let mut out = Vec::new();
+    let mut source_order = 0;
+    for (origin, sheet) in sheets {
+        for rule in &sheet.rules {
+            out.push(PlacedRule { origin: *origin, rule, source_order });
+            source_order += rule.declarations.len();
+        }
+    }
+    out
 }
 
 struct MatchedDecl<'a> {
@@ -33,49 +53,25 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
     }
 }
 
-/// Cascade matching declarations from `sheets` (each tagged with an origin, in
-/// precedence-base order) onto `style`, seeded by inheritance/initial.
-/// `parent_marks` and the returned marks of the element are those of
-/// `match_step`, for all selectors in a row.
+/// Cascade the declarations of `matched_rules`, given by their index in
+/// `rules` and their specificity, onto `style`, seeded by inheritance/initial.
 pub(crate) fn cascade(
-    subject: &Subject,
-    sheets: &[(Origin, &Stylesheet)],
-    parent_marks: &[u8],
+    rules: &[PlacedRule],
+    matched_rules: &[(usize, Specificity)],
     ctx: EmContext,
     families: &mut FontFamilies,
     style: &mut ComputedStyle,
-) -> Vec<u8> {
-    let mut marks = vec![0; parent_marks.len()];
-    let mut at = 0;
+) {
     let mut matched: Vec<MatchedDecl> = Vec::new();
-    // Counts the declarations that don't match too, which makes it an id of a declaration.
-    let mut source_order = 0usize;
-
-    for (origin, sheet) in sheets {
-        for rule in &sheet.rules {
-            // Max specificity among this rule's matching selectors.
-            let mut best: Option<Specificity> = None;
-            for sel in &rule.selectors {
-                let end = at + sel.parts.len();
-                if match_step(subject, &sel.parts, &parent_marks[at..end], &mut marks[at..end]) {
-                    best = Some(match best {
-                        Some(b) => b.max(sel.specificity),
-                        None => sel.specificity,
-                    });
-                }
-                at = end;
-            }
-            if let Some(specificity) = best {
-                for (i, declaration) in rule.declarations.iter().enumerate() {
-                    matched.push(MatchedDecl {
-                        origin: *origin,
-                        specificity,
-                        source_order: source_order + i,
-                        declaration,
-                    });
-                }
-            }
-            source_order += rule.declarations.len();
+    for &(index, specificity) in matched_rules {
+        let placed = &rules[index];
+        for (i, declaration) in placed.rule.declarations.iter().enumerate() {
+            matched.push(MatchedDecl {
+                origin: placed.origin,
+                specificity,
+                source_order: placed.source_order + i,
+                declaration,
+            });
         }
     }
 
@@ -112,7 +108,6 @@ pub(crate) fn cascade(
         }
     }
     finish_borders(style, border_color);
-    marks
 }
 
 /// Whole pixels, at least one (CSS Values 4, "snap as a border width").
@@ -139,27 +134,20 @@ fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
 mod tests {
     use super::*;
     use starfish_css::parse_stylesheet;
-    use starfish_dom::NodeId;
-    use starfish_html::parse;
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
     /// UA and an author sheet set the same property `!important`, UA wins.
     #[test]
     fn ua_important_beats_author_important() {
-        let doc = parse("<p>x</p>");
-        let p = (0..doc.len())
-            .map(NodeId::from_index)
-            .find(|n| doc.tag_name(*n) == Some("p"))
-            .expect("<p>");
-
         let ua = parse_stylesheet("p { color: #ff0000 !important }");
         let author = parse_stylesheet("p { color: #0000ff !important }");
         let sheets = [(Origin::UserAgent, &ua), (Origin::Author, &author)];
         let ctx = EmContext { parent_font_size: 16.0, root_font_size: 16.0 };
 
         let mut style = ComputedStyle::initial();
-        let marks = [0; 2]; // two selectors of one part
-        cascade(&Subject::new(&doc, p), &sheets, &marks, ctx, &mut FontFamilies::new(), &mut style);
+        let rules = place_rules(&sheets);
+        let same = Specificity { a: 0, b: 0, c: 1 };
+        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), &mut style);
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 }

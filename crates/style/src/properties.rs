@@ -365,14 +365,54 @@ const OTHER_COLORS: &[&str] = &[
 ];
 
 /// The color of a border, `None` for currentColor.
+// shortcut: a color function starfish_css can't compute draws in currentColor, and its arguments are
+// not checked, so `hsl(x)` passes; drop each one that starfish_css learns.
 fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
     match c {
         Component::Color(rgba) => Some(Some(*rgba)),
+        Component::Function { name, raw_args } => {
+            let relative = raw_args.to_ascii_lowercase().starts_with("from ");
+            let known = match name.as_str() {
+                // Without these, starfish_css would have read a valid one.
+                "rgb" | "rgba" => raw_args.contains('(') || relative,
+                "alpha" => relative,
+                "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix"
+                | "light-dark" | "contrast-color" => true,
+                _ => false,
+            };
+            known.then_some(None)
+        }
         Component::Keyword(k) => {
             let word = k.to_ascii_lowercase();
             (word == "currentcolor" || OTHER_COLORS.contains(&word.as_str())).then_some(None)
         }
         _ => None,
+    }
+}
+
+/// A math function, which may be a length. Its value is not computed, so it counts as `medium`.
+// shortcut: without a letter there is no unit, as in `calc(1%)`, but no other type error is found.
+fn math_width(c: &Component) -> Option<f32> {
+    let Component::Function { name, raw_args } = c else {
+        return None;
+    };
+    let math = [
+        "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "hypot", "random",
+    ];
+    let length = math.contains(&name.as_str()) && raw_args.contains(|c: char| c.is_ascii_alphabetic());
+    length.then_some(MEDIUM)
+}
+
+/// Whether anything can take the place of `c`, so that it makes no declaration invalid.
+fn is_substitution(c: &Component) -> bool {
+    let Component::Function { name, raw_args } = c else {
+        return false;
+    };
+    match name.as_str() {
+        "var" => raw_args.starts_with("--"),
+        "env" | "attr" | "if" => !raw_args.is_empty(),
+        // A function of the page's own.
+        _ => name.starts_with("--") && name.len() > 2,
     }
 }
 
@@ -393,14 +433,13 @@ fn apply_border_shorthand(
         if matches!(k.to_ascii_lowercase().as_str(), "initial" | "unset" | "revert" | "revert-layer"));
     let (mut width, mut line, mut color) = (None, None, None);
     for c in if reset { &[] } else { comps } {
-        if width.is_none() && let Some(w) = border_width(c) {
+        if width.is_none() && let Some(w) = border_width(c).or_else(|| math_width(c)) {
             width = Some(w);
         } else if line.is_none() && let Some(s) = line_style(c) {
             line = Some(s);
         } else if color.is_none() && let Some(rgba) = border_color_of(c) {
             color = Some(rgba);
-        } else if !matches!(c, Component::Function { .. }) {
-            // A function may be a color or a length that this engine doesn't know.
+        } else if !is_substitution(c) {
             return;
         }
     }
