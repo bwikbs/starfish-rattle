@@ -103,7 +103,7 @@ f32b3d3c714f1bd5689fad682b1744a9  e2m2.png   500x380
 | `F`, `T` | M1과 같다 |
 | `R <x> <y> <w> <h> <모서리 8개> <색>` | `FillRound` |
 | `O <바깥 x y w h> <모서리 8개> <안쪽 x y w h> <모서리 8개> <색>` | `FillRing` |
-| `G <x> <y> <w> <h> <모서리 8개> <각도 또는 corner-tl·tr·br·bl> <n> <(색 위치) n개>` | `Gradient`. 위치는 `<8자리>px`, `<8자리>%`, `-` |
+| `G <x> <y> <w> <h> <모서리 8개> <각도 또는 corner-tl·tr·br·bl> <n> <(색 위치) n개>` | `Gradient`. 위치는 `<8자리>px`, `<8자리>%`(백분율을 100으로 나눈 값), `-` |
 | `S <x> <y> <w> <h> <모서리 8개> <색> <blur> <spread> <dx> <dy>` | `Shadow` |
 | `I <x> <y> <w> <h> <가로 px> <세로 px>` | `Image`(번호 대신 고유 크기) |
 | `L <opacity>`, `P` | `PushLayer`, `PopLayer` |
@@ -364,7 +364,7 @@ impl LayoutBox {
 }
 ```
 
-배치가 끝난 트리의 모양: 블록의 자식은 `Level::Block`들이거나 `LineBox`들이고, 어느 쪽이든 `Float`와 `Positioned` 상자가 섞일 수 있다. `LineBox`의 자식은 `Marker`(있으면 처음), `TextRun`, `InlineBlock`, `Image`, 그리고 줄에 있던 `Float`·`Positioned`다. `InlineBox`는 M1처럼 남지 않는다. `page_height()`는 그대로 루트의 마진 상자다(루트는 float를 감싸지만 넘친 absolute는 세지 않는다. starfish-rs와 같다).
+배치가 끝난 트리의 모양: 블록의 자식은 `Level::Block`들이거나 `LineBox`들이고, 어느 쪽이든 `Float`와 `Positioned` 상자가 섞일 수 있다. `LineBox`의 자식은 `Marker`(있으면 처음), `TextRun`, `InlineBlock`, `Image`, 그리고 줄에 있던 `Float`·`Positioned`다. `InlineBox`는 M1처럼 남지 않는다. **`page_height()`는 넘친 것까지 센다:** 루트의 마진 상자의 아래 변과, 트리의 모든 상자 가운데 폭과 높이가 0보다 큰 테두리 상자의 아래 변 중 가장 낮은 것이다. `position: fixed` 상자는 그 하위 트리까지 뺀다. **위치 지정된 조상이 없는 `absolute` 상자**도, 그 하위 트리에서 세는 상자의 오른쪽 변이 모두 0 이하이면(화면 왼쪽 밖이라 스크롤해서 갈 수 없음) 하위 트리째 뺀다. 하나라도 0을 넘으면 모두 센다. 흐름 안의 상자, float, `relative`, 위치 지정된 조상이 있는 `absolute`는 왼쪽 밖에 있어도 센다(Chrome에서 13가지로 측정. `left: -100px; width: 50px`인 `absolute`에서 Chrome 20, starfish-rs 130. 페이지 `offleft`). `height: 10px`인 상자에서 넘친 글이나 absolute 상자가 잘리지 않는다. starfish-rs(`layout/src/lib.rs:131` `page_extent`)와 Chrome이 그렇고, M1은 루트의 마진 상자만 세어 페이지를 자른다(측정: 넘친 `<p>` 셋에서 57 대신 10). BASE가 고친다.
 
 ### 3.4 `starfish_layout`: 파일 사이의 이음매
 
@@ -623,7 +623,7 @@ impl Pixmap {
 | 둥근 모서리 | 모서리마다 κ = 0.5522848의 3차 곡선을 선분으로 평탄화하고 넓이를 부호 있는 누적으로 구한다(`crates/glyph`의 방법). `1a56606`의 `append_rounded_rect`와 같은 점 | 곡선 위 픽셀에서만 채널 차 최대 30(6.1절) |
 | 그라디언트 | `t = 0.5 + ((p - 중심) · 방향) / 길이`, 양쪽 색을 **미리 곱한** `f32`로 섞고 `c + dst * (1 - a)`를 반올림 | ≤ 2. 곱하지 않고 섞으면 46까지 벌어진다 |
 | 레이어 합성 | `round(c * o + dst * (1 - a * o / 255))` (`c`, `a`는 레이어의 미리 곱한 값) | 1,200개 중 3개가 1 |
-| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850` | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절) |
+| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850`. 마스크의 `clip`은 페이지를 사방으로 반지름의 3배 넓힌 것이다 | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절). 페이지의 변에 걸린 흐린 그림자는 일부러 다르다: starfish-rs는 흐리기 전에 마스크를 페이지로 잘라 Chrome과 최대 81 다르고, 넓히면 8이다(`shadedge`) |
 | 이미지 | 오늘 `raster.rs:2699-2829, 4176-4199`와 `image_store.rs:29-51`: 목적지가 원본의 절반 이하이면 절반 크기에서 시작해 bilinear | 0 (추정, 같은 식) |
 | 좁은 사각형 | `fill_rect`의 변을 `round()` 대신 `floor(v + 0.5)`로, `x + w <= 0`이나 `y + h <= 0`이면 그리지 않음 | 일부러 다르다. Chrome과 44가지 조합이 모두 같아진다(지금은 `x = -0.4, w = 0.3`과 `x = -0.5, w = 0.9`가 다름. 식을 `f32`로 계산해 대조함, 측정) |
 
@@ -639,7 +639,8 @@ impl FontDb {
 ### 3.6 `starfish_paint`
 
 ```rust
-/// 모서리 반지름 TL, TR, BR, BL(px): 가로 `x`, 세로 `y`. 줄이는 일은 래스터가 한다.
+/// 모서리 반지름 TL, TR, BR, BL(px): 가로 `x`, 세로 `y`. 변보다 길면 명령을 내는 쪽이 `RoundRect`와 같은 식으로
+/// 미리 줄인다: starfish-rs의 디스플레이 덤프에 줄인 값이 있다.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Corners { pub x: [f32; 4], pub y: [f32; 4] }
 
@@ -869,7 +870,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
   - `Float`·`Positioned`는 앞뒤에 인라인 형제가 있으면 그 인라인 묶음에 들고, 블록 사이에 있으면 블록의 자식으로 남는다
   - 마커는 첫 줄이 될 곳에 넣는다: 자식이 모두 인라인이면 맨 앞, 아니면 첫 블록이 보통 블록(`Display::Block`, 목록 항목이 아님)인 동안 그 안으로. 그런 곳이 없으면 넣지 않는다(오늘 `boxtree.rs:1010-1048`). 번호는 `<ol start>`와 `<li value>`를 따른다
   - `src`가 없는 `<img>`는 상자가 없다. `<br>`은 지금처럼 자식 없는 `InlineBox`다
-- 테스트 1: `relative_shifts_paint_only_sibling_reserved`. 새로: `Level`의 표(`display` × `float` × `position`), 익명 블록과 float의 묶임, `Limits`의 표(`box-sizing` × 최소 × 최대 × 백분율과 기준 없음), 재기만 하면 트리가 그대로임, `FloatContext`의 띠, `clear`가 있는 float
+- 테스트 1: `relative_shifts_paint_only_sibling_reserved`. 새로: `Level`의 표(`display` × `float` × `position`), 익명 블록과 float의 묶임, `Limits`의 표(`box-sizing` × 최소 × 최대 × 백분율과 기준 없음), 재기만 하면 트리가 그대로임, `FloatContext`의 띠, `clear`가 있는 float, `page_height()`가 넘친 글과 absolute는 세고 `fixed`와 화면 왼쪽 밖의 absolute는 세지 않음
 - 확인: `cargo test --workspace`(M1의 레이아웃 테스트는 호출만 바뀐다); 데모 골든 차이 0
 
 **ATTR** (약 800줄) — `style=`, 표현 속성, UA 여백, 형제 공유
@@ -979,7 +980,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 의존: PNG, JPEG-A, ORDER, FIT
 - 내용: 3.8절
 - 테스트 12: `decoded_img_emits_imageblit`, `broken_img_emits_placeholder_border`(둘은 `crates/engine`의 덤프로 본다), `decodes_2x2_png`, `missing_file_is_none_and_cached`, `non_image_file_is_none`, `resolve_relative_and_absolute`(바꿈), `intrinsic_size_via_trait`, `img_upscaled_pixels_match_source`, `broken_img_render_does_not_panic`, `img_huge_attr_render_does_not_hang`, `img_inf_attr_falls_back_to_intrinsic`, `img_intrinsic_render_height_grows`. 새로: 같은 `src` 1,000개가 한 번만 디코드됨, `/dev/zero`, `/proc/self/pagemap`, 폴더, FIFO, 한도 넷, 깨진 이미지도 한도에 듦
-- 확인: `G e2m4`, `G images`, `G boximg`, `G opinl`
+- 확인: `G e2m4`, `G images`, `G boximg`, `G opinl`, `G boxedimg`
 
 **JPEG-B** (약 450줄) — progressive
 - 소유: `crates/jpeg/**`
@@ -1043,15 +1044,17 @@ TOOL ─► JPEG-A ─────────┘   (+ FIT)      JPEG-A ─► J
 
 ### 6.1 통과 조건
 
-PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 지킬 수 없다. 정확한 넓이와 starfish-rs(tiny-skia의 4×4 표본)를 비교하면 모서리 넷짜리 상자 하나에서 100~200픽셀이 2를 넘고 최대 30이다. 그런데 starfish-rs와 Chrome도 서로 그만큼(최대 63) 다르다(측정). tiny-skia의 표본 방식을 약 900줄로 옮기는 대신 조건을 이렇게 정한다. **모서리 한도**는 페이지의 둥근 모서리마다(고리는 안팎을 따로) `1.5 * r + 10`을 더한 것이다(`r`은 큰 쪽 반지름, 축소한 뒤). 화면의 비율로 정하면 작은 페이지에서 지킬 수 없다: `radius`는 정확한 넓이로도 0.86 %다.
+PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 지킬 수 없다. 정확한 넓이와 starfish-rs(tiny-skia의 4×4 표본)를 비교하면 모서리 넷짜리 상자 하나에서 100~200픽셀이 2를 넘고 최대 30이다. 그런데 starfish-rs와 Chrome도 서로 그만큼(최대 63) 다르다(측정). tiny-skia의 표본 방식을 약 900줄로 옮기는 대신 조건을 이렇게 정한다. 페이지마다의 조건은 `tool/m2-pages.txt`에 있고 그것이 기준이다. **모서리 한도**는 페이지의 둥근 모서리마다(고리는 안팎을 따로) `1.5 * r + 10`을 더한 것이다(`r`은 큰 쪽 반지름, 축소한 뒤). 화면의 비율로 정하면 작은 페이지에서 지킬 수 없다: `radius`는 정확한 넓이로도 0.86 %다.
 
 | 페이지 | 조건(골든과 비교, `pngdiff.py`) | 디스플레이 덤프 |
 |---|---|---|
 | `e2m2`, `e2m3`, 텍스트와 사각형뿐인 페이지 | 다른 픽셀 0 | 벡터와 같음 |
+| `bgalpha` | 채널 차 ≤ 3(반투명한 색을 섞는 반올림. 래스터 크레이트로 그린 값이 3이다) | 같음 |
+| `marker`, `olist` | 둥근 마커의 5×5 밖은 0, 안은 ≤ 48 | 같음 |
 | `e2m1` | 마커 점 셋(`39,134`~`43,138`, `39,153`~`43,157`, `39,172`~`43,176`) 밖은 0 | 같음 |
 | `e2m4` | 다른 픽셀 0. 안 되면 이미지 안에서만 채널 차 ≤ 1 | 같음 |
 | `e2m5`, 둥근 모서리·그라디언트·그림자 페이지 | 채널 차 > 2인 픽셀 ≤ 모서리 한도, 최대 48 | 같음 |
-| Chrome에서 만든 골든(6.2절) | 다른 픽셀 0. `boximg`는 이미지 안에서만 채널 차 ≤ 16 | 비교하지 않음 |
+| Chrome에서 만든 골든(6.2절) | 다른 픽셀 0. `boximg`는 이미지 안에서만 채널 차 ≤ 2(맞는 필터는 1, 최근접은 8, 1px 밀리면 7), `shadedge`는 ≤ 8(상자 흐림 세 번과 Chrome의 흐림의 차이. 래스터 크레이트로 그린 값이 8이다), `opinl`은 투명한 두 상자 안에서만 ≤ 1(3.5절의 합성식이 Chrome과 1 다르다) | 비교하지 않음 |
 | M1의 데모 | 다른 픽셀 0 | 같음 |
 
 3.5절의 식을 그대로 옮긴 모의 계산과 골든을 비교한 값(측정, 글자 제외):
@@ -1059,7 +1062,7 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 | 페이지 | 모서리 한도 | 채널 차 > 2인 픽셀 | 최대 |
 |---|---:|---:|---:|
 | `e2m5` | 480 | 218 | 21 |
-| `radius` | 717 | 513 | 39 |
+| `radius` | 703 | 513 | 39 |
 | 각진 상자의 흐린 그림자 | 0 | 0 | 0 |
 
 두 빌드는 모든 페이지에서 덤프와 PNG가 바이트까지 같아야 한다(`diff-builds.sh`). 덤프가 벡터와 다른데 그림이 통과하면 통과가 아니다.
@@ -1075,27 +1078,33 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 | 무리 | 이름 | 여는 패키지 | starfish-rs(8866dd1)와 Chrome |
 |---|---|---|---|
 | float | `clearm` | W3 | 같음 |
-| | `inlfloat`, `encl` | FIT | 같음 |
+| | `inlfloat`, `encl`, `misc` | FIT | 같음(`misc`는 `right`·`bottom`, absolute 안의 absolute, 넘친 블록도) |
 | | `bfcfloat` | FLEX | 같음 |
 | | `floatclear` | W3 | **starfish-rs가 틀림**: `clear: left`인 float가 앞의 float 옆에 남는다. Chrome 골든 |
 | | `floatsum`, `floatsum2` | FIT | **starfish-rs가 틀림**: shrink-to-fit에서 float를 더하지 않아 아래로 떨어진다. Chrome 골든 |
 | 크기 | `boxsize` | FIT | 같음(차이 0) |
 | | `boxflex` | FLEX | 같음(차이 0) |
+| | `offleft` | FIT | 페이지 높이(3.3절). **starfish-rs가 틀림**: 화면 왼쪽 밖의 absolute를 센다. Chrome 골든 |
 | 인라인 | `strut`, `rel`, `brclear` | W3, W3, FIT | 같음 |
 | | `ib`, `ibpct` | FIT | 같음 |
 | | `emptyinl` | W3 | **starfish-rs가 틀림**: 내용 없는 인라인이 줄 높이에서 빠진다. Chrome 골든 |
 | | `inlrel` | – | 조금 다름. 우리는 둘 다와 다르다(1.2절). 게이트에서 뺀다 |
 | 위치 | `abs1`, `abs2`, `fixed` | FIT | 같음(`fixed`는 창 높이 = 폭 × 0.75로 찍어 위 300행을 비교) |
-| flex | `flexbase`, `flexshrink`, `flexcol`, `flexwrap`, `flexauto`, `flexbl`, `flexnest`, `flexabs`, `flexfloat` | FLEX | 같음 |
+| flex | `flexbase`, `flexshrink`, `flexcol`, `flexwrap`, `flexauto`, `flexbl`, `flexnest`, `flexabs`, `flexfloat`, `flexmeas`, `flexrev` | FLEX | 같음 |
 | 순서 | `order` | W3 | 같음 |
-| | `opz` | FIT | 같음 |
+| | `opz` | FIT | 채널 차 1 |
 | 목록·UA | `marker` | FX | 상자는 같고 글자 윤곽만 다름 |
 | | `quote` | ATTR | 위와 같음. `<pre>`(고정폭 글꼴)와 `<hr>`(입체 테두리)는 지우고 쓴다 |
-| 그리기 | `radius`, `gradcanvas` | FX | 모서리의 안티에일리어싱만 다름 |
-| | `shad`, `grad` | FX | 1.2절에서 뺀 값(그림자 둘, `inset`, 중간점, `url()`)을 지우고 쓴다. 흐린 그림자는 최대 6(둥근 상자 23) 다르다 |
+| | `attrs` | FX | 같음. 투명한 마커도 명령으로 나오므로 덤프는 FX 뒤에 맞는다. 그림은 INLINE 뒤에 |
+| | `olist` | FX | 글자와 마커의 윤곽만 다름 |
+| 그리기 | `radius`, `gradcanvas` | FX | 모서리의 안티에일리어싱만 다름(`radius`는 최대 72) |
+| | `shad`, `grad` | FX | 1.2절에서 뺀 값(그림자 둘, `inset`, 중간점, `url()`)을 지우고 쓴다. 흐린 그림자는 최대 15 다르다 |
+| | `bgalpha`, `fxmisc` | FX | 채널 차 3, 2 |
+| | `shadedge` | FX | **starfish-rs가 틀림**: 페이지의 변에 걸리거나 그 밖에 있는 상자의 흐린 그림자가 최대 81 다르다. Chrome 골든 |
 | 글자 장식 | `deco` | DECO | 거의 같음. inline-block 옆 공백만 다르므로 그것을 지우고 쓴다 |
 | 이미지 | `boximg` | IMAGES | **starfish-rs가 틀림**: `width: 100%`인 이미지가 float를 가득 채운다. Chrome 골든 |
 | | `opinl` | IMAGES | **starfish-rs가 틀림**: 투명한 인라인 안의 이미지와 inline-block이 불투명하다. Chrome 골든 |
+| | `boxedimg` | IMAGES | 깨진 이미지만 다름: Chrome은 아이콘을 그리고 크기 없는 것에도 자리를 준다(아래가 1px 밀림) |
 | 배경 | `bgpx` | FIT | 같음 |
 | | `neg` | ORDER | 1px보다 좁고 음수 자리. **starfish-rs가 틀림**. Chrome 골든 |
 

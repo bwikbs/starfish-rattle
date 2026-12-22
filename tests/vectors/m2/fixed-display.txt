@@ -1,0 +1,5 @@
+# canvas 400 900
+# F x y width height color
+# T x y font_size weight ascent color text
+F 00000000 00000000 43c80000 44610000 cccc00ff
+F 43aa0000 43700000 42480000 42480000 cc0000ff

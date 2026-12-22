@@ -14,7 +14,8 @@ crates/html/src/references.rs has the named character references of the HTML sta
 (https://html.spec.whatwg.org/), and crates/style/src/ua.rs follows its "Rendering" section, BSD-3-Clause,
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 
-tests/golden/demo.png and docs/examples/demo.html come from starfish-rs.
+tests/golden/demo.png, docs/examples/demo.html and docs/examples/e2m* come from starfish-rs, and it drew
+the pictures in tests/golden/m2 that are not from Chrome (tool/m2-pages.txt).
 The DejaVu fonts are read from the system and are not distributed here.
 
 ----------------------------------------------------------------

@@ -1,21 +1,25 @@
-//! Writes what starfish-rs makes of the demo page and of its fonts as test vectors.
-//! The file format is appendix D of docs/PLAN.md.
+//! Writes what starfish-rs makes of the demo page and of its fonts as test vectors, or prints the
+//! display list of any page. The file format is appendix D of docs/PLAN.md and 2.2 of docs/PLAN-M2.md.
 //!
 //! tool/ref-setup.sh puts this into out/ref-src/crates/paint/examples/. Then, in out/ref-src:
 //! cargo run --locked -p starfish-paint --no-default-features --example refdump \
 //!   --target-dir ../ref-target -- ../../tests/vectors
+//! For one page: .. -- PAGE.html WIDTH
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
-use starfish_layout::{layout, BoxKind, FontKerning, FontQuery, FontStyle, FontWeight, LayoutBox};
-use starfish_paint::display::build_display_list;
+use starfish_layout::{
+    layout, BoxKind, FontKerning, FontQuery, FontStyle, FontWeight, LayoutBox, Rect,
+};
+use starfish_paint::display::{build_display_list, Radii};
 use starfish_paint::{
     BlendMode, Document, FontDb, FontMeasurer, ImageStore, LocalLoader, NodeId, NodeKind, PaintCmd,
     ShapedGlyph, Url,
 };
+use starfish_style::{GradientStop, GradientStopPos, LinearGradient, Rgba, Viewport};
 
 const REGULAR: u16 = 400;
 const BOLD: u16 = 700;
@@ -27,11 +31,21 @@ const PAIR_SIZE: f32 = 16.0;
 const DEMO_WIDTH: f32 = 800.0;
 
 fn main() {
-    let out = std::env::args()
-        .nth(1)
-        .expect("usage: refdump OUTPUT_FOLDER");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = match &args[..] {
+        [out] => out,
+        [page, width] => {
+            let width = width.parse().expect("a width");
+            print!(
+                "{}",
+                dump_page(Path::new(page), width, &FontDb::vendored_only()).display
+            );
+            return;
+        }
+        _ => panic!("usage: refdump OUTPUT_FOLDER | refdump PAGE.html WIDTH"),
+    };
     let write =
-        |name: &str, text: String| std::fs::write(Path::new(&out).join(name), text).expect(name);
+        |name: &str, text: String| std::fs::write(Path::new(out).join(name), text).expect(name);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fonts = FontDb::vendored_only();
 
@@ -47,26 +61,60 @@ fn main() {
     write("glyph-regular.txt", dump_masks(&fonts, &used));
     write("metrics.txt", dump_metrics(&fonts));
 
-    let html =
-        std::fs::read_to_string(root.join("../../docs/examples/demo.html")).expect("demo.html");
-    let doc = starfish_html::parse(&html);
+    let page = dump_page(
+        &root.join("../../docs/examples/demo.html"),
+        DEMO_WIDTH,
+        &fonts,
+    );
+    write("demo-layout.txt", page.boxes);
+    write(
+        "shape-regular.txt",
+        dump_shapes(&regular, &fonts, &page.words),
+    );
+    write("demo-display.txt", page.display);
+}
+
+struct PageDump {
+    boxes: String,
+    words: BTreeSet<String>,
+    display: String,
+}
+
+fn dump_page(path: &Path, width: f32, fonts: &FontDb) -> PageDump {
+    let path = path.canonicalize().expect("the page");
+    let doc = starfish_html::parse(&std::fs::read_to_string(&path).expect("a page of UTF-8"));
     let mut css = String::new();
     collect_css(&doc, doc.root(), &mut css);
-    let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(&css)]);
-    let images = ImageStore::new(Url::parse("file:///").unwrap(), &LocalLoader);
-    let page = layout(&doc, &styled, DEMO_WIDTH, &FontMeasurer(&fonts), &images);
+    let styled = starfish_style::style_tree_vp(
+        &doc,
+        &[starfish_css::parse_stylesheet(&css)],
+        Viewport::from_width(width),
+    );
+    let base = Url::from_file_path(&path).expect("the URL of the page");
+    let mut images = ImageStore::new(base, &LocalLoader);
+    load_images(&doc, doc.root(), &mut images);
+    let page = layout(&doc, &styled, width, &FontMeasurer(fonts), &images);
     let mut boxes = String::new();
     let mut words = BTreeSet::from([" ".to_string()]);
     dump_box(&page, 0, &mut boxes, &mut words);
-    write("demo-layout.txt", boxes);
-    write("shape-regular.txt", dump_shapes(&regular, &fonts, &words));
+    let canvas = (width, page.page_extent(&styled, (width, 0.0)).1.round());
+    let list = build_display_list(&page, &styled, fonts, &images, &doc, canvas);
+    let display = dump_display(&list, canvas, &images);
+    PageDump {
+        boxes,
+        words,
+        display,
+    }
+}
 
-    let canvas = (
-        DEMO_WIDTH,
-        page.page_extent(&styled, (DEMO_WIDTH, 0.0)).1.round(),
-    );
-    let list = build_display_list(&page, &styled, &fonts, &images, &doc, canvas);
-    write("demo-display.txt", dump_display(&list, canvas));
+/// The display list and the layout only look at what is loaded before.
+fn load_images(doc: &Document, node: NodeId, images: &mut ImageStore) {
+    if let (Some("img"), Some(src)) = (doc.tag_name(node), doc.get_attribute(node, "src")) {
+        images.get(src);
+    }
+    for child in doc.children(node) {
+        load_images(doc, child, images);
+    }
 }
 
 fn query(weight: u16, size: f32) -> FontQuery<'static> {
@@ -297,54 +345,188 @@ fn dump_box(b: &LayoutBox, depth: usize, out: &mut String, words: &mut BTreeSet<
     }
 }
 
-fn dump_display(list: &[PaintCmd], (width, height): (f32, f32)) -> String {
-    let mut out = format!("# canvas {width} {height}\n# F x y width height color\n");
-    out += "# T x y font_size weight ascent color text\n";
-    for cmd in list {
-        let line = match cmd {
-            PaintCmd::FillRect {
-                rect,
-                color,
-                radius,
-                blend: BlendMode::Normal,
-            } if *radius == Default::default() => {
-                let place = floats(&[rect.x, rect.y, rect.width, rect.height]);
-                format!("F{place} {}", hex(&[color.r, color.g, color.b, color.a]))
-            }
-            PaintCmd::GlyphRun {
-                origin,
-                text,
-                font_size,
-                weight,
-                style: FontStyle::Normal,
-                family: _,
-                color,
-                ascent,
-                letter_spacing: 0.0,
-                word_spacing: 0.0,
-                features,
-                kerning: FontKerning::Auto,
-                variations,
-            } if features.is_empty() && variations.is_empty() => {
-                let place = format!(
-                    "{} {}{}",
-                    floats(&[origin.0, origin.1, *font_size]),
-                    weight.0,
-                    floats(&[*ascent])
-                );
-                format!(
-                    "T{place} {} {}",
-                    hex(&[color.r, color.g, color.b, color.a]),
-                    hex(text.as_bytes())
-                )
-            }
-            // Also a rectangle or text with something that this port does not have.
-            other => {
-                let name = format!("{other:?}");
-                format!("X {}", name.split([' ', '(']).next().unwrap())
-            }
-        };
-        writeln!(out, "{line}").unwrap();
+fn rect_field(r: &Rect) -> String {
+    floats(&[r.x, r.y, r.width, r.height])
+}
+
+/// `corners` with the width first: TL TR BR BL, then the heights.
+fn corners_field(r: &Radii) -> String {
+    floats(&r.x) + &floats(&r.y)
+}
+
+fn color_field(c: &Rgba) -> String {
+    format!(" {}", hex(&[c.r, c.g, c.b, c.a]))
+}
+
+/// The line and the stops of a gradient, or `None` for one this port does not have.
+fn gradient_field(g: &LinearGradient) -> Option<String> {
+    if g.repeating || g.mix != starfish_css::ColorMix::SRGB {
+        return None;
     }
-    out
+    let mut out = match g.corner {
+        None => floats(&[g.angle_deg]),
+        Some((x, y)) => {
+            let (vertical, side) = (
+                if y < 0.0 { 't' } else { 'b' },
+                if x < 0.0 { 'l' } else { 'r' },
+            );
+            format!(" corner-{vertical}{side}")
+        }
+    };
+    write!(out, " {}", g.stops.len()).unwrap();
+    for GradientStop { color, pos, hint } in &g.stops {
+        let pos = match pos {
+            None => " -".to_string(),
+            Some(GradientStopPos::Px(v)) => floats(&[*v]) + "px",
+            Some(GradientStopPos::Frac(v)) => floats(&[*v]) + "%",
+            Some(GradientStopPos::Calc { .. }) => return None,
+        };
+        if hint.is_some() {
+            return None;
+        }
+        out += &(color_field(color) + &pos);
+    }
+    Some(out)
+}
+
+/// `None`: something that this port does not have, or a plain command with an extra that it does not have.
+fn dump_command(cmd: &PaintCmd, images: &ImageStore) -> Option<String> {
+    Some(match cmd {
+        PaintCmd::FillRect {
+            rect,
+            color,
+            radius,
+            blend: BlendMode::Normal,
+        } => {
+            let color = color_field(color);
+            if radius.is_zero() {
+                format!("F{}{color}", rect_field(rect))
+            } else {
+                format!("R{}{}{color}", rect_field(rect), corners_field(radius))
+            }
+        }
+        PaintCmd::GlyphRun {
+            origin,
+            text,
+            font_size,
+            weight,
+            style: FontStyle::Normal,
+            family: _,
+            color,
+            ascent,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            features,
+            kerning: FontKerning::Auto,
+            variations,
+        } if features.is_empty() && variations.is_empty() => format!(
+            "T{} {}{}{} {}",
+            floats(&[origin.0, origin.1, *font_size]),
+            weight.0,
+            floats(&[*ascent]),
+            color_field(color),
+            hex(text.as_bytes())
+        ),
+        PaintCmd::FillRing {
+            outer,
+            outer_radius,
+            inner,
+            inner_radius,
+            color,
+        } => format!(
+            "O{}{}{}{}{}",
+            rect_field(outer),
+            corners_field(outer_radius),
+            rect_field(inner),
+            corners_field(inner_radius),
+            color_field(color)
+        ),
+        PaintCmd::GradientRect {
+            rect,
+            gradient,
+            radius,
+            blend: BlendMode::Normal,
+        } => {
+            format!(
+                "G{}{}{}",
+                rect_field(rect),
+                corners_field(radius),
+                gradient_field(gradient)?
+            )
+        }
+        PaintCmd::BoxShadow {
+            rect,
+            radius,
+            color,
+            blur,
+            spread,
+            offset,
+            inset: false,
+        } => format!(
+            "S{}{}{}{}",
+            rect_field(rect),
+            corners_field(radius),
+            color_field(color),
+            floats(&[*blur, *spread, offset.0, offset.1])
+        ),
+        PaintCmd::ImageBlit {
+            dest,
+            src,
+            src_crop,
+            smooth: _,
+            blend: BlendMode::Normal,
+        } => {
+            let image = images.peek(src)?;
+            let whole = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: image.width as f32,
+                height: image.height as f32,
+            };
+            if *src_crop != whole {
+                return None;
+            }
+            format!("I{} {} {}", rect_field(dest), image.width, image.height)
+        }
+        PaintCmd::PushLayer {
+            opacity,
+            filter,
+            blend: BlendMode::Normal,
+            mask: None,
+        } if filter.is_empty() => {
+            format!("L{}", floats(&[*opacity]))
+        }
+        PaintCmd::PopLayer => "P".to_string(),
+        _ => return None,
+    })
+}
+
+fn dump_display(list: &[PaintCmd], (width, height): (f32, f32), images: &ImageStore) -> String {
+    let mut out = format!("# canvas {width} {height}\n");
+    let mut kinds = BTreeSet::new();
+    let mut lines = String::new();
+    for cmd in list {
+        let line = dump_command(cmd, images).unwrap_or_else(|| {
+            let name = format!("{cmd:?}");
+            format!("X {}", name.split([' ', '(']).next().unwrap())
+        });
+        kinds.insert(line.as_bytes()[0]);
+        writeln!(lines, "{line}").unwrap();
+    }
+    // Always the first two, as the demo's file had them before the others existed.
+    for (kind, fields) in [
+        (b'F', "x y width height color"),
+        (b'T', "x y font_size weight ascent color text"),
+        (b'R', "x y width height (corner width)*4 (corner height)*4 color; corners are TL TR BR BL"),
+        (b'O', "outer: x y width height corners*8, inner: the same, color"),
+        (b'G', "x y width height corners*8 degrees-or-corner count (color position)..; 3f800000% is all of the line"),
+        (b'S', "x y width height corners*8 color blur spread dx dy"),
+        (b'I', "x y width height image_width image_height"),
+        (b'L', "opacity, for all until its P"),
+    ] {
+        if b"FT".contains(&kind) || kinds.contains(&kind) {
+            writeln!(out, "# {} {fields}", kind as char).unwrap();
+        }
+    }
+    out + &lines
 }

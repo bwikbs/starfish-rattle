@@ -1086,7 +1086,7 @@ rs §4.3의 표: Epic 1 커밋의 코드에 더해야 오늘의 골든이 나오
 | 6 | 사각형의 변을 정수 픽셀로 | WP-RASTER(`fill_rect`) | 예 | 상자 경계가 한 픽셀 어긋남 |
 | 7 | 테두리 상자를 정수 픽셀에 맞춘 뒤 4변으로 | WP-PAINT | 예 | 테두리 모서리가 어긋남 |
 | 8 | 캔버스 배경 전파(`body` 배경이 페이지 전체로) | WP-PAINT | 예 | `body` 마진 바깥이 흰색 |
-| 9 | 페이지 높이 = 루트 마진 박스 높이의 반올림 | WP-LAYOUT-A(`page_height`), WP-ENGINE(`render`) | 예 | – |
+| 9 | 페이지 높이 = 루트 마진 박스 높이의 반올림(M2에서 넘친 내용까지, PLAN-M2.md 3.3) | WP-LAYOUT-A(`page_height`), WP-ENGINE(`render`) | 예 | – |
 
 M1b에만 필요한 것: Δ4 전체, Δ5의 바이트 일치(연산 순서, `ttf-parser`와 같은 윤곽 세그먼트 열). 표에 없지만 같은 성격인 것: 기준선의 half-leading 내림(§3.5 — 데모는 leading이 0이라 드러나지 않는다), RawText 토크나이저 모드(§3.2 — 데모의 `<style>`에는 `<`가 없다).
 

@@ -2,7 +2,7 @@
 """Compare PNG A with the reference PNG B, using nothing but Python's standard library.
 
 Exit code: 0 pass, 1 fail, 2 unreadable file, different sizes or bad arguments.
-Without a criterion (--max-*, --probe, --region) every pixel has to be equal.
+Without a criterion (--max-*, --far, --probe, --region) every pixel has to be equal.
 """
 import argparse
 import re
@@ -130,6 +130,10 @@ def main():
     parser.add_argument("b", metavar="B.png")
     parser.add_argument("--max-diff-pixels", type=natural, metavar="N", help="at most N pixels differ in RGBA")
     parser.add_argument("--max-channel-delta", type=natural, metavar="D", help="no channel differs by more than D")
+    parser.add_argument("--far", type=natural, metavar="D",
+                        help="with --max-far-pixels: a pixel is far if one of its channels differs by more than D")
+    parser.add_argument("--max-far-pixels", type=natural, metavar="N", help="at most N pixels are far")
+    parser.add_argument("--rows", type=natural, metavar="N", help="look only at the first N rows of both")
     parser.add_argument("--probe", type=probe, action="append", default=[], metavar="X,Y=rrggbb",
                         help="A has this opaque color there")
     parser.add_argument("--region", type=region, action="append", default=[], metavar="X0,Y0,X1,Y1",
@@ -141,6 +145,8 @@ def main():
     args = parser.parse_args()
     if args.ink_tolerance is not None and not args.region:
         parser.error("--ink-tolerance needs a --region")
+    if (args.far is None) != (args.max_far_pixels is None):
+        parser.error("--far and --max-far-pixels need each other")
 
     images = []
     for path in (args.a, args.b):
@@ -151,6 +157,11 @@ def main():
         except (OSError, ValueError, zlib.error) as e:
             print(f"pngdiff: {path}: {e}", file=sys.stderr)
             return 2
+    if args.rows is not None:
+        if not 0 < args.rows <= min(images[0][1], images[1][1]):
+            print(f"pngdiff: there are no {args.rows} rows to look at", file=sys.stderr)
+            return 2
+        images = [(width, args.rows, pixels[:width * args.rows]) for width, _, pixels in images]
     (width, height, a), (*size_b, b) = images
     if [width, height] != size_b:
         print(f"pngdiff: sizes differ: {width}x{height} and {size_b[0]}x{size_b[1]}", file=sys.stderr)
@@ -178,12 +189,16 @@ def main():
         print("diff_bbox -")
 
     limit = args.max_diff_pixels
-    if limit is None and args.max_channel_delta is None and not args.probe and not args.region:
+    if (limit, args.max_channel_delta, args.far) == (None, None, None) and not args.probe and not args.region:
         limit = 0
     if limit is not None:
         expect(len(differing) <= limit, f"more than {limit} pixels differ")
     if args.max_channel_delta is not None:
         expect(delta <= args.max_channel_delta, f"a channel differs by more than {args.max_channel_delta}")
+    if args.far is not None:
+        far = sum(any(abs(p - q) > args.far for p, q in zip(a[i], b[i])) for i in differing)
+        print(f"far_pixels {far}")
+        expect(far <= args.max_far_pixels, f"more than {args.max_far_pixels} pixels are off by more than {args.far}")
     for x, y, color in args.probe:
         found = a[y * width + x]
         expect(found == color, f"probe {x},{y} is {bytes(found).hex()}, not {bytes(color).hex()}")

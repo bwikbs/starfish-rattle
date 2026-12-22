@@ -1,0 +1,5 @@
+# canvas 400 100
+# F x y width height color
+# T x y font_size weight ascent color text
+# G x y width height corners*8 degrees-or-corner count (color position)..; 3f800000% is all of the line
+G 00000000 00000000 43c80000 42c80000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 43340000 2 ff0000ff - 0000ffff -

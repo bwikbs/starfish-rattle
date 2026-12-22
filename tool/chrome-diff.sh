@@ -1,0 +1,77 @@
+#!/bin/bash
+# tool/chrome-diff.sh [--write] NAME..
+# Takes a screenshot of pages of m2-pages.txt with Chrome, and says how far the golden and our own picture are from it.
+# With --write the screenshot becomes the golden, which is only for the pages where starfish-rs is wrong.
+# Chrome is $CHROME (google-chrome), and ours is $STARFISH (the release build of cargo, skipped if there is none).
+# Text looks different in Chrome, so most pages have it transparent. The pictures stay in out/chrome-diff.
+# Exit code: 0 the comparisons ran, whatever they found, 1 one could not, 2 bad arguments.
+set -euo pipefail
+write=
+[ "${1:-}" != --write ] || { write=yes; shift; }
+[ $# != 0 ] || { sed -n '2s/^# /usage: /p' "$0" >&2; exit 2; }
+starfish=$(realpath -m "${STARFISH:-${CARGO_TARGET_DIR:-$(dirname "$0")/../target}/release/starfish}")
+cd "$(dirname "$(realpath "$0")")/.."
+
+chrome=${CHROME:-google-chrome}
+command -v "$chrome" > /dev/null || { echo "error: there is no $chrome; set CHROME to the program" >&2; exit 1; }
+
+out=$PWD/out/chrome-diff
+mkdir -p "$out"
+
+chrome() {
+  "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+    --force-color-profile=srgb --no-first-run --disable-background-networking --allow-file-access-from-files \
+    --user-data-dir="$out/profile" "$@" 2> "$out/chrome.log"
+}
+
+# page_height HTML WIDTH: how high the page is in Chrome. A window has a least size, and a frame has none.
+page_height() {
+  python3 - "$@" "$out/frame.html" << 'EOF'
+import html, pathlib, sys
+page, width, frame = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
+text = page.read_text().replace(">", f'><base href="{page.as_uri()}">', 1)
+pathlib.Path(frame).write_text(f"""<iframe style="width:{width}px;height:1px;border:0" srcdoc="{html.escape(text)}"></iframe>
+<script>onload = () => document.title = "height " + frames[0].document.documentElement.scrollHeight</script>""")
+EOF
+  chrome --dump-dom "file://$out/frame.html" | sed -n 's/.*<title>height \([0-9]*\)<.*/\1/p'
+}
+
+# compare WHAT PICTURE [OPTION..]
+compare() {
+  local result code=0
+  result=$(python3 tool/pngdiff.py "$2" "$out/$name.png" "${@:3}") || code=$?
+  [ $code != 2 ] || { echo "FAIL $name: $1 cannot be compared"; failed=1; return 0; }
+  echo "$name: $1 and Chrome: $(sed -n '2,4p' <<< "$result" | paste -sd ' ')"
+}
+
+failed=0
+for wanted; do
+  line=$(grep "^$wanted " tool/m2-pages.txt) || { echo "error: no page $wanted in tool/m2-pages.txt" >&2; exit 2; }
+  read -r name html width from _ <<< "$line"
+  golden=tests/golden/m2/$name.png
+  [ "$name" != demo ] || golden=tests/golden/demo.png
+  options=()
+  if [ "$write" ]; then
+    [ "$from" = chrome ] || { echo "error: the golden of $name is not from Chrome" >&2; exit 2; }
+    height=$(page_height "$html" "$width")
+    [ "$height" ] || { echo "FAIL $name: Chrome did not tell its height; see $out/chrome.log"; failed=1; continue; }
+  else
+    height=$(python3 -c 'import struct, sys; print(struct.unpack(">I", open(sys.argv[1], "rb").read(24)[20:])[0])' "$golden")
+  fi
+  # `fixed` boxes hang on the window, which is as high as starfish takes it for: 3/4 of its width.
+  if [ "$name" = fixed ]; then height=$((width * 3 / 4)) options=(--rows $((width * 3 / 4))); fi
+  rm -f "$out/$name.png"
+  chrome --window-size="$width,$height" --screenshot="$out/$name.png" "file://$PWD/$html" || true
+  [ -s "$out/$name.png" ] || { echo "FAIL $name: no screenshot; see $out/chrome.log"; failed=1; continue; }
+  [ ! "$write" ] || cp "$out/$name.png" "$golden"
+  compare golden "$golden" "${options[@]}"
+  if [ -x "$starfish" ]; then
+    if "$starfish" render "$html" --width "$width" -o "$out/$name-ours.png" > /dev/null; then
+      compare ours "$out/$name-ours.png" "${options[@]}"
+    else
+      echo "FAIL $name: $starfish failed"
+      failed=1
+    fi
+  fi
+done
+exit $failed
