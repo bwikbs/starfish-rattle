@@ -24,7 +24,7 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     for node in path.into_iter().rev() {
         let hits = matcher.hits(&Subject::new(doc, node));
         hit = !matcher.matched_rules(&hits).is_empty();
-        matcher.enter(hits);
+        matcher.enter(matcher.marks(&hits));
     }
     hit
 }
@@ -70,9 +70,24 @@ pub(crate) struct Matcher<'a> {
     by_class: BTreeMap<&'a str, Vec<usize>>,
     by_tag: BTreeMap<&'a str, Vec<usize>>,
     others: Vec<usize>,
-    /// The hits of each element entered and not left, and for each step how many of them have it.
-    path: Vec<Vec<usize>>,
-    entered: Vec<u32>,
+    /// The marks of each element entered and not left.
+    path: Vec<Marks>,
+}
+
+/// Where steps match, as seen from an element's children: a (here, above) pair for each 64 steps, with
+/// one bit for each. `here` is on the element, `above` on an ancestor of it.
+// Bits, because each open element has them: a list of hits takes far more on a deep page that most
+// selectors match.
+pub(crate) struct Marks(Vec<(u64, u64)>);
+
+impl Marks {
+    fn here(&self, step: usize) -> bool {
+        self.0[step / 64].0 >> (step % 64) & 1 != 0
+    }
+
+    fn above(&self, step: usize) -> bool {
+        self.0[step / 64].1 >> (step % 64) & 1 != 0
+    }
 }
 
 impl<'a> Matcher<'a> {
@@ -94,7 +109,6 @@ impl<'a> Matcher<'a> {
             };
             steps.push(self.steps.len());
             self.steps.push(Step { compound, combinator, ends: None });
-            self.entered.push(0);
         }
         if let Some(last) = self.steps.last_mut() {
             last.ends = Some((rule, selector.specificity));
@@ -121,12 +135,13 @@ impl<'a> Matcher<'a> {
     }
 
     fn collect(&self, subject: &Subject, steps: &[usize], hits: &mut Vec<usize>) {
+        let parent = self.path.last();
         for &i in steps {
             let step = &self.steps[i];
             let left = match step.combinator {
                 None => true,
-                Some(Combinator::Child) => self.path.last().is_some_and(|p| p.binary_search(&(i - 1)).is_ok()),
-                Some(Combinator::Descendant) => self.entered[i - 1] > 0,
+                Some(Combinator::Child) => parent.is_some_and(|p| p.here(i - 1)),
+                Some(Combinator::Descendant) => parent.is_some_and(|p| p.here(i - 1) || p.above(i - 1)),
             };
             if left && compound_matches(subject, step.compound) {
                 hits.push(i);
@@ -148,20 +163,30 @@ impl<'a> Matcher<'a> {
         rules
     }
 
-    pub(crate) fn enter(&mut self, hits: Vec<usize>) {
-        for &i in &hits {
-            self.entered[i] += 1;
+    /// The marks of a child of the element entered last, from its hits.
+    pub(crate) fn marks(&self, hits: &[usize]) -> Marks {
+        let mut marks = match self.path.last() {
+            Some(parent) => parent.0.iter().map(|&(here, above)| (0, here | above)).collect(),
+            None => vec![(0, 0); self.steps.len().div_ceil(64)],
+        };
+        for &i in hits {
+            marks[i / 64].0 |= 1 << (i % 64);
         }
-        self.path.push(hits);
+        Marks(marks)
     }
 
-    /// Returns the hits of the element it leaves.
-    pub(crate) fn leave(&mut self) -> Vec<usize> {
-        let hits = self.path.pop().unwrap_or_default();
-        for &i in &hits {
-            self.entered[i] -= 1;
-        }
-        hits
+    pub(crate) fn enter(&mut self, marks: Marks) {
+        self.path.push(marks);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.path.iter().map(|m| m.0.capacity() * std::mem::size_of::<(u64, u64)>()).sum()
+    }
+
+    /// Returns the marks of the element it leaves.
+    pub(crate) fn leave(&mut self) -> Option<Marks> {
+        self.path.pop()
     }
 }
 

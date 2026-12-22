@@ -71,13 +71,13 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
             // The last one left is the previous sibling.
             let mut left = None;
             while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
-                left = path.pop().map(|(n, subject)| (n, subject, matcher.leave()));
+                left = path.pop().zip(matcher.leave());
             }
             // Siblings with equal subjects share a style. That is right only as long as nothing but the
             // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
             // structural selectors, `style=` or presentational attributes has to compare those here too.
-            let twin = left.filter(|(_, s, _)| *s == subject);
-            let (hits, style) = match twin.and_then(|(n, _, hits)| Some((hits, tree.get(n)?.clone()))) {
+            let twin = left.filter(|((_, s), _)| *s == subject);
+            let (marks, style) = match twin.and_then(|((n, _), marks)| Some((marks, tree.get(n)?.clone()))) {
                 Some(same) => same,
                 None => {
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
@@ -85,10 +85,10 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                     let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
                     cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, &mut style);
-                    (hits, style)
+                    (matcher.marks(&hits), style)
                 }
             };
-            matcher.enter(hits);
+            matcher.enter(marks);
             path.push((node, subject));
             if doc.tag_name(node) == Some("html") {
                 root_font_size = style.font_size;
@@ -1190,6 +1190,24 @@ mod tests {
         let (doc, innermost) = nested_divs(100_000);
         let t = style_tree(&doc, &[parse_stylesheet("div { color: red }")]);
         assert_eq!(t.computed(innermost).color, red());
+    }
+
+    /// Every element matches every compound here, so whatever is kept for each hit adds up.
+    #[test]
+    fn open_elements_keep_little_of_what_they_match() {
+        let sheet = parse_stylesheet(&"b b > b { } * { }".repeat(1000));
+        let mut matcher = Matcher::default();
+        for (i, rule) in sheet.rules.iter().enumerate() {
+            matcher.add(i, &rule.selectors[0]);
+        }
+        let doc = parse("<b>");
+        let subject = Subject::new(&doc, find(&doc, "b"));
+        for _ in 0..500 {
+            let hits = matcher.hits(&subject);
+            matcher.enter(matcher.marks(&hits));
+        }
+        assert_eq!(matcher.hits(&subject).len(), 4000);
+        assert!(matcher.kept_bytes() <= 500 * (4000 / 4 + 16), "{}", matcher.kept_bytes());
     }
 
     #[test]
