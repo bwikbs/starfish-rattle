@@ -9,6 +9,8 @@ mod matching;
 mod properties;
 mod ua;
 
+use std::rc::Rc;
+
 use starfish_css::Stylesheet;
 use starfish_dom::Document;
 
@@ -28,7 +30,8 @@ use properties::{EmContext, FontFamilies};
 /// The computed style of each element, indexed by `NodeId::index()`.
 #[derive(Debug, Default)]
 pub struct StyledTree {
-    styles: Vec<Option<ComputedStyle>>,
+    /// Shared by equal siblings. A node that is no element takes only the empty slot.
+    styles: Vec<Option<Rc<ComputedStyle>>>,
 }
 
 impl StyledTree {
@@ -38,7 +41,7 @@ impl StyledTree {
     }
 
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
-        self.styles.get(id.index())?.as_ref()
+        self.styles.get(id.index())?.as_deref()
     }
 }
 
@@ -50,7 +53,7 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
         sheets.push((Origin::Author, s));
     }
 
-    let mut styles: Vec<Option<ComputedStyle>> = Vec::with_capacity(doc.len());
+    let mut styles: Vec<Option<Rc<ComputedStyle>>> = Vec::with_capacity(doc.len());
     styles.resize(doc.len(), None);
     let mut tree = StyledTree { styles };
     let initial = ComputedStyle::initial();
@@ -82,7 +85,8 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
             // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
             // structural selectors, `style=` or presentational attributes has to compare those here too.
             let twin = left.filter(|((_, s), _)| *s == subject);
-            let (marks, style) = match twin.and_then(|((n, _), marks)| Some((marks, tree.get(n)?.clone()))) {
+            let twin = twin.and_then(|((n, _), marks)| Some((marks, tree.styles[n.index()].clone()?)));
+            let (marks, style) = match twin {
                 Some(same) => same,
                 None => {
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
@@ -91,7 +95,7 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                     let hits = matcher.hits(&subject);
                     let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
                     cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, in_flex, &mut style);
-                    (matcher.marks(&hits), style)
+                    (matcher.marks(&hits), Rc::new(style))
                 }
             };
             matcher.enter(marks);
@@ -126,7 +130,6 @@ mod tests {
     use starfish_css::{Combinator, SelectorPart, parse_stylesheet};
     use starfish_dom::NodeKind;
     use starfish_html::parse;
-    use std::rc::Rc;
 
     /// Find the first element with the given tag in document order.
     fn find(doc: &Document, tag: &str) -> NodeId {
@@ -1187,6 +1190,17 @@ mod tests {
     }
 
     #[test]
+    fn equal_siblings_share_one_style() {
+        let (_, t) = style("<p>a</p>b<p>c</p><a>d</a><a>e</a>", "");
+        let styles: Vec<&Rc<ComputedStyle>> = t.styles.iter().flatten().collect();
+        // html, head, body and the four.
+        assert_eq!(styles.len(), 7);
+        assert!(Rc::ptr_eq(styles[3], styles[4]));
+        assert!(Rc::ptr_eq(styles[5], styles[6]));
+        assert!(!Rc::ptr_eq(styles[4], styles[5]));
+    }
+
+    #[test]
     fn many_equal_siblings_and_rules() {
         let (doc, t) = style(&"<p>x".repeat(20_000), &"p { color: red }".repeat(5_000));
         assert_eq!(t.computed(find(&doc, "p")).color, red());
@@ -1288,7 +1302,9 @@ mod tests {
             let hits = matcher.hits(&subject);
             matcher.enter(matcher.marks(&hits));
         }
-        assert_eq!(matcher.hits(&subject).len(), 4000);
+        let mut hits = 0;
+        matcher.hits(&subject).each(|_| hits += 1);
+        assert_eq!(hits, 4000);
         assert!(matcher.kept_bytes() <= 500 * (4000 / 4 + 16), "{}", matcher.kept_bytes());
     }
 
