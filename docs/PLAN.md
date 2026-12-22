@@ -1248,20 +1248,7 @@ starfish_dom = { path = "../dom" }
 
 ## 부록 B. `tool/check-dialect.sh`가 찾는 것
 
-`crates/` 아래 `*.rs`에서 다음 정규식에 맞는 줄이 있으면 그 줄을 찍고 exit 1.
-
-| 정규식 (`grep -E`) | 이유 |
-|---|---|
-| `include_bytes!\|static mut\|\bunion\b\|asm!\|core::arch\|extern "C"\|proc_macro\|std::process::Command\|set_var` | 방언에 없다 |
-| `\bunsafe\b` | 손 증명이 필요해진다 |
-| `\bdyn\b\|\bArc<\|RefCell\|\bCell<\|thread_local!\|OnceLock\|LazyLock` | M1 금지 |
-| `HashMap\|HashSet` | 순회 순서 |
-| `use std::(vec\|slice\|alloc\|io\|fs\|os)(::\w+)*::\*` | 검사 없는 함수가 잡힌다 |
-| `#!?\[cfg` 가운데 `cfg(test)`가 아닌 것 | 조용히 지워진다 |
-| `mul_add\|\.(sin\|cos\|tan\|asin\|acos\|atan\|atan2\|exp\|exp2\|ln\|log\|log2\|log10\|powf\|powi\|cbrt\|hypot)\(` | 마지막 비트 |
-| `\bgen\b` | edition 2024 예약어 |
-
-그리고 `crates/*/Cargo.toml`의 의존 절에 `path =`가 없는 항목, `build =`, `proc-macro`가 있으면 실패한다.
+§2.3에서 ⚙로 표시한 것. 정규식과 이유는 스크립트에만 적는다(여기에 복사하면 어긋난다). `Rc`는 `crates/style`에서만 허용한다(§3.4). 그리고 `crates/*/Cargo.toml`의 의존 절에 `path =`가 없는 항목, `build =`, `proc-macro`가 있으면 실패한다.
 
 ## 부록 C. 크레이트 순서와 직접 의존 (`tool/rattle.sh`가 내야 하는 것)
 

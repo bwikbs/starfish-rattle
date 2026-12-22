@@ -2,7 +2,7 @@
 # Compiles, links and tests the workspace's crates with Rattle, with neither Bazel nor proofs.
 #
 #   tool/rattle.sh check [CRATE]    compile a crate and those below it (default: every crate)
-#   tool/rattle.sh build [-O3]      compile every crate, link the program and print its path
+#   tool/rattle.sh build [-O3]      compile every crate, link the program and print its path, which differs with -O3
 #   tool/rattle.sh test [CRATE]     run a crate's #[test]s and its tests/*.rs, each test in its own process
 #
 # CRATE is a folder of crates/ (dom) or a package (starfish_dom).
@@ -157,11 +157,12 @@ run_tests() {
   mkdir -p "$folder"
   for crate in $4; do interfaces+=(--interface "${at[$crate]}.rti" --codegen-interface "${at[$crate]}.rtc"); done
   if ! errors=$("$rattle" test-list --crate-name "$2" "${options[@]}" "${interfaces[@]}" --output "$list" "$3" 2>&1); then
-    [[ $errors != *"has no tests"* ]] || return 0
+    [ "$errors" != "error: \`$2\` has no tests" ] || return 0
     echo "$errors" >&2
     exit 1
   fi
-  has_tests=yes
+  # The third field of a test that is not run is `ignored`.
+  if awk '$3 != "ignored" { found = 1 } END { exit !found }' "$list"; then has_tests=yes; fi
   echo "testing $3" >&2
   compile "$folder" "$2" "$3" "$4" --tests "${options[@]}"
 
@@ -182,12 +183,15 @@ test_crate() {
   run_tests "$1" "$name" "$file" "$all"
 
   # As under cargo, these see the crate built without cfg(test).
+  for file in "crates/$1"/tests/*/main.rs; do
+    [ ! -e "$file" ] || die "$file: cargo runs it and this script does not; make it a file of tests/"
+  done
   for file in "crates/$1"/tests/*.rs; do
     [ -e "$file" ] || continue
     [ "${at[$name]:-}" ] || compile_crate "$1"
     run_tests "$1" "$(basename "$file" .rs)" "$file" "$all $name"
   done
-  [ "$has_tests" ] || die "crates/$1 has no tests"
+  [ "$has_tests" ] || die "crates/$1 has no tests to run"
   [ ! "$failed" ] || die "some tests of crates/$1 failed"
 }
 
@@ -225,8 +229,9 @@ if [ "$command" = build ]; then
   found=
   for crate in "${order[@]}"; do
     [[ $(root_of "$crate") == */main.* ]] || continue
-    link "$(package "$crate")" "$out/$(program "$crate")"
-    echo "$out/$(program "$crate")"
+    program=$out/$(program "$crate")${level[*]}
+    link "$(package "$crate")" "$program"
+    echo "$program"
     found=yes
   done
   [ "$found" ] || die "no crate has a src/main.rs"
