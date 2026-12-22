@@ -84,7 +84,8 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_late_head_element_at_eof() {
+    fn unclosed_head_element_at_eof() {
+        assert_eq!(shape("<head><style>a"), shape("<head></head><style>a"));
         assert_eq!(
             shape("<head></head><style>a"),
             "\
@@ -418,6 +419,179 @@ mod tests {
                         let doc = parse(&format!("{a}{b}{c}{d}"));
                         assert!(doc.len() > 3);
                     }
+                }
+            }
+        }
+    }
+
+    /// The document has this body and an empty head.
+    fn assert_body(html: &str, body: &str) {
+        assert_eq!(
+            shape(html),
+            format!("(document\n  (element html\n    (element head)\n    {body}))"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn nested_list_keeps_inner_items_inside_inner_list() {
+        assert_body(
+            "<ul><li>a<ul><li>b</ul><li>c</ul>",
+            "(element body
+      (element ul
+        (element li
+          \"a\"
+          (element ul
+            (element li
+              \"b\")))
+        (element li
+          \"c\")))",
+        );
+    }
+
+    #[test]
+    fn nested_dl_keeps_inner_items_inside_inner_dl() {
+        assert_body(
+            "<dl><dt>a<dd>b<dl><dt>c<dd>d</dl><dt>e</dl>",
+            "(element body
+      (element dl
+        (element dt
+          \"a\")
+        (element dd
+          \"b\"
+          (element dl
+            (element dt
+              \"c\")
+            (element dd
+              \"d\")))
+        (element dt
+          \"e\")))",
+        );
+    }
+
+    #[test]
+    fn what_a_new_list_item_closes() {
+        // address, div, p and what is not special: the item around them closes.
+        for tag in ["address", "div", "p", "span"] {
+            assert_body(
+                &format!("<li><{tag}><li>"),
+                &format!(
+                    "(element body\n      (element li\n        (element {tag}))\n      (element li))"
+                ),
+            );
+        }
+        // Other special elements hide it.
+        for tag in ["section", "blockquote", "td", "button"] {
+            assert_body(
+                &format!("<li><{tag}><li>"),
+                &format!(
+                    "(element body\n      (element li\n        (element {tag}\n          (element li))))"
+                ),
+            );
+        }
+        // A paragraph before the first item ends, unless a button is between.
+        assert_body(
+            "<p><li>",
+            "(element body\n      (element p)\n      (element li))",
+        );
+        assert_body(
+            "<p><button><dd>",
+            "(element body\n      (element p\n        (element button\n          (element dd))))",
+        );
+    }
+
+    #[test]
+    fn html_head_and_body_attributes() {
+        // The first of each name wins, also over a later tag, wherever it is.
+        assert_eq!(
+            shape(
+                "<html class=dark><head id=h><html class=x lang=ko><head id=i title=t><body a=1>\
+x<body a=2 b=3><p>y</body><html dir=rtl lang=en><body c=4> z"
+            ),
+            "\
+(document
+  (element html class=\"dark\" lang=\"ko\" dir=\"rtl\"
+    (element head id=\"h\")
+    (element body a=\"1\" b=\"3\" c=\"4\"
+      \"x\"
+      (element p
+        \"y z\"))))"
+        );
+        // A later tag also adds to an element that had no tag.
+        assert_eq!(
+            shape("x<body a=1><html b=2>"),
+            "\
+(document
+  (element html b=\"2\"
+    (element head)
+    (element body a=\"1\"
+      \"x\")))"
+        );
+    }
+
+    // Comparing each with all attributes so far would take minutes.
+    #[test]
+    fn many_later_html_tags() {
+        let mut html = String::new();
+        for i in 0..200_000 {
+            html.push_str(&format!("<html a{i}>"));
+        }
+        let doc = parse(&html);
+        match doc.kind(doc.last_child(doc.root()).unwrap()) {
+            NodeKind::Element(e) => assert_eq!(e.attrs.len(), 200_000),
+            other => panic!("expected <html>, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_second_head_is_ignored() {
+        for html in [
+            "<head><head>x",
+            "<head></head><head>x",
+            "<body><head>x",
+            "</body><head>x",
+        ] {
+            assert_body(html, "(element body\n      \"x\")");
+        }
+    }
+
+    #[test]
+    fn bom_and_xml_declaration_before_the_doctype() {
+        assert_eq!(
+            shape("\u{feff}<?xml version=1?>\n<!DOCTYPE html><html><body>x"),
+            "\
+(document
+  (comment \"?xml version=1?\")
+  (doctype html)
+  (element html
+    (element head)
+    (element body
+      \"x\")))"
+        );
+        // Only the first one is a BOM.
+        assert_body("\u{feff}\u{feff}", "(element body\n      \"\u{feff}\")");
+    }
+
+    #[test]
+    fn metadata_elements_leave_the_body_outside_the_head() {
+        for name in [
+            "base", "basefont", "bgsound", "link", "meta", "script", "style", "title",
+        ] {
+            let (end, inside) = match name {
+                "script" | "style" | "title" => (format!("s</{name}>"), "\n        \"s\""),
+                _ => (String::new(), ""),
+            };
+            for slash in ["", "/"] {
+                for before in ["", "<head>", "<head></head>"] {
+                    let html = format!("{before}<{name}{slash}>{end}<body>x");
+                    assert_eq!(
+                        shape(&html),
+                        format!(
+                            "(document\n  (element html\n    (element head\n      \
+(element {name}{inside}))\n    (element body\n      \"x\")))"
+                        ),
+                        "{html}"
+                    );
                 }
             }
         }
