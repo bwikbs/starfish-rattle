@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_style_has_all_its_fields() {
-        let css = "p { box-sizing: border-box; min-width: 1px; max-height: 50%; position: fixed; top: 2px; \
+        let css = "p { box-sizing: border-box; min-width: 1px; max-height: 50%; position: fixed; top: 2px; right: 3px; left: 4px; \
                    clear: both; flex: 2 3 auto; gap: 1px 2px; opacity: .5; list-style: square; font-size: 1px; \
                    justify-content: center; align-self: end; text-decoration: underline overline }";
         let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
@@ -205,7 +205,7 @@ mod tests {
         let p = styles.lines().find(|l| l.contains(" p ")).unwrap();
         for field in [
             "box-sizing=BorderBox min=3f800000px,auto max=auto,42480000%",
-            "position=Fixed float=None clear=Both inset=40000000px,auto,auto,auto",
+            "position=Fixed float=None clear=Both inset=40000000px,40400000px,auto,40800000px",
             "flex-direction=Row flex-wrap=Nowrap justify-content=Center align-items=Stretch align-self=FlexEnd",
             "flex=40000000,40400000,auto gap=3f800000px,40000000px",
             "background-image=none border-radius=00000000px,00000000px,00000000px,00000000px",

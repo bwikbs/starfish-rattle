@@ -387,3 +387,81 @@ impl ComputedStyle {
         child
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field by name, so that a new one does not compile until it is here.
+    #[test]
+    fn initial_values() {
+        let zero = Length::Px(0.0);
+        let want = ComputedStyle {
+            display: Display::Inline,
+            box_sizing: BoxSizing::ContentBox,
+            width: Length::Auto,
+            height: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            max_width: Length::Auto,
+            max_height: Length::Auto,
+            position: Position::Static,
+            float: Float::None,
+            clear: Clear::None,
+            top: Length::Auto,
+            right: Length::Auto,
+            bottom: Length::Auto,
+            left: Length::Auto,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Nowrap,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Length::Auto,
+            row_gap: zero,
+            column_gap: zero,
+            margin_top: zero,
+            margin_right: zero,
+            margin_bottom: zero,
+            margin_left: zero,
+            padding_top: zero,
+            padding_right: zero,
+            padding_bottom: zero,
+            padding_left: zero,
+            border_top_width: 0.0,
+            border_right_width: 0.0,
+            border_bottom_width: 0.0,
+            border_left_width: 0.0,
+            border_style: BorderStyle::None,
+            border_color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
+            background_image: None,
+            border_radius: [zero; 4],
+            box_shadow: None,
+            opacity: 1.0,
+            font_size: 16.0,
+            font_weight: FontWeight(400),
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Left,
+            font_family: Rc::new(Vec::new()),
+            text_decoration_line: TextDecorationLine::NONE,
+            decorations: None,
+            list_style_type: ListStyleType::Disc,
+        };
+        assert_eq!(ComputedStyle::initial(), want);
+    }
+
+    /// The rest is in `exactly_the_inherited_properties_inherit`.
+    #[test]
+    fn effects_are_not_inherited() {
+        let mut parent = ComputedStyle::initial();
+        let stops = vec![GradientStop { color: BLACK, pos: None }; 2];
+        parent.background_image = Some(Rc::new(LinearGradient { line: GradientLine::Angle(0.0), stops }));
+        parent.border_radius = [Length::Px(1.0); 4];
+        parent.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 1.0, spread: 1.0, color: BLACK });
+        assert_eq!(parent.inherit_from(), ComputedStyle::initial());
+    }
+}

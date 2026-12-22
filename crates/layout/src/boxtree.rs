@@ -333,6 +333,19 @@ mod tests {
     }
 
     #[test]
+    fn a_flex_container_is_a_block_and_an_inline_one_is_not() {
+        for (display, inline) in [("flex", false), ("inline-flex", true), ("inline-block", true)] {
+            let doc = starfish_html::parse("<b>x</b>");
+            let css = starfish_css::parse_stylesheet(&format!("b {{ display: {display} }}"));
+            let tree = build_box_tree(&doc, &starfish_style::style_tree(&doc, &[css]), doc.children(doc.root())[0]);
+            let is_b = |b: &&LayoutBox| b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b");
+            let b = tree.boxes.iter().find(is_b).unwrap();
+            assert_eq!(b.is_inline_level(), inline, "{display}");
+            assert_eq!(b.kind == BoxKind::BlockContainer, !inline, "{display}");
+        }
+    }
+
+    #[test]
     fn preorder_skips_unreachable_boxes() {
         let node = Document::new().root();
         let style = BoxStyleRef::Node(node);
