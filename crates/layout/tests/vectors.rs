@@ -2,7 +2,7 @@
 
 use starfish_css::parse_stylesheet;
 use starfish_html::parse;
-use starfish_layout::{FontQuery, LineMetrics, TextMeasurer, layout};
+use starfish_layout::{FontQuery, ImageSizes, LineMetrics, TextMeasurer, Viewport, layout};
 use starfish_style::style_tree;
 
 fn read(path: &str) -> String {
@@ -69,7 +69,13 @@ fn demo_boxes_equal_the_reference_to_the_bit() {
         .unwrap();
     let doc = parse(&html);
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
-    let tree = layout(&doc, &styled, 800.0, &Recorded(words));
+    let tree = layout(
+        &doc,
+        &styled,
+        Viewport::from_width(800.0),
+        &ImageSizes::new(),
+        &Recorded(words),
+    );
 
     let mut got = Vec::new();
     let mut stack = vec![(tree.root(), 0)];
