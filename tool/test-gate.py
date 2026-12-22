@@ -30,9 +30,9 @@ esac
 failed = False
 
 
-def expect(what, command, want):
+def expect(what, command, want, **env):
     global failed
-    run = subprocess.run(command, cwd=ROOT, env={**os.environ, "STARFISH": str(OUT / "starfish")},
+    run = subprocess.run(command, cwd=ROOT, env={**os.environ, "STARFISH": str(OUT / "starfish"), **env},
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     ok = run.returncode == want
     failed |= not ok
@@ -87,6 +87,17 @@ picture("images", "a pixel of a PNG file is off by 1", [(5, 5)], 1, 1)
 picture("images", "a pixel of a JPEG file is off by 4", [(5, 120)], 4, 0)
 picture("images", "a pixel of a JPEG file is off by 5", [(5, 120)], 5, 1)
 picture("boximg", "a pixel beside an image is off by 1", [(100, 60)], 1, 1)
+picture("boximg", "a pixel of an image is off by 2", [(5, 9)], 2, 0)
+picture("boximg", "a pixel of an image is off by 3", [(5, 9)], 3, 1)
+picture("bgalpha", "a pixel is off by 3", corner, 3, 0)
+picture("bgalpha", "a pixel is off by 4", corner, 4, 1)
+picture("olist", "a pixel beside a marker is off by 1", [(22, 150)], 1, 1)
+picture("olist", "a pixel of a marker is off by 48", [(23, 150)], 48, 0)
+picture("olist", "a pixel of a marker is off by 49", [(23, 150)], 49, 1)
+picture("shadedge", "a pixel is off by 8", [(399, 60)], 8, 0)
+picture("shadedge", "a pixel is off by 9", [(399, 60)], 9, 1)
+picture("fxmisc", "a pixel is off by 1", corner, 1, 1)
+picture("boxedimg", "a pixel of an image is off by 1", [(10, 45)], 1, 1)
 picture("opinl", "a pixel of the image is off by 1", [(20, 10)], 1, 0)
 picture("opinl", "a pixel of the image is off by 2", [(20, 10)], 2, 1)
 
@@ -100,7 +111,19 @@ lines = (ROOT / "tests/vectors/m2/e2m3-display.txt").read_text().splitlines(keep
 expect("e2m3: the right picture, and a display list without its last line", ["tool/gate-m2.sh", "e2m3"], 1)
 (OUT / "starfish").write_text("#!/bin/bash\nexit 1\n")
 expect("e2m3: the program fails", ["tool/gate-m2.sh", "e2m3"], 1)
+(OUT / "starfish").write_text("#!/bin/bash\nsleep 9\n")
+expect("e2m3: the program takes too long", ["tool/gate-m2.sh", "e2m3"], 1, TEST_SECONDS="1")
 expect("a page that there is not", ["tool/gate-m2.sh", "e2m9"], 2)
+
+# The gate finds its table beside itself, so an empty one needs a tree of its own.
+empty = OUT / "empty"
+(empty / "tool").mkdir(parents=True)
+(empty / "tool/gate-m2.sh").write_bytes((ROOT / "tool/gate-m2.sh").read_bytes())
+(empty / "tool/m2-pages.txt").write_text("# no page\n")
+expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
+(empty / "tool/m2-pages.txt").unlink()
+expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)
+expect("chrome-diff: there is no Chrome", ["tool/chrome-diff.sh", "--write", "neg"], 1, CHROME="no-such-chrome")
 
 golden, low = "tests/golden/m2/fixed.png", OUT / "low"
 low.mkdir()

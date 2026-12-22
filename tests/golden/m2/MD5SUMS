@@ -1,7 +1,10 @@
 50530d666599c6dc8befcfb7773debaa  abs1.png
 7c6627c37a1f0a046fb4c6e5316355fa  abs2.png
+6ec17b4fe8489e6da510b293d8233bf7  attrs.png
 7a1c2206947fd23c80134bffd4edd905  bfcfloat.png
+62b9e1024930af080aeb953970aaef09  bgalpha.png
 f72f1530ce823805a6937567b4b3c7f8  bgpx.png
+45b7d14849fcaa86d7ebcba8d1d722d7  boxedimg.png
 0706cec9ce9865e15cdcaad9c51593c2  boxflex.png
 216fa4c67c7616b1885e8ae266d5748e  boximg.png
 578ce77e22b17098e13826e4217907df  boxsize.png
@@ -22,12 +25,15 @@ d75c50aacdaf4d05dc56500759cc5598  flexabs.png
 ebf48059c979c966fbf3147b2ecc2282  flexbl.png
 a241005fd337bdab1d40879c226caf74  flexcol.png
 90db06ce61cd0869526619f94a602f2a  flexfloat.png
+4a291d2f8877f628881bd4e32e5c0979  flexmeas.png
 37b32cfee5f6953b6701da58efdf71f1  flexnest.png
+2e5d7c5491226139db95d186b9a2f48c  flexrev.png
 d3c57cca22850660cd99346f321d56e4  flexshrink.png
 7ebe3c558c2f904c60d710fa3a7046bc  flexwrap.png
 57538ec32a5049f0c7d96c515a1fdde6  floatclear.png
 307f22dbb23b72ccb4e4b4a284030991  floatsum2.png
 4620d55ca1d92e49acb85a86579b14ec  floatsum.png
+6f2dc5f9ce32a16120bba403c65a8cd9  fxmisc.png
 f1a7fa1674f47f0217d28a2769a76ca1  gradcanvas.png
 e9901d899a507f0579c4f9135f5cc2fa  grad.png
 552ca073a35c2da87d5cc7c6114fcaf1  ibpct.png
@@ -36,7 +42,10 @@ a3a473817268253a271a7ac290ce818e  images.png
 cd268953e599ac351e317bbf66476845  inlfloat.png
 62c6784d78a67219aea89a4bc815b860  inlrel.png
 b7051da46b7efb46134130f46df8785c  marker.png
+cc476cc007b1132127904668e353ccd5  misc.png
 789c73a88797b6777cbcdb567e01762d  neg.png
+8cab3ca8ecb9292b7a9e61d8862f9a7a  offleft.png
+a7381a6b48f55e4e96224f39782dbd1a  olist.png
 a1ac9441a19abb978339cf72cf568ffc  opinl.png
 3e8998b62a1b429bd01c64005c192a2e  opz.png
 019d89c2c784ca3d3c2b75a462358ec1  order.png
@@ -45,5 +54,6 @@ fce39cd9840aa5519decf2068a8ad8f6  page.png
 b7601395c0dadd7a5f2d55435a1786a0  quote.png
 15942e135c47e99b35f63ee6ba20c21f  radius.png
 ba017f37659a1a76dc77873888f185bd  rel.png
+67e896bb95496c9ce9d1abf0a988568a  shadedge.png
 6006d7e98239c89aaef080295ac3f1af  shad.png
 5dd3ff5ece37688ca6f14a52dd03deee  strut.png
