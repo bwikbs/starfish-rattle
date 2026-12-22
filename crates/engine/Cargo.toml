@@ -1,0 +1,16 @@
+[package]
+name = "starfish_engine"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+starfish_dom = { path = "../dom" }
+starfish_html = { path = "../html" }
+starfish_css = { path = "../css" }
+starfish_style = { path = "../style" }
+starfish_layout = { path = "../layout" }
+starfish_font = { path = "../font" }
+starfish_raster = { path = "../raster" }
+starfish_paint = { path = "../paint" }
+starfish_png = { path = "../png" }

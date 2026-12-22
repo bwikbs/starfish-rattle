@@ -1,0 +1,13 @@
+[package]
+name = "starfish_cli"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "starfish"
+path = "src/main.rs"
+
+[dependencies]
+starfish_engine = { path = "../engine" }
+starfish_font = { path = "../font" }

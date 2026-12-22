@@ -1,0 +1,328 @@
+// Ported from starfish-rs crates/layout/src/boxtree.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
+//! Box tree model + generation: `BoxKind`, `BoxStyleRef`, `LayoutBox`, the
+//! `BoxTree` arena, whitespace collapsing, and the anonymous-block rule.
+
+use std::borrow::Cow;
+
+use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_style::{ComputedStyle, Display, StyledTree};
+
+use crate::dimensions::Dimensions;
+
+/// Index into a [`BoxTree`]. Only valid for the tree that produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BoxId(u32);
+
+impl BoxId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxKind {
+    /// Block-level box. Its children are all blocks or all `LineBox`es.
+    BlockContainer,
+    /// A `display: inline`/`inline-block` element. Layout flattens it into
+    /// lines, so none is left in a laid-out tree.
+    InlineBox,
+    /// Synthesized block wrapping a run of inline-level siblings.
+    AnonymousBlock,
+    /// A run of text. After layout: one word, child of a `LineBox`.
+    TextRun,
+    /// One line produced by inline layout.
+    LineBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxStyleRef {
+    /// A styled element (for a `TextRun`, its parent element).
+    Node(NodeId),
+    /// Anonymous box: box-model properties are initial, inherited ones come
+    /// from this element.
+    Anonymous(NodeId),
+}
+
+impl BoxStyleRef {
+    pub fn node(&self) -> NodeId {
+        match self {
+            BoxStyleRef::Node(id) | BoxStyleRef::Anonymous(id) => *id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutBox {
+    pub kind: BoxKind,
+    pub style: BoxStyleRef,
+    /// `Some` iff `kind == TextRun`.
+    pub text: Option<String>,
+    pub dimensions: Dimensions,
+    pub children: Vec<BoxId>,
+    /// `LineBox`: from the top of the line to its baseline. Else 0.
+    pub baseline: f32,
+}
+
+impl LayoutBox {
+    pub fn new(kind: BoxKind, style: BoxStyleRef) -> LayoutBox {
+        LayoutBox {
+            kind,
+            style,
+            text: None,
+            dimensions: Dimensions::default(),
+            children: Vec::new(),
+            baseline: 0.0,
+        }
+    }
+
+    /// True if this box participates in inline flow.
+    pub fn is_inline_level(&self) -> bool {
+        matches!(self.kind, BoxKind::InlineBox | BoxKind::TextRun)
+    }
+}
+
+/// Arena of boxes. Boxes are never removed: the ones inline layout replaces
+/// stay behind, unreachable.
+#[derive(Debug, Clone)]
+pub struct BoxTree {
+    boxes: Vec<LayoutBox>,
+    root: BoxId,
+}
+
+impl BoxTree {
+    pub(crate) fn with_root(root: LayoutBox) -> BoxTree {
+        BoxTree {
+            boxes: vec![root],
+            root: BoxId(0),
+        }
+    }
+
+    pub fn root(&self) -> BoxId {
+        self.root
+    }
+
+    /// Number of boxes in the arena, unreachable ones included.
+    // Never empty, so there is no `is_empty`.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    pub fn get(&self, id: BoxId) -> &LayoutBox {
+        &self.boxes[id.index()]
+    }
+
+    pub fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
+        &mut self.boxes[id.index()]
+    }
+
+    /// Add a detached box; the caller puts its id among a parent's `children`.
+    pub fn push(&mut self, b: LayoutBox) -> BoxId {
+        let id = BoxId(u32::try_from(self.boxes.len()).expect("box index fits in u32"));
+        self.boxes.push(b);
+        id
+    }
+
+    /// The boxes reachable from the root, in pre-order.
+    pub fn preorder(&self) -> Vec<BoxId> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            stack.extend(self.get(id).children.iter().rev().copied());
+        }
+        out
+    }
+
+    /// The first box in pre-order styled by `node` that is not a `LineBox`
+    /// (those borrow their container's style ref). For tests.
+    pub fn box_for(&self, node: NodeId) -> Option<BoxId> {
+        self.preorder().into_iter().find(|id| {
+            let b = self.get(*id);
+            b.style.node() == node && b.kind != BoxKind::LineBox
+        })
+    }
+
+    /// Bottom edge of the root's margin box.
+    pub fn page_height(&self) -> f32 {
+        let r = self.get(self.root).dimensions.margin_box();
+        r.y + r.height
+    }
+}
+
+/// Collapse runs of ASCII whitespace to a single U+0020 space. Leading/trailing
+/// whitespace collapses to a single leading/trailing space (kept here; inline
+/// layout drops them at line edges).
+// As of starfish-rs 8866dd1: 31d09d3 turned whitespace-only text into "", which
+// joined the words of `<b>a</b> <b>b</b>`.
+fn collapse_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_ws = false;
+    for c in s.chars() {
+        if c.is_ascii_whitespace() {
+            in_ws = true;
+        } else {
+            if in_ws {
+                out.push(' ');
+            }
+            in_ws = false;
+            out.push(c);
+        }
+    }
+    if in_ws {
+        out.push(' ');
+    }
+    out
+}
+
+/// Generate the box for one DOM node (and its subtree). `None` if the node
+/// produces no box (display:none element, or neither text nor element).
+/// Recursion depth is that of the document (the HTML parser caps it at 512).
+fn build_node(
+    tree: &mut BoxTree,
+    doc: &Document,
+    styled: &StyledTree,
+    id: NodeId,
+    parent_elem: NodeId,
+) -> Option<BoxId> {
+    match doc.kind(id) {
+        NodeKind::Text(raw) => {
+            let mut b = LayoutBox::new(BoxKind::TextRun, BoxStyleRef::Node(parent_elem));
+            b.text = Some(collapse_ws(raw));
+            Some(tree.push(b))
+        }
+        NodeKind::Element(_) => {
+            let kind = match styled.get(id).map_or(Display::Inline, |s| s.display) {
+                Display::None => return None,
+                Display::Block => BoxKind::BlockContainer,
+                Display::Inline | Display::InlineBlock => BoxKind::InlineBox,
+            };
+            let b = tree.push(LayoutBox::new(kind, BoxStyleRef::Node(id)));
+            let children = build_children(tree, doc, styled, id);
+            tree.get_mut(b).children = children;
+            Some(b)
+        }
+        _ => None,
+    }
+}
+
+/// Generate child boxes for an element, applying whitespace dropping between
+/// block siblings and the anonymous-block wrapping rule.
+fn build_children(
+    tree: &mut BoxTree,
+    doc: &Document,
+    styled: &StyledTree,
+    elem: NodeId,
+) -> Vec<BoxId> {
+    let in_inline = styled
+        .get(elem)
+        .is_some_and(|s| s.display == Display::Inline);
+    let mut raw: Vec<BoxId> = Vec::new();
+    for child in doc.children(elem) {
+        // Whitespace-only text counts only next to inline content: after an
+        // inline-level box, or inside an inline element (`a<b> </b>c`).
+        if let NodeKind::Text(t) = doc.kind(child)
+            && t.chars().all(|c| c.is_ascii_whitespace())
+        {
+            let after_inline = raw.last().is_some_and(|b| tree.get(*b).is_inline_level());
+            if t.is_empty() || !after_inline && !in_inline {
+                continue;
+            }
+        }
+        if let Some(b) = build_node(tree, doc, styled, child, elem) {
+            raw.push(b);
+        }
+    }
+
+    wrap_anonymous_blocks(tree, raw, elem)
+}
+
+/// If children mix block- and inline-level boxes, wrap each maximal run of
+/// inline-level children in an `AnonymousBlock`. If all inline or all block,
+/// return unchanged.
+fn wrap_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec<BoxId> {
+    let has_block = children.iter().any(|c| !tree.get(*c).is_inline_level());
+    let has_inline = children.iter().any(|c| tree.get(*c).is_inline_level());
+    if !(has_block && has_inline) {
+        return children;
+    }
+
+    let mut out: Vec<BoxId> = Vec::new();
+    let mut run: Vec<BoxId> = Vec::new();
+    for c in children {
+        if tree.get(c).is_inline_level() {
+            run.push(c);
+        } else {
+            flush_run(tree, &mut run, &mut out, elem);
+            out.push(c);
+        }
+    }
+    flush_run(tree, &mut run, &mut out, elem);
+    out
+}
+
+fn flush_run(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>, elem: NodeId) {
+    if run.is_empty() {
+        return;
+    }
+    let mut anon = LayoutBox::new(BoxKind::AnonymousBlock, BoxStyleRef::Anonymous(elem));
+    anon.children = std::mem::take(run);
+    out.push(tree.push(anon));
+}
+
+/// Build the box tree from `root_element`, which is forced to a
+/// `BlockContainer` (the initial containing block is block).
+pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: NodeId) -> BoxTree {
+    let root = LayoutBox::new(BoxKind::BlockContainer, BoxStyleRef::Node(root_element));
+    let mut tree = BoxTree::with_root(root);
+    let children = build_children(&mut tree, doc, styled, root_element);
+    let root = tree.root();
+    tree.get_mut(root).children = children;
+    tree
+}
+
+/// The box-model style of a box: `initial()` for boxes without a styled node
+/// (anonymous wrappers, or robustness).
+pub(crate) fn style_of(styled: &StyledTree, r: BoxStyleRef) -> Cow<'_, ComputedStyle> {
+    let own = match r {
+        BoxStyleRef::Node(id) => styled.get(id),
+        BoxStyleRef::Anonymous(_) => None,
+    };
+    own.map_or_else(|| Cow::Owned(ComputedStyle::initial()), Cow::Borrowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapse_internal_and_edges() {
+        assert_eq!(collapse_ws("a   b\n\tc"), "a b c");
+        assert_eq!(collapse_ws("  hi  "), " hi ");
+        // Was "" in 31d09d3 (see `collapse_ws`).
+        assert_eq!(collapse_ws("   "), " ");
+        assert_eq!(collapse_ws(""), "");
+        assert_eq!(collapse_ws("word"), "word");
+    }
+
+    #[test]
+    fn preorder_skips_unreachable_boxes() {
+        let node = Document::new().root();
+        let style = BoxStyleRef::Node(node);
+        let mut t = BoxTree::with_root(LayoutBox::new(BoxKind::BlockContainer, style));
+        let mut add = |parent: BoxId, kind: BoxKind| {
+            let id = t.push(LayoutBox::new(kind, style));
+            t.get_mut(parent).children.push(id);
+            id
+        };
+        let root = BoxId(0);
+        let a = add(root, BoxKind::AnonymousBlock);
+        let b = add(root, BoxKind::BlockContainer);
+        let a1 = add(a, BoxKind::LineBox);
+        t.push(LayoutBox::new(BoxKind::TextRun, style));
+        assert_eq!(t.preorder(), [root, a, a1, b]);
+        assert_eq!(t.len(), 5);
+        assert_eq!(t.box_for(node), Some(root));
+        assert_eq!(b.index(), 2);
+    }
+}

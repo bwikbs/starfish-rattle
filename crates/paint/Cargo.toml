@@ -1,0 +1,17 @@
+[package]
+name = "starfish_paint"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+starfish_dom = { path = "../dom" }
+starfish_css = { path = "../css" }
+starfish_style = { path = "../style" }
+starfish_layout = { path = "../layout" }
+starfish_font = { path = "../font" }
+starfish_glyph = { path = "../glyph" }
+starfish_raster = { path = "../raster" }
+
+[dev-dependencies]
+starfish_html = { path = "../html" }

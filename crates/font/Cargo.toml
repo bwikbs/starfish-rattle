@@ -1,0 +1,10 @@
+[package]
+name = "starfish_font"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+starfish_ttf = { path = "../ttf" }
+starfish_glyph = { path = "../glyph" }
+starfish_otl = { path = "../otl" }
