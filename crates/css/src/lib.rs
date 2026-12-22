@@ -1,116 +1,565 @@
-pub mod tokenizer {
-    /// CSS Syntax 3 토큰의 실용 부분집합(20종).
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum Token {
-        Ident(String),
-        Function(String),
-        AtKeyword(String),
-        Hash(String),
-        Str(String),
-        Number(f32),
-        Percentage(f32),
-        Dimension { value: f32, unit: String },
-        Delim(char),
-        Whitespace,
-        Colon,
-        Semicolon,
-        Comma,
-        LeftBrace,
-        RightBrace,
-        LeftParen,
-        RightParen,
-        LeftBracket,
-        RightBracket,
-        Eof,
-    }
+// Ported from starfish-rs crates/css/src/lib.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
+//! CSS source text to a stylesheet model. No cascade, no computed values and no selector matching.
 
-    pub struct Tokenizer<'a> { input: &'a str, pos: usize }
-
-    impl<'a> Tokenizer<'a> {
-        pub fn new(input: &'a str) -> Tokenizer<'a> { todo!() }
-        /// 다음 토큰이 시작할 바이트 오프셋(파서가 `Value.raw`를 잘라 낼 때 쓴다).
-        pub fn pos(&self) -> usize { todo!() }
-        /// 주석을 건너뛰고 다음 토큰. 끝에서는 `Token::Eof`를 계속 돌려준다. panic 하지 않는다.
-        pub fn next_token(&mut self) -> Token { todo!() }
-    }
-}
-
-pub mod color {
-    use crate::model::Rgba;
-    /// `#` 뒤의 3/4/6/8자리 16진수.
-    pub fn parse_hex(body: &str) -> Option<Rgba> { todo!() }
-    /// CSS 기본 색 이름 16개(+`grey`, `transparent`). 소문자 입력.
-    pub fn named(name: &str) -> Option<Rgba> { todo!() }
-    /// `rgb()`/`rgba()`의 괄호 안 텍스트(쉼표 구분).
-    pub fn parse_rgb(raw_args: &str) -> Option<Rgba> { todo!() }
-    /// 위 셋을 묶은 진입점: `"#f0f4f8"`, `"red"`, `"rgb(1, 2, 3)"`.
-    pub fn parse_color(s: &str) -> Option<Rgba> { todo!() }
-}
-
-pub mod model {
-    /// 소스 순서의 규칙 목록. at-rule은 M1에서 버린다.
-    #[derive(Debug)]
-    pub struct Stylesheet { pub rules: Vec<Rule> }
-
-    #[derive(Debug)]
-    pub struct Rule {
-        pub selectors: Vec<crate::selector::Selector>,
-        pub declarations: Vec<Declaration>,
-    }
-
-    /// `name`은 소문자.
-    #[derive(Debug)]
-    pub struct Declaration { pub name: String, pub value: Value, pub important: bool }
-
-    /// `raw`가 원문(양끝 공백·주석·`!important` 제거), `components`는 그 분류.
-    #[derive(Debug)]
-    pub struct Value { pub raw: String, pub components: Vec<Component> }
-
-    #[derive(Debug, PartialEq)]
-    pub enum Component {
-        Keyword(String),
-        Number(f32),
-        /// `50%`는 `unit == "%"`. 단위는 소문자.
-        Dimension { value: f32, unit: String },
-        Color(Rgba),
-        Function { name: String, raw_args: String },
-        Comma,
-        Str(String),
-        Raw(String),
-    }
-
-    /// 미리 곱하지 않은(straight) RGBA.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Rgba { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
-}
-
-pub mod selector {
-    #[derive(Debug)]
-    pub struct Selector { pub parts: Vec<SelectorPart>, pub specificity: Specificity }
-
-    /// 소스 순서로 Compound, Combinator, Compound, … (항상 Compound로 시작하고 끝난다).
-    #[derive(Debug)]
-    pub enum SelectorPart { Compound(Compound), Combinator(Combinator) }
-
-    #[derive(Debug, PartialEq, Eq)]
-    pub enum Combinator { Descendant, Child }
-
-    #[derive(Debug)]
-    pub struct Compound {
-        pub tag: Option<String>,
-        pub universal: bool,
-        pub ids: Vec<String>,
-        pub classes: Vec<String>,
-    }
-
-    /// (id 수, class 수, 타입 수). 사전식 비교.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct Specificity { pub a: u32, pub b: u32, pub c: u32 }
-}
+pub mod color;
+pub mod model;
+mod parser;
+pub mod selector;
+pub mod tokenizer;
 
 pub use color::parse_color;
 pub use model::{Component, Declaration, Rgba, Rule, Stylesheet, Value};
 pub use selector::{Combinator, Compound, Selector, SelectorPart, Specificity};
 
-/// CSS → `Stylesheet`. 실패하지 않는다: at-rule은 건너뛰고 잘못된 규칙·선언은 버린다.
-pub fn parse_stylesheet(css: &str) -> Stylesheet { todo!() }
+/// Never fails: it skips at-rules and drops malformed rules and declarations.
+pub fn parse_stylesheet(css: &str) -> Stylesheet {
+    parser::parse(css)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- helpers ---
+
+    /// Format a selector back to a canonical-ish string for readable asserts.
+    fn fmt_selector(s: &Selector) -> String {
+        let mut out = String::new();
+        for part in &s.parts {
+            match part {
+                SelectorPart::Compound(c) => {
+                    if c.universal {
+                        out.push('*');
+                    }
+                    if let Some(tag) = &c.tag {
+                        out.push_str(tag);
+                    }
+                    for id in &c.ids {
+                        out.push('#');
+                        out.push_str(id);
+                    }
+                    for cls in &c.classes {
+                        out.push('.');
+                        out.push_str(cls);
+                    }
+                }
+                SelectorPart::Combinator(Combinator::Descendant) => out.push(' '),
+                SelectorPart::Combinator(Combinator::Child) => out.push_str(" > "),
+            }
+        }
+        out
+    }
+
+    fn spec(s: &Selector) -> (u32, u32, u32) {
+        (s.specificity.a, s.specificity.b, s.specificity.c)
+    }
+
+    /// Parse a single-rule stylesheet and return that rule's selectors.
+    fn selectors_of(css: &str) -> Vec<Selector> {
+        let sheet = parse_stylesheet(css);
+        assert_eq!(
+            sheet.rules.len(),
+            1,
+            "expected exactly one rule for {css:?}"
+        );
+        // move selectors out
+        sheet.rules.into_iter().next().unwrap().selectors
+    }
+
+    // --- §7.2 selector parsing + specificity ---
+
+    #[test]
+    fn sel_universal() {
+        let sels = selectors_of("* { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 0, 0));
+        assert_eq!(fmt_selector(&sels[0]), "*");
+    }
+
+    #[test]
+    fn sel_tag() {
+        let sels = selectors_of("div { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 0, 1));
+    }
+
+    #[test]
+    fn sel_class() {
+        let sels = selectors_of(".item { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 1, 0));
+    }
+
+    #[test]
+    fn sel_id() {
+        let sels = selectors_of("#main { x: 1 }");
+        assert_eq!(spec(&sels[0]), (1, 0, 0));
+    }
+
+    #[test]
+    fn sel_compound() {
+        let sels = selectors_of("div.item#main { x: 1 }");
+        assert_eq!(spec(&sels[0]), (1, 1, 1));
+        assert_eq!(fmt_selector(&sels[0]), "div#main.item");
+    }
+
+    #[test]
+    fn sel_descendant() {
+        let sels = selectors_of("ul li { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 0, 2));
+        assert_eq!(fmt_selector(&sels[0]), "ul li");
+    }
+
+    #[test]
+    fn sel_descendant_compound() {
+        let sels = selectors_of("ul li.active#first { x: 1 }");
+        assert_eq!(spec(&sels[0]), (1, 1, 2));
+    }
+
+    #[test]
+    fn sel_list_comma() {
+        let sels = selectors_of("a, b.c { x: 1 }");
+        assert_eq!(sels.len(), 2);
+        assert_eq!(spec(&sels[0]), (0, 0, 1));
+        assert_eq!(spec(&sels[1]), (0, 1, 1));
+    }
+
+    #[test]
+    fn sel_child_combinator_stored() {
+        let sels = selectors_of("div > p { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 0, 2));
+        // child combinator stored
+        assert!(
+            sels[0]
+                .parts
+                .iter()
+                .any(|p| matches!(p, SelectorPart::Combinator(Combinator::Child)))
+        );
+        assert_eq!(fmt_selector(&sels[0]), "div > p");
+    }
+
+    #[test]
+    fn sel_multiple_classes() {
+        let sels = selectors_of(".a.b { x: 1 }");
+        assert_eq!(spec(&sels[0]), (0, 2, 0));
+    }
+
+    #[test]
+    fn sel_pseudo_invalid_drops_rule() {
+        let sheet = parse_stylesheet("a:hover { color: red }");
+        assert!(sheet.rules.is_empty());
+    }
+
+    #[test]
+    fn sel_attr_invalid_drops_rule() {
+        let sheet = parse_stylesheet("input[type=text] { color: red }");
+        assert!(sheet.rules.is_empty());
+    }
+
+    #[test]
+    fn sel_one_bad_in_list_drops_whole_rule() {
+        // `b:hover` invalid → whole list (and rule) dropped.
+        let sheet = parse_stylesheet("a, b:hover { color: red }");
+        assert!(sheet.rules.is_empty());
+    }
+
+    // --- §7.3 declarations / values ---
+
+    fn one_rule(css: &str) -> Rule {
+        let sheet = parse_stylesheet(css);
+        assert_eq!(sheet.rules.len(), 1, "expected one rule for {css:?}");
+        sheet.rules.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn decl_basic_named_color() {
+        let r = one_rule("p { color: red; }");
+        assert_eq!(r.declarations.len(), 1);
+        let d = &r.declarations[0];
+        assert_eq!(d.name, "color");
+        assert_eq!(d.value.raw, "red");
+        assert!(!d.important);
+        assert_eq!(
+            d.value.components,
+            vec![Component::Color(Rgba {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            })]
+        );
+    }
+
+    #[test]
+    fn decl_no_trailing_semicolon() {
+        let r = one_rule("p { color: red }");
+        assert_eq!(r.declarations[0].value.raw, "red");
+    }
+
+    #[test]
+    fn decl_empty_block() {
+        let r = one_rule("p {}");
+        assert!(r.declarations.is_empty());
+    }
+
+    #[test]
+    fn decl_multi_selector_one_decl() {
+        let r = one_rule("h1, h2 { margin: 0; }");
+        assert_eq!(r.selectors.len(), 2);
+        assert_eq!(r.declarations.len(), 1);
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![Component::Number(0.0)]
+        );
+    }
+
+    #[test]
+    fn decl_dimension_and_percentage() {
+        let r = one_rule(".box { width: 50%; padding: 10px 20px; }");
+        assert_eq!(r.declarations.len(), 2);
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![Component::Dimension {
+                value: 50.0,
+                unit: "%".into()
+            }]
+        );
+        assert_eq!(r.declarations[1].value.raw, "10px 20px");
+        assert_eq!(
+            r.declarations[1].value.components,
+            vec![
+                Component::Dimension {
+                    value: 10.0,
+                    unit: "px".into()
+                },
+                Component::Dimension {
+                    value: 20.0,
+                    unit: "px".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn decl_hex_colors() {
+        let long = one_rule("a { color: #ff0000 }");
+        let short = one_rule("a { color: #f00 }");
+        let red = Component::Color(Rgba {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        assert_eq!(long.declarations[0].value.components, vec![red]);
+        let red2 = Component::Color(Rgba {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        assert_eq!(short.declarations[0].value.components, vec![red2]);
+    }
+
+    #[test]
+    fn decl_rgb_function_color() {
+        let r = one_rule("b { color: rgb(0, 128, 255); }");
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![Component::Color(Rgba {
+                r: 0,
+                g: 128,
+                b: 255,
+                a: 255
+            })]
+        );
+    }
+
+    #[test]
+    fn decl_important() {
+        let r = one_rule("p { color: red !important; }");
+        assert!(r.declarations[0].important);
+        assert_eq!(r.declarations[0].value.raw, "red");
+    }
+
+    #[test]
+    fn decl_important_odd_spacing() {
+        let r = one_rule("p { color: red ! important; }");
+        assert!(r.declarations[0].important);
+        assert_eq!(r.declarations[0].value.raw, "red");
+    }
+
+    #[test]
+    fn decl_bad_declaration_recovery() {
+        // first decl missing colon → dropped; second survives.
+        let r = one_rule("p { color red; font-size: 12px; }");
+        assert_eq!(r.declarations.len(), 1);
+        assert_eq!(r.declarations[0].name, "font-size");
+    }
+
+    #[test]
+    fn at_rule_block_skipped() {
+        let sheet = parse_stylesheet("@media screen { p { color: red } } div { color: blue }");
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "div");
+    }
+
+    #[test]
+    fn at_rule_statement_skipped() {
+        let sheet = parse_stylesheet("@import \"x.css\"; p { color: red }");
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "p");
+    }
+
+    #[test]
+    fn comment_in_value_stripped() {
+        let r = one_rule("p { color: /* x */ blue; }");
+        assert_eq!(r.declarations[0].value.raw, "blue");
+    }
+
+    #[test]
+    fn empty_inputs() {
+        assert!(parse_stylesheet("").rules.is_empty());
+        assert!(parse_stylesheet("   \n\t ").rules.is_empty());
+        assert!(parse_stylesheet("/* only a comment */").rules.is_empty());
+    }
+
+    #[test]
+    fn multi_rule_nested_compound() {
+        let sheet =
+            parse_stylesheet("nav ul li a { text-decoration: none } .btn { display: block }");
+        assert_eq!(sheet.rules.len(), 2);
+        assert_eq!(spec(&sheet.rules[0].selectors[0]), (0, 0, 4));
+        assert_eq!(spec(&sheet.rules[1].selectors[0]), (0, 1, 0));
+    }
+
+    #[test]
+    fn function_kept_verbatim() {
+        let r = one_rule("div { background: url(foo.png) }");
+        match &r.declarations[0].value.components[0] {
+            Component::Function { name, raw_args } => {
+                assert_eq!(name, "url");
+                assert_eq!(raw_args, "foo.png");
+            }
+            other => panic!("expected function, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_escaped_multibyte_no_panic() {
+        // `\é` escape before a multibyte char must not panic mid-char.
+        let r = one_rule("p{content:\"\\é\"}");
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![Component::Str("é".into())]
+        );
+    }
+
+    #[test]
+    fn raw_multibyte_value_no_panic() {
+        // Multibyte char in a raw (delim) value position must not panic.
+        let r = one_rule("p{x:£}");
+        assert_eq!(r.declarations[0].value.raw, "£");
+    }
+
+    #[test]
+    fn semicolon_inside_function_not_truncated() {
+        let sheet = parse_stylesheet("p{grid:foo(a;b);color:red}");
+        assert_eq!(sheet.rules.len(), 1);
+        let decls = &sheet.rules[0].declarations;
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].name, "grid");
+        assert!(
+            decls[0].value.raw.contains("foo(a;b)"),
+            "grid raw was {:?}",
+            decls[0].value.raw
+        );
+        assert_eq!(decls[1].name, "color");
+    }
+
+    #[test]
+    fn nested_function_balanced() {
+        let r = one_rule("p{color:rgb(rgb(0,0,0))}");
+        assert_eq!(r.declarations[0].value.components.len(), 1);
+        match &r.declarations[0].value.components[0] {
+            Component::Function { name, raw_args } => {
+                assert_eq!(name, "rgb");
+                assert_eq!(raw_args, "rgb(0,0,0)");
+            }
+            other => panic!("expected single function, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unterminated_function_no_panic() {
+        // Unterminated function must not swallow the block's `}` or panic.
+        let sheet = parse_stylesheet("p{x:url(abc }");
+        // No panic is the primary assertion; recovery yields at most one rule.
+        assert!(sheet.rules.len() <= 1);
+    }
+
+    #[test]
+    fn smoke_small_stylesheet() {
+        let css = "
+            /* header */
+            body { margin: 0; background: #fff; }
+            h1, h2 { color: navy; }
+            #main .content p { font-size: 14px; line-height: 1.5; }
+            a:hover { color: red } /* invalid → dropped */
+            @media print { body { color: black } }
+        ";
+        let sheet = parse_stylesheet(css);
+        // body, (h1,h2), (#main .content p)  → 3 rules; a:hover dropped, @media dropped.
+        assert_eq!(sheet.rules.len(), 3);
+        assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "body");
+        assert_eq!(sheet.rules[1].selectors.len(), 2);
+        assert_eq!(spec(&sheet.rules[2].selectors[0]), (1, 1, 1));
+        // background #fff resolved
+        assert_eq!(
+            sheet.rules[0].declarations[1].value.components,
+            vec![Component::Color(Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            })]
+        );
+    }
+
+    // --- added in the port ---
+
+    /// The `<style>` of docs/examples/demo.html.
+    const DEMO: &str = "
+  body { margin: 16px; background-color: #f0f4f8; font-family: sans; }
+  h1 { color: #1a3d6d; font-size: 28px; font-weight: normal; }
+  .card {
+    background-color: #ffffff;
+    border: 4px solid #e07b39;
+    padding: 12px;
+    margin: 10px 0;
+    width: 60%;
+  }
+  .tag { color: #2e8b57; }
+  p { color: #333333; font-size: 16px; }
+";
+
+    fn px(value: f32) -> Component {
+        Component::Dimension {
+            value,
+            unit: "px".to_string(),
+        }
+    }
+
+    #[test]
+    fn em_without_integer_part() {
+        let r = one_rule("h1 { margin: .67em 0 }");
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![
+                Component::Dimension {
+                    value: 0.67,
+                    unit: "em".to_string()
+                },
+                Component::Number(0.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn demo_stylesheet() {
+        let sheet = parse_stylesheet(DEMO);
+        let selectors: Vec<String> = sheet
+            .rules
+            .iter()
+            .map(|r: &Rule| fmt_selector(&r.selectors[0]))
+            .collect();
+        assert_eq!(selectors, ["body", "h1", ".card", ".tag", "p"]);
+        let counts: Vec<usize> = sheet
+            .rules
+            .iter()
+            .map(|r: &Rule| r.declarations.len())
+            .collect();
+        assert_eq!(counts, [3, 3, 5, 1, 2]);
+        let border = &sheet.rules[2].declarations[1];
+        assert_eq!(border.value.raw, "4px solid #e07b39");
+        assert_eq!(
+            border.value.components,
+            vec![
+                px(4.0),
+                Component::Keyword("solid".to_string()),
+                Component::Color(Rgba {
+                    r: 0xe0,
+                    g: 0x7b,
+                    b: 0x39,
+                    a: 255
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn cut_off_inputs_end() {
+        let odd =
+            "@media x{a{b:c}}/* é */ é>.b , #c{d:f(g(1e+2é;'\\é\"}')!important;h:\"\\\"é/*\"}[(";
+        for css in [DEMO, odd] {
+            let all = parse_stylesheet(css).rules.len();
+            for (i, _) in css.char_indices() {
+                assert!(
+                    parse_stylesheet(&css[..i]).rules.len() <= all,
+                    "{:?}",
+                    &css[..i]
+                );
+                parse_stylesheet(&css[i..]);
+                for opener in ["/*", "\"", "'", "f(", "{", "}", "\\", "!", "@", "1e", "-."] {
+                    parse_stylesheet(&format!("{}{opener}", &css[..i]));
+                    parse_stylesheet(&format!("{}{opener}{}", &css[..i], &css[i..]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deep_nesting_ends() {
+        for unit in [
+            "(", "[", "{", "f(", "rgb(", "a{b:", "a{b:f(", "@m{", "f(}", ")", "}", "/*", "a>",
+            ".a ",
+        ] {
+            let deep = unit.repeat(20_000);
+            for prefix in ["", "a{", "a{b:"] {
+                parse_stylesheet(&format!("{prefix}{deep}"));
+            }
+        }
+    }
+
+    #[test]
+    fn dangling_child_combinator_drops_rule() {
+        // As in starfish-rs @ 8866dd1; 31d09d3 read `div >` as `div`.
+        for css in [
+            "div > { x: 1 }",
+            "> p { x: 1 }",
+            "a > > b { x: 1 }",
+            "a, { x: 1 }",
+            "{ x: 1 }",
+        ] {
+            assert!(parse_stylesheet(css).rules.is_empty(), "{css:?}");
+        }
+    }
+
+    #[test]
+    fn raw_has_no_comments() {
+        // 31d09d3 kept a comment that touches the token after it.
+        let r = one_rule("p { border:/*a*/1px  /*b*/ solid/*c*/ red/*d*/!/*e*/important }");
+        assert_eq!(r.declarations[0].value.raw, "1px solid red");
+        assert!(r.declarations[0].important);
+    }
+
+    #[test]
+    fn transparent_is_a_color() {
+        let r = one_rule("p { background-color: Transparent }");
+        assert_eq!(
+            r.declarations[0].value.components,
+            vec![Component::Color(Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            })]
+        );
+    }
+}
