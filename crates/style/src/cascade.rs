@@ -1,12 +1,13 @@
 // Ported from starfish-rs crates/style/src/cascade.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! The cascade: collect matching declarations, order by precedence, apply.
 
-use starfish_css::{Declaration, Specificity, Stylesheet};
-use starfish_dom::{Document, NodeId};
+use std::rc::Rc;
 
-use crate::computed::ComputedStyle;
-use crate::matching::matches;
-use crate::properties::{EmContext, apply_declaration};
+use starfish_css::{Declaration, Rgba, Specificity, Stylesheet};
+
+use crate::computed::{BorderStyle, ComputedStyle};
+use crate::matching::{Subject, match_step};
+use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -34,14 +35,20 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 
 /// Cascade matching declarations from `sheets` (each tagged with an origin, in
 /// precedence-base order) onto `style`, seeded by inheritance/initial.
+/// `parent_marks` and the returned marks of the element are those of
+/// `match_step`, for all selectors in a row.
 pub(crate) fn cascade(
-    doc: &Document,
-    element: NodeId,
+    subject: &Subject,
     sheets: &[(Origin, &Stylesheet)],
+    parent_marks: &[u8],
     ctx: EmContext,
+    families: &mut FontFamilies,
     style: &mut ComputedStyle,
-) {
+) -> Vec<u8> {
+    let mut marks = vec![0; parent_marks.len()];
+    let mut at = 0;
     let mut matched: Vec<MatchedDecl> = Vec::new();
+    // Counts the declarations that don't match too, which makes it an id of a declaration.
     let mut source_order = 0usize;
 
     for (origin, sheet) in sheets {
@@ -49,23 +56,26 @@ pub(crate) fn cascade(
             // Max specificity among this rule's matching selectors.
             let mut best: Option<Specificity> = None;
             for sel in &rule.selectors {
-                if matches(doc, element, sel) {
+                let end = at + sel.parts.len();
+                if match_step(subject, &sel.parts, &parent_marks[at..end], &mut marks[at..end]) {
                     best = Some(match best {
                         Some(b) => b.max(sel.specificity),
                         None => sel.specificity,
                     });
                 }
+                at = end;
             }
-            let Some(spec) = best else { continue };
-            for decl in &rule.declarations {
-                matched.push(MatchedDecl {
-                    origin: *origin,
-                    specificity: spec,
-                    source_order,
-                    declaration: decl,
-                });
-                source_order += 1;
+            if let Some(specificity) = best {
+                for (i, declaration) in rule.declarations.iter().enumerate() {
+                    matched.push(MatchedDecl {
+                        origin: *origin,
+                        specificity,
+                        source_order: source_order + i,
+                        declaration,
+                    });
+                }
             }
+            source_order += rule.declarations.len();
         }
     }
 
@@ -81,28 +91,55 @@ pub(crate) fn cascade(
 
     // Apply font-size first so `em` on other lengths resolves against this
     // element's own computed font-size.
-    let mut border_color_set = false;
+    let mut border_color: Option<Rgba> = None;
     for m in matched.iter().filter(|m| m.declaration.name == "font-size") {
-        apply_declaration(style, m.declaration, ctx);
+        apply_declaration(style, m.declaration, ctx, &mut border_color);
     }
+    // The initial width, which counts only once a side has a style.
+    style.border_top_width = MEDIUM;
+    style.border_right_width = MEDIUM;
+    style.border_bottom_width = MEDIUM;
+    style.border_left_width = MEDIUM;
     for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
-        if apply_declaration(style, m.declaration, ctx) {
-            border_color_set = true;
+        if m.declaration.name == "font-family" {
+            let raw = &m.declaration.value.raw;
+            let list = families.entry(m.source_order).or_insert_with(|| font_family_of(raw).map(Rc::new));
+            if let Some(list) = list {
+                style.font_family = Rc::clone(list);
+            }
+        } else {
+            apply_declaration(style, m.declaration, ctx, &mut border_color);
         }
     }
+    finish_borders(style, border_color);
+    marks
+}
 
-    // currentColor: if no border color was explicitly given, it follows the
-    // element's computed `color`.
-    if !border_color_set {
-        style.border_color = style.color;
+/// Whole pixels, at least one (CSS Values 4, "snap as a border width").
+fn line_width(px: f32) -> f32 {
+    if px > 0.0 { px.floor().max(1.0) } else { px }
+}
+
+/// A border color not set is currentColor. A border whose style is `none` or
+/// `hidden` has a computed width of 0.
+fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
+    style.border_color = border_color.unwrap_or(style.color);
+    let shown = style.border_style != BorderStyle::None;
+    for width in [
+        &mut style.border_top_width,
+        &mut style.border_right_width,
+        &mut style.border_bottom_width,
+        &mut style.border_left_width,
+    ] {
+        *width = if shown { line_width(*width) } else { 0.0 };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computed::Rgba;
     use starfish_css::parse_stylesheet;
+    use starfish_dom::NodeId;
     use starfish_html::parse;
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
@@ -121,7 +158,8 @@ mod tests {
         let ctx = EmContext { parent_font_size: 16.0, root_font_size: 16.0 };
 
         let mut style = ComputedStyle::initial();
-        cascade(&doc, p, &sheets, ctx, &mut style);
+        let marks = [0; 2]; // two selectors of one part
+        cascade(&Subject::new(&doc, p), &sheets, &marks, ctx, &mut FontFamilies::new(), &mut style);
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 }

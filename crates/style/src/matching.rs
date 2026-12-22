@@ -1,97 +1,80 @@
 // Ported from starfish-rs crates/style/src/matching.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! Selector matching against the DOM, right to left with backtracking.
+//! Selector matching against the DOM, from the root down.
+//!
+//! The original walks up from each element and backtracks. Here an element's marks come from its
+//! parent's alone, so a page costs at most elements times selector parts however it is nested.
 
 use starfish_css::{Combinator, Compound, Selector, SelectorPart};
 use starfish_dom::{Document, NodeId};
 
+/// Mark of a compound: the selector up to it matches with the compound on this element.
+const HERE: u8 = 1;
+/// The same with the compound on an ancestor.
+const ABOVE: u8 = 2;
+
 /// Whether `element` (an element node) matches `selector`.
-///
-/// Only the leftmost descendant combinator passed so far is ever retried: moving an earlier one up
-/// leaves the rest of the selector fewer ancestors, so it can't turn a failure into a match. This
-/// keeps the work at tree depth times selector length, where trying every combination is exponential.
 pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
-    let parts = &selector.parts;
-    if parts.is_empty() {
-        return false;
-    }
+    let mut path = vec![element];
     let mut node = element;
-    let mut i = parts.len() - 1;
-    // The ancestor tried last for a descendant combinator, and the index of its compound.
-    let mut retry: Option<(NodeId, usize)> = None;
-    loop {
-        if compound_matches(doc, node, compound_at(parts, i)) {
-            if i == 0 {
-                return true;
-            }
-            let parent = parent_element(doc, node);
-            match (combinator_at(parts, i - 1), parent) {
-                (Combinator::Descendant, Some(p)) => {
-                    node = p;
-                    i -= 2;
-                    retry = Some((node, i));
-                    continue;
-                }
-                (Combinator::Child, Some(p)) => {
-                    node = p;
-                    i -= 2;
-                    continue;
-                }
-                (_, None) => return false,
-            }
-        }
-        let Some((tried, at)) = retry else { return false };
-        let Some(p) = parent_element(doc, tried) else { return false };
+    while let Some(p) = doc.parent(node).filter(|p| doc.tag_name(*p).is_some()) {
+        path.push(p);
         node = p;
-        i = at;
-        retry = Some((node, i));
+    }
+    let mut hit = false;
+    let mut above = vec![0; selector.parts.len()];
+    for node in path.into_iter().rev() {
+        let mut marks = vec![0; selector.parts.len()];
+        hit = match_step(&Subject::new(doc, node), &selector.parts, &above, &mut marks);
+        above = marks;
+    }
+    hit
+}
+
+/// What selectors ask of an element, looked up once.
+pub(crate) struct Subject<'a> {
+    tag: &'a str,
+    id: Option<&'a str>,
+    /// Sorted.
+    classes: Vec<&'a str>,
+}
+
+impl<'a> Subject<'a> {
+    pub(crate) fn new(doc: &'a Document, element: NodeId) -> Subject<'a> {
+        let class = doc.get_attribute(element, "class").unwrap_or("");
+        let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
+        classes.sort();
+        Subject {
+            tag: doc.tag_name(element).unwrap_or(""),
+            id: doc.get_attribute(element, "id"),
+            classes,
+        }
     }
 }
 
-fn parent_element(doc: &Document, node: NodeId) -> Option<NodeId> {
-    doc.parent(node).filter(|p| doc.tag_name(*p).is_some())
-}
-
-fn compound_at(parts: &[SelectorPart], i: usize) -> &Compound {
-    match &parts[i] {
-        SelectorPart::Compound(c) => c,
-        SelectorPart::Combinator(_) => unreachable!("expected compound at index {i}"),
+/// Sets the element's `marks` for one selector (one per part, zero at first) from its parent's.
+/// Returns whether the element matches the whole selector.
+pub(crate) fn match_step(subject: &Subject, parts: &[SelectorPart], parent: &[u8], marks: &mut [u8]) -> bool {
+    let mut hit = false;
+    // Whether the parts before `i` match around this element.
+    let mut left = true;
+    for (i, part) in parts.iter().enumerate() {
+        match part {
+            SelectorPart::Compound(c) => {
+                hit = left && compound_matches(subject, c);
+                marks[i] = if hit { HERE } else { 0 } | if parent[i] != 0 { ABOVE } else { 0 };
+            }
+            // A combinator always follows a compound.
+            SelectorPart::Combinator(Combinator::Child) => left = parent[i - 1] & HERE != 0,
+            SelectorPart::Combinator(Combinator::Descendant) => left = parent[i - 1] != 0,
+        }
     }
-}
-
-fn combinator_at(parts: &[SelectorPart], i: usize) -> &Combinator {
-    match &parts[i] {
-        SelectorPart::Combinator(c) => c,
-        SelectorPart::Compound(_) => unreachable!("expected combinator at index {i}"),
-    }
+    hit
 }
 
 /// All simple selectors in `c` must hold (AND).
-fn compound_matches(doc: &Document, element: NodeId, c: &Compound) -> bool {
-    // tag (both already lowercased). `universal`/`None` impose no constraint.
-    if let Some(t) = &c.tag {
-        if doc.tag_name(element) != Some(t.as_str()) {
-            return false;
-        }
-    }
-    // ids: each requested id must equal the single id attribute.
-    if !c.ids.is_empty() {
-        match doc.get_attribute(element, "id") {
-            Some(id) => {
-                if c.ids.iter().any(|want| want != id) {
-                    return false;
-                }
-            }
-            None => return false,
-        }
-    }
-    // classes: every requested class present in the space-split set.
-    if !c.classes.is_empty() {
-        let attr = doc.get_attribute(element, "class").unwrap_or("");
-        for want in &c.classes {
-            if !attr.split_ascii_whitespace().any(|cls| cls == want) {
-                return false;
-            }
-        }
-    }
-    true
+fn compound_matches(subject: &Subject, c: &Compound) -> bool {
+    // `universal` and no tag impose no constraint. Tags are lowercase on both sides.
+    c.tag.as_ref().is_none_or(|t| t == subject.tag)
+        && c.ids.iter().all(|want| Some(want.as_str()) == subject.id)
+        && c.classes.iter().all(|want| subject.classes.binary_search(&want.as_str()).is_ok())
 }

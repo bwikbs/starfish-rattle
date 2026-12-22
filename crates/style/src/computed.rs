@@ -1,6 +1,8 @@
 // Ported from starfish-rs crates/style/src/computed.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! `ComputedStyle` and its typed value enums.
 
+use std::rc::Rc;
+
 pub use starfish_css::Rgba;
 
 /// Computed length for box-model sizing/spacing. `em`/`rem` are resolved to
@@ -48,7 +50,7 @@ pub enum LineHeight {
     Normal,
     /// Unitless multiplier of font-size.
     Number(f32),
-    /// Absolute length (em/rem already folded to px).
+    /// Absolute length (em/rem/% already folded to px).
     Px(f32),
 }
 
@@ -91,7 +93,8 @@ pub struct ComputedStyle {
     pub font_weight: FontWeight,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
-    pub font_family: Vec<String>,
+    /// Shared, because every element inherits it.
+    pub font_family: Rc<Vec<String>>,
 }
 
 const TRANSPARENT: Rgba = Rgba {
@@ -134,7 +137,7 @@ impl ComputedStyle {
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
-            font_family: Vec::new(),
+            font_family: Rc::new(Vec::new()),
         }
     }
 
@@ -147,7 +150,7 @@ impl ComputedStyle {
         child.font_weight = self.font_weight;
         child.line_height = self.line_height;
         child.text_align = self.text_align;
-        child.font_family = self.font_family.clone();
+        child.font_family = Rc::clone(&self.font_family);
         child
     }
 }

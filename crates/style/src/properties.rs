@@ -1,6 +1,10 @@
 // Ported from starfish-rs crates/style/src/properties.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! Declaration → typed field application.
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use starfish_css::tokenizer::{Token, Tokenizer};
 use starfish_css::{Component, Declaration, Rgba};
 
 use crate::computed::{BorderStyle, ComputedStyle, Display, FontWeight, Length, LineHeight, TextAlign};
@@ -18,6 +22,13 @@ fn to_px(value: f32, unit_px: f32) -> f32 {
     in_range(in_range(value) * unit_px)
 }
 
+/// `border-width: medium`, the initial value.
+pub(crate) const MEDIUM: f32 = 3.0;
+
+/// The parsed `font-family` declarations by source order, `None` for an invalid one. One long list
+/// can apply to every element, so it is parsed and stored once.
+pub(crate) type FontFamilies = BTreeMap<usize, Option<Rc<Vec<String>>>>;
+
 /// Per-element resolution context for `em`/`rem`.
 #[derive(Clone, Copy)]
 pub(crate) struct EmContext {
@@ -27,35 +38,36 @@ pub(crate) struct EmContext {
     pub root_font_size: f32,
 }
 
-/// Apply one declaration onto `style`. Returns `true` if it explicitly set the
-/// border color (so the cascade can keep currentColor otherwise). Unknown
-/// properties / unparseable values are ignored (lenient, never panics).
+/// Apply one declaration onto `style`, or its border color onto `border_color`,
+/// where `None` is currentColor. Unknown properties and invalid values are
+/// ignored (never panics). The cascade handles `font-family` itself.
 pub(crate) fn apply_declaration(
     style: &mut ComputedStyle,
     decl: &Declaration,
     ctx: EmContext,
-) -> bool {
+    border_color: &mut Option<Rgba>,
+) {
     let comps = &decl.value.components;
     // `em` on non-font-size lengths resolves against this element's own,
     // already-applied font-size (font-size is applied first; see cascade).
-    let em_basis = style.font_size;
+    let em = style.font_size;
     let rem = ctx.root_font_size;
+    let size = |c: &Component| auto(c).or_else(|| length_pct(c, em, rem).filter(|_| !is_negative(c)));
+    let margin = |c: &Component| auto(c).or_else(|| length_pct(c, em, rem));
+    let padding = |c: &Component| length_pct(c, em, rem).filter(|_| !is_negative(c));
+    let border_width = |c: &Component| border_width_of(c, em, rem);
 
     match decl.name.as_str() {
-        "display" => {
-            if let Some(d) = as_display(comps) {
-                style.display = d;
-            }
-        }
-        "width" => set_len(comps, em_basis, rem, &mut style.width),
-        "height" => set_len(comps, em_basis, rem, &mut style.height),
+        "display" => set(&mut style.display, as_display(comps)),
+        "width" => set(&mut style.width, single(comps, size)),
+        "height" => set(&mut style.height, single(comps, size)),
 
-        "margin-top" => set_len(comps, em_basis, rem, &mut style.margin_top),
-        "margin-right" => set_len(comps, em_basis, rem, &mut style.margin_right),
-        "margin-bottom" => set_len(comps, em_basis, rem, &mut style.margin_bottom),
-        "margin-left" => set_len(comps, em_basis, rem, &mut style.margin_left),
+        "margin-top" => set(&mut style.margin_top, single(comps, margin)),
+        "margin-right" => set(&mut style.margin_right, single(comps, margin)),
+        "margin-bottom" => set(&mut style.margin_bottom, single(comps, margin)),
+        "margin-left" => set(&mut style.margin_left, single(comps, margin)),
         "margin" => {
-            if let Some([t, r, b, l]) = shorthand_lengths(comps, em_basis, rem, false) {
+            if let Some([t, r, b, l]) = four_sides(comps, margin) {
                 style.margin_top = t;
                 style.margin_right = r;
                 style.margin_bottom = b;
@@ -63,12 +75,12 @@ pub(crate) fn apply_declaration(
             }
         }
 
-        "padding-top" => set_len(comps, em_basis, rem, &mut style.padding_top),
-        "padding-right" => set_len(comps, em_basis, rem, &mut style.padding_right),
-        "padding-bottom" => set_len(comps, em_basis, rem, &mut style.padding_bottom),
-        "padding-left" => set_len(comps, em_basis, rem, &mut style.padding_left),
+        "padding-top" => set(&mut style.padding_top, single(comps, padding)),
+        "padding-right" => set(&mut style.padding_right, single(comps, padding)),
+        "padding-bottom" => set(&mut style.padding_bottom, single(comps, padding)),
+        "padding-left" => set(&mut style.padding_left, single(comps, padding)),
         "padding" => {
-            if let Some([t, r, b, l]) = shorthand_lengths(comps, em_basis, rem, true) {
+            if let Some([t, r, b, l]) = four_sides(comps, padding) {
                 style.padding_top = t;
                 style.padding_right = r;
                 style.padding_bottom = b;
@@ -76,150 +88,110 @@ pub(crate) fn apply_declaration(
             }
         }
 
-        "border-top-width" => set_px(comps, em_basis, rem, &mut style.border_top_width),
-        "border-right-width" => set_px(comps, em_basis, rem, &mut style.border_right_width),
-        "border-bottom-width" => set_px(comps, em_basis, rem, &mut style.border_bottom_width),
-        "border-left-width" => set_px(comps, em_basis, rem, &mut style.border_left_width),
+        "border-top-width" => set(&mut style.border_top_width, single(comps, border_width)),
+        "border-right-width" => set(&mut style.border_right_width, single(comps, border_width)),
+        "border-bottom-width" => set(&mut style.border_bottom_width, single(comps, border_width)),
+        "border-left-width" => set(&mut style.border_left_width, single(comps, border_width)),
         "border-width" => {
-            if let Some([t, r, b, l]) = shorthand_px(comps, em_basis, rem) {
+            if let Some([t, r, b, l]) = four_sides(comps, border_width) {
                 style.border_top_width = t;
                 style.border_right_width = r;
                 style.border_bottom_width = b;
                 style.border_left_width = l;
             }
         }
-        "border-style" => {
-            if let Some(s) = border_style_of(comps) {
-                style.border_style = s;
-            }
-        }
+        // shortcut: one style and one color for all sides, so a declaration with a value per side is
+        // ignored; upgrade when `ComputedStyle` has them per side.
+        "border-style" => set(&mut style.border_style, single(comps, line_style)),
         "border-color" => {
-            if let Some(c) = as_color(comps) {
-                style.border_color = c;
-                return true;
+            if single(comps, is_current_color).is_some() {
+                *border_color = None;
+            } else if let Some(c) = as_color(comps) {
+                *border_color = Some(c);
             }
         }
-        "border" => return apply_border_shorthand(style, comps, em_basis, rem),
+        "border" => apply_border_shorthand(style, comps, border_width, border_color),
 
-        "color" => {
-            if let Some(c) = as_color(comps) {
-                style.color = c;
-            }
-        }
-        "background-color" | "background" => {
-            if let Some(c) = first_color(comps) {
-                style.background_color = c;
-            }
-        }
+        "color" => set(&mut style.color, as_color(comps)),
+        "background-color" | "background" => set(&mut style.background_color, first_color(comps)),
 
-        "font-size" => {
-            // `em` on font-size resolves against the *parent* font-size.
-            if let Some(px) = as_px_with(comps, ctx.parent_font_size, rem) {
-                style.font_size = px;
-            } else if let Some(pct) = single_percent(comps) {
-                style.font_size = in_range(ctx.parent_font_size * in_range(pct) / 100.0);
+        // `em` and `%` on font-size resolve against the *parent* font-size.
+        "font-size" => set(&mut style.font_size, single(comps, |c| {
+            let size = length_pct(c, ctx.parent_font_size, rem).filter(|_| !is_negative(c));
+            match size? {
+                Length::Px(px) => Some(px),
+                Length::Percent(pct) => Some(in_range(ctx.parent_font_size * pct / 100.0)),
+                Length::Auto => None,
             }
-        }
-        "font-weight" => {
-            if let Some(w) = font_weight_of(comps) {
-                style.font_weight = FontWeight(w);
-            }
-        }
-        "line-height" => {
-            if let Some(lh) = line_height_of(comps, em_basis, rem) {
-                style.line_height = lh;
-            }
-        }
-        "text-align" => {
-            if let Some(a) = text_align_of(comps) {
-                style.text_align = a;
-            }
-        }
-        "font-family" => {
-            let fam = font_family_of(comps);
-            if !fam.is_empty() {
-                style.font_family = fam;
-            }
-        }
+        })),
+        "font-weight" => set(&mut style.font_weight, font_weight_of(comps).map(FontWeight)),
+        "line-height" => set(&mut style.line_height, single(comps, |c| line_height_of(c, em, rem))),
+        "text-align" => set(&mut style.text_align, text_align_of(comps)),
         _ => {}
     }
-    false
+}
+
+fn set<T>(slot: &mut T, value: Option<T>) {
+    if let Some(v) = value {
+        *slot = v;
+    }
 }
 
 // --- value helpers ---
 
-fn as_length(comps: &[Component], em_basis: f32, rem: f32) -> Option<Length> {
-    if comps.len() != 1 {
-        return None;
+/// The value of a property that takes a single component.
+fn single<T>(comps: &[Component], parse: impl Fn(&Component) -> Option<T>) -> Option<T> {
+    match comps {
+        [c] => parse(c),
+        _ => None,
     }
-    match &comps[0] {
+}
+
+/// `<length-percentage>`. Only 0 may lack a unit.
+fn length_pct(c: &Component, em: f32, rem: f32) -> Option<Length> {
+    match c {
         Component::Dimension { value, unit } => match unit.as_str() {
             "px" => Some(Length::Px(in_range(*value))),
             "%" => Some(Length::Percent(in_range(*value))),
-            "em" => Some(Length::Px(to_px(*value, em_basis))),
+            "em" => Some(Length::Px(to_px(*value, em))),
             "rem" => Some(Length::Px(to_px(*value, rem))),
             _ => None,
         },
         Component::Number(n) if *n == 0.0 => Some(Length::Px(0.0)),
+        _ => None,
+    }
+}
+
+fn auto(c: &Component) -> Option<Length> {
+    match c {
         Component::Keyword(k) if k.eq_ignore_ascii_case("auto") => Some(Length::Auto),
         _ => None,
     }
 }
 
-/// Length but `auto` is coerced to `Px(0)` (padding can't be auto).
-fn as_length_no_auto(comps: &[Component], em_basis: f32, rem: f32) -> Option<Length> {
-    match as_length(comps, em_basis, rem) {
-        Some(Length::Auto) => Some(Length::Px(0.0)),
-        other => other,
-    }
+/// Judged on the specified value: `-1em` is invalid even where an `em` is 0.
+fn is_negative(c: &Component) -> bool {
+    matches!(c, Component::Dimension { value, .. } | Component::Number(value) if *value < 0.0)
 }
 
-fn set_len(comps: &[Component], em_basis: f32, rem: f32, slot: &mut Length) {
-    if let Some(l) = as_length(comps, em_basis, rem) {
-        *slot = l;
-    }
-}
-
-/// px-only resolvable forms (border widths / font-size). `em` uses `em_basis`.
-fn as_px_with(comps: &[Component], em_basis: f32, rem: f32) -> Option<f32> {
-    if comps.len() != 1 {
-        return None;
-    }
-    match &comps[0] {
-        Component::Dimension { value, unit } => match unit.as_str() {
-            "px" => Some(in_range(*value)),
-            "em" => Some(to_px(*value, em_basis)),
-            "rem" => Some(to_px(*value, rem)),
-            _ => None,
-        },
-        Component::Number(n) => Some(in_range(*n)),
-        _ => None,
-    }
-}
-
-fn single_percent(comps: &[Component]) -> Option<f32> {
-    match comps {
-        [Component::Dimension { value, unit }] if unit == "%" => Some(*value),
-        _ => None,
-    }
-}
-
-fn set_px(comps: &[Component], em_basis: f32, rem: f32, slot: &mut f32) {
-    if let Some(px) = as_px_with(comps, em_basis, rem) {
-        *slot = px;
-    } else if let Some(px) = border_width_keyword(comps) {
-        *slot = px;
-    }
-}
-
-fn border_width_keyword(comps: &[Component]) -> Option<f32> {
-    match comps {
-        [Component::Keyword(k)] => match k.to_ascii_lowercase().as_str() {
+fn border_width_of(c: &Component, em: f32, rem: f32) -> Option<f32> {
+    if let Component::Keyword(k) = c {
+        return match k.to_ascii_lowercase().as_str() {
             "thin" => Some(1.0),
-            "medium" => Some(3.0),
+            "medium" => Some(MEDIUM),
             "thick" => Some(5.0),
             _ => None,
-        },
+        };
+    }
+    match length_pct(c, em, rem) {
+        Some(Length::Px(px)) if !is_negative(c) => Some(px),
+        _ => None,
+    }
+}
+
+fn is_current_color(c: &Component) -> Option<()> {
+    match c {
+        Component::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => Some(()),
         _ => None,
     }
 }
@@ -252,26 +224,17 @@ fn as_display(comps: &[Component]) -> Option<Display> {
     }
 }
 
-fn border_style_of(comps: &[Component]) -> Option<BorderStyle> {
-    match comps {
-        [Component::Keyword(k)] => Some(style_keyword(k)),
+fn line_style(c: &Component) -> Option<BorderStyle> {
+    match c {
+        Component::Keyword(k) => match k.to_ascii_lowercase().as_str() {
+            "none" | "hidden" => Some(BorderStyle::None),
+            "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
+                Some(BorderStyle::Solid)
+            }
+            _ => None,
+        },
         _ => None,
     }
-}
-
-fn style_keyword(k: &str) -> BorderStyle {
-    match k.to_ascii_lowercase().as_str() {
-        "none" | "hidden" => BorderStyle::None,
-        _ => BorderStyle::Solid,
-    }
-}
-
-fn is_style_keyword(k: &str) -> bool {
-    matches!(
-        k.to_ascii_lowercase().as_str(),
-        "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge"
-            | "inset" | "outset"
-    )
 }
 
 fn font_weight_of(comps: &[Component]) -> Option<u16> {
@@ -286,18 +249,19 @@ fn font_weight_of(comps: &[Component]) -> Option<u16> {
     }
 }
 
-fn line_height_of(comps: &[Component], em_basis: f32, rem: f32) -> Option<LineHeight> {
-    match comps {
-        [Component::Number(n)] => Some(LineHeight::Number(in_range(*n))),
-        [Component::Keyword(k)] if k.eq_ignore_ascii_case("normal") => Some(LineHeight::Normal),
-        [Component::Dimension { value, unit }] => match unit.as_str() {
-            "px" => Some(LineHeight::Px(in_range(*value))),
-            "em" => Some(LineHeight::Px(to_px(*value, em_basis))),
-            "rem" => Some(LineHeight::Px(to_px(*value, rem))),
-            "%" => Some(LineHeight::Number(in_range(*value) / 100.0)),
-            _ => None,
+/// A percentage becomes a length here, so that children inherit the length.
+fn line_height_of(c: &Component, em: f32, rem: f32) -> Option<LineHeight> {
+    if is_negative(c) {
+        return None;
+    }
+    match c {
+        Component::Number(n) => Some(LineHeight::Number(in_range(*n))),
+        Component::Keyword(k) if k.eq_ignore_ascii_case("normal") => Some(LineHeight::Normal),
+        _ => match length_pct(c, em, rem)? {
+            Length::Px(px) => Some(LineHeight::Px(px)),
+            Length::Percent(pct) => Some(LineHeight::Px(in_range(em * pct / 100.0))),
+            Length::Auto => None,
         },
-        _ => None,
     }
 }
 
@@ -314,107 +278,87 @@ fn text_align_of(comps: &[Component]) -> Option<TextAlign> {
     }
 }
 
-fn font_family_of(comps: &[Component]) -> Vec<String> {
+/// A comma list of strings and of names written as words. Read from the source
+/// text, because in the components a word such as `Red` is a color.
+pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
+    let mut tokens = Tokenizer::new(raw);
     let mut out = Vec::new();
-    let mut cur: Vec<String> = Vec::new();
-    let flush = |cur: &mut Vec<String>, out: &mut Vec<String>| {
-        if !cur.is_empty() {
-            out.push(cur.join(" "));
-            cur.clear();
-        }
-    };
-    for c in comps {
-        match c {
-            Component::Comma => flush(&mut cur, &mut out),
-            Component::Str(s) => cur.push(s.clone()),
-            Component::Keyword(k) => cur.push(k.clone()),
-            _ => {}
+    let mut name = String::new();
+    let mut quoted = false;
+    loop {
+        match tokens.next_token() {
+            Token::Whitespace => {}
+            Token::Str(s) if name.is_empty() && !quoted => {
+                name = s;
+                quoted = true;
+            }
+            Token::Ident(word) if !quoted => {
+                if !name.is_empty() {
+                    name.push(' ');
+                }
+                name.push_str(&word);
+            }
+            end @ (Token::Comma | Token::Eof) if quoted || !name.is_empty() => {
+                out.push(std::mem::take(&mut name));
+                quoted = false;
+                if end == Token::Eof {
+                    return Some(out);
+                }
+            }
+            _ => return None,
         }
     }
-    flush(&mut cur, &mut out);
-    out
 }
 
 // --- shorthands ---
 
-/// 1–4 lengths → [top, right, bottom, left]. `no_auto` coerces `auto`→`Px(0)`.
-/// Each component must parse on its own; otherwise the whole shorthand is None.
-fn shorthand_lengths(
-    comps: &[Component],
-    em_basis: f32,
-    rem: f32,
-    no_auto: bool,
-) -> Option<[Length; 4]> {
+/// 1–4 values → [top, right, bottom, left]. If one is invalid, all are.
+fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component) -> Option<T>) -> Option<[T; 4]> {
+    if comps.len() > 4 {
+        return None;
+    }
     let mut vals = Vec::with_capacity(4);
     for c in comps {
-        let slice = std::slice::from_ref(c);
-        let l = if no_auto {
-            as_length_no_auto(slice, em_basis, rem)
-        } else {
-            as_length(slice, em_basis, rem)
-        };
-        vals.push(l?);
+        vals.push(parse(c)?);
     }
-    expand4(&vals)
-}
-
-fn shorthand_px(comps: &[Component], em_basis: f32, rem: f32) -> Option<[f32; 4]> {
-    let mut vals = Vec::with_capacity(4);
-    for c in comps {
-        let slice = std::slice::from_ref(c);
-        let px = as_px_with(slice, em_basis, rem).or_else(|| border_width_keyword(slice))?;
-        vals.push(px);
-    }
-    expand4(&vals)
-}
-
-/// CSS 1–4 value expansion to [top, right, bottom, left].
-fn expand4<T: Copy>(vals: &[T]) -> Option<[T; 4]> {
-    match vals {
-        [a] => Some([*a, *a, *a, *a]),
-        [v, h] => Some([*v, *h, *v, *h]),
-        [t, h, b] => Some([*t, *h, *b, *h]),
-        [t, r, b, l] => Some([*t, *r, *b, *l]),
+    match vals[..] {
+        [a] => Some([a, a, a, a]),
+        [v, h] => Some([v, h, v, h]),
+        [t, h, b] => Some([t, h, b, h]),
+        [t, r, b, l] => Some([t, r, b, l]),
         _ => None,
     }
 }
 
-/// `border: <width> || <style> || <color>` in any order → all four widths +
-/// shared style + shared color. Returns `true` if a color was set.
+/// `border: <width> || <style> || <color>` in any order for all four sides. An
+/// omitted part is reset to its initial value.
 fn apply_border_shorthand(
     style: &mut ComputedStyle,
     comps: &[Component],
-    em_basis: f32,
-    rem: f32,
-) -> bool {
-    let mut color_set = false;
+    border_width: impl Fn(&Component) -> Option<f32>,
+    border_color: &mut Option<Rgba>,
+) {
+    if comps.is_empty() || comps.len() > 3 {
+        return;
+    }
+    let (mut width, mut line, mut color) = (None, None, None);
     for c in comps {
-        match c {
-            Component::Dimension { .. } | Component::Number(_) => {
-                if let Some(px) = as_px_with(std::slice::from_ref(c), em_basis, rem) {
-                    style.border_top_width = px;
-                    style.border_right_width = px;
-                    style.border_bottom_width = px;
-                    style.border_left_width = px;
-                }
-            }
-            Component::Color(rgba) => {
-                style.border_color = *rgba;
-                color_set = true;
-            }
-            Component::Keyword(k) if is_style_keyword(k) => {
-                style.border_style = style_keyword(k);
-            }
-            Component::Keyword(_) => {
-                if let Some(px) = border_width_keyword(std::slice::from_ref(c)) {
-                    style.border_top_width = px;
-                    style.border_right_width = px;
-                    style.border_bottom_width = px;
-                    style.border_left_width = px;
-                }
-            }
-            _ => {}
+        if width.is_none() && let Some(w) = border_width(c) {
+            width = Some(w);
+        } else if line.is_none() && let Some(s) = line_style(c) {
+            line = Some(s);
+        } else if color.is_none() && let Component::Color(rgba) = c {
+            color = Some(*rgba);
+        } else if !matches!(c, Component::Keyword(_) | Component::Function { .. }) {
+            // A word or a function may be a color this engine doesn't know: it draws in currentColor.
+            return;
         }
     }
-    color_set
+    let width = width.unwrap_or(MEDIUM);
+    style.border_top_width = width;
+    style.border_right_width = width;
+    style.border_bottom_width = width;
+    style.border_left_width = width;
+    style.border_style = line.unwrap_or(BorderStyle::None);
+    *border_color = color;
 }
