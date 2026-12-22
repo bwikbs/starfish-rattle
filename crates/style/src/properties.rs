@@ -371,9 +371,11 @@ fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
     match c {
         Component::Color(rgba) => Some(Some(*rgba)),
         Component::Function { name, raw_args } => {
+            let relative = raw_args.to_ascii_lowercase().starts_with("from ");
             let known = match name.as_str() {
                 // Without these, starfish_css would have read a valid one.
-                "rgb" | "rgba" => raw_args.contains('(') || raw_args.to_ascii_lowercase().starts_with("from "),
+                "rgb" | "rgba" => raw_args.contains('(') || relative,
+                "alpha" => relative,
                 "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix"
                 | "light-dark" | "contrast-color" => true,
                 _ => false,
@@ -389,17 +391,29 @@ fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
 }
 
 /// A math function, which may be a length. Its value is not computed, so it counts as `medium`.
+// shortcut: without a letter there is no unit, as in `calc(1%)`, but no other type error is found.
 fn math_width(c: &Component) -> Option<f32> {
-    let Component::Function { name, .. } = c else {
+    let Component::Function { name, raw_args } = c else {
         return None;
     };
-    let math = ["calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "hypot"];
-    math.contains(&name.as_str()).then_some(MEDIUM)
+    let math = [
+        "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "hypot", "random",
+    ];
+    let length = math.contains(&name.as_str()) && raw_args.contains(|c: char| c.is_ascii_alphabetic());
+    length.then_some(MEDIUM)
 }
 
 /// Whether anything can take the place of `c`, so that it makes no declaration invalid.
 fn is_substitution(c: &Component) -> bool {
-    matches!(c, Component::Function { name, .. } if matches!(name.as_str(), "var" | "env" | "attr" | "if"))
+    let Component::Function { name, raw_args } = c else {
+        return false;
+    };
+    match name.as_str() {
+        "var" => raw_args.starts_with("--"),
+        "env" | "attr" | "if" => !raw_args.is_empty(),
+        // A function of the page's own.
+        _ => name.starts_with("--") && name.len() > 2,
+    }
 }
 
 /// `border: <width> || <style> || <color>` in any order for all four sides. An

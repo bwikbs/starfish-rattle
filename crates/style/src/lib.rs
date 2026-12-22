@@ -882,12 +882,13 @@ mod tests {
         // A color the engine doesn't know must not cost the border.
         for color in [
             "papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)",
-            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
             assert_eq!(border(&css), (1.0, solid, green()), "{color}");
         }
-        for width in ["calc(1px + 1px)", "Min(1px, 2px)"] {
+        for width in ["calc(1px + 1px)", "Min(1px, 2px)", "-WebKit-calc(1px)", "random(1px, 2px)"] {
             let css = format!("border: 2px solid red; border: {width} solid blue");
             assert_eq!(border(&css), (3.0, solid, blue()), "{width}");
         }
@@ -902,6 +903,9 @@ mod tests {
             "solid currentcolor red", "initial solid", "inherit",
             "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
             "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
+            "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
+            "attr( ) solid", "env() solid", "if() solid", "--() solid", "1px solid alpha(red)",
+            "-webkit-min(1px, 2px) solid",
         ] {
             assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
         }
