@@ -46,10 +46,7 @@ impl Pixmap {
 
     /// Overwrites every pixel with `color`, a straight `[r, g, b, a]`.
     pub fn fill(&mut self, color: [u8; 4]) {
-        let [r, g, b, a] = color;
-        // Rounded to nearest, as tiny-skia's `Pixmap::fill` does.
-        let premultiply = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
-        let pixel = [premultiply(r), premultiply(g), premultiply(b), a];
+        let pixel = premultiply(color);
         for p in self.data.chunks_exact_mut(4) {
             p.copy_from_slice(&pixel);
         }
@@ -68,10 +65,16 @@ impl Pixmap {
         // The casts take what is below 0 to 0.
         let (left, right) = (left as usize, (right as usize).min(self.width as usize));
         let (top, bottom) = (top as usize, (bottom as usize).min(self.height as usize));
+        let src = premultiply(color);
+        let inv = 255 - color[3] as u32;
         for py in top..bottom {
             for px in left..right {
                 let idx = (py * self.width as usize + px) * 4;
-                src_over_pixel(&mut self.data, idx, color, color[3]);
+                // Not `src_over_pixel`: starfish-rs paints rects with tiny-skia, which rounds this way.
+                for i in 0..4 {
+                    let dst = self.data[idx + i] as u32;
+                    self.data[idx + i] = (src[i] as u32 + (dst * inv + 255) / 256) as u8;
+                }
             }
         }
     }
@@ -130,6 +133,13 @@ impl Pixmap {
         }
         out
     }
+}
+
+/// Rounds to nearest, as tiny-skia does.
+fn premultiply(color: [u8; 4]) -> [u8; 4] {
+    let a = color[3] as u32;
+    let scale = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+    [scale(color[0]), scale(color[1]), scale(color[2]), color[3]]
 }
 
 /// Composites a straight color, premultiplied by `a`, over the premultiplied pixel at `idx`:
@@ -238,6 +248,24 @@ mod tests {
         // 200*128/255 = 100.4, 100*128/255 = 50.2, 3*128/255 = 1.51.
         pm.fill([200, 100, 3, 128]);
         assert_eq!(pm.data(), [100, 50, 2, 128, 100, 50, 2, 128]);
+    }
+
+    #[test]
+    fn translucent_rect_blends_like_tiny_skia() {
+        // (premultiplied pixel, straight color, result), from `fill_rect` of tiny-skia 0.11.4.
+        let cases = [
+            ([255, 255, 255, 255], [255, 0, 0, 128], [255, 127, 127, 255]),
+            ([10, 200, 90, 255], [200, 99, 7, 100], [85, 161, 58, 255]),
+            ([40, 20, 60, 77], [250, 3, 129, 201], [206, 7, 115, 218]),
+            ([0, 0, 0, 0], [200, 100, 3, 128], [100, 50, 2, 128]),
+            ([10, 20, 30, 40], [255, 255, 255, 0], [10, 20, 30, 40]),
+        ];
+        for (before, color, after) in cases {
+            let mut pm = Pixmap::new(1, 1).unwrap();
+            pm.data_mut().copy_from_slice(&before);
+            pm.fill_rect(0.0, 0.0, 1.0, 1.0, color);
+            assert_eq!(pm.data(), after);
+        }
     }
 
     #[test]
