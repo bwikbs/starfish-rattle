@@ -5,9 +5,11 @@
 use std::borrow::Cow;
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Display, StyledTree};
+use starfish_style::{ComputedStyle, Display, ListStyleType, StyledTree};
 
+use crate::block::{MeasureKey, Measured};
 use crate::dimensions::Dimensions;
+use crate::intrinsic::ContentWidths;
 
 /// Index into a [`BoxTree`]. Only valid for the tree that produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,17 +23,38 @@ impl BoxId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxKind {
-    /// Block-level box. Its children are all blocks or all `LineBox`es.
+    /// Block container or flex container. Its children are `Level::Block` or `LineBox`es, and
+    /// either can have `Float` and `Positioned` boxes among them.
     BlockContainer,
-    /// A `display: inline`/`inline-block` element. Layout flattens it into
-    /// lines, so none is left in a laid-out tree.
+    /// A `display: inline` element. Layout flattens it into lines, so none is
+    /// left in a laid-out tree.
     InlineBox,
     /// Synthesized block wrapping a run of inline-level siblings.
     AnonymousBlock,
     /// A run of text. After layout: one word, child of a `LineBox`.
     TextRun,
-    /// One line produced by inline layout.
+    /// One line produced by inline layout. Its children are the `Marker` (first), `TextRun`s,
+    /// `InlineBlock`s and `Image`s, and the `Float`s and `Positioned` boxes met on it.
     LineBox,
+    /// `inline-block` or `inline-flex`.
+    InlineBlock,
+    /// The marker of a list item. `text` is one of `"•"`, `"◦"`, `"▪"`, or a number: `"1."`.
+    Marker,
+    /// An `<img>` with a `src`. No children. Its natural size is that of `style.node()` in
+    /// `ImageSizes`.
+    Image,
+}
+
+/// How a box takes part in the layout of its parent. Not from the style: an anonymous box or a text
+/// has that of its element, whose `float` and `position` are not its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Block,
+    Inline,
+    /// `float` is not `none`, and it is not `Positioned`.
+    Float,
+    /// `position: absolute` or `fixed`, which wins over `float` (CSS 2.1 §9.7).
+    Positioned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,16 +78,27 @@ impl BoxStyleRef {
 pub struct LayoutBox {
     pub kind: BoxKind,
     pub style: BoxStyleRef,
-    /// `Some` iff `kind == TextRun`.
+    /// `Some` iff `kind` is `TextRun` or `Marker`.
     pub text: Option<String>,
     pub dimensions: Dimensions,
     pub children: Vec<BoxId>,
     /// `LineBox`: from the top of the line to its baseline. Else 0.
     pub baseline: f32,
+    pub level: Level,
+    /// `TextRun`: the width of the space up to the next word or atomic box on the line, 0 at its end.
+    /// The lines of text decorations go on over it.
+    pub trail: f32,
+    /// How many decorations are on `trail`: the first ones of `ComputedStyle::decorations`.
+    pub trail_decorations: usize,
 }
 
 impl LayoutBox {
+    /// `level` is `Block` for a `BlockContainer` and an `AnonymousBlock`, else `Inline`.
     pub fn new(kind: BoxKind, style: BoxStyleRef) -> LayoutBox {
+        let level = match kind {
+            BoxKind::BlockContainer | BoxKind::AnonymousBlock => Level::Block,
+            _ => Level::Inline,
+        };
         LayoutBox {
             kind,
             style,
@@ -72,12 +106,40 @@ impl LayoutBox {
             dimensions: Dimensions::default(),
             children: Vec::new(),
             baseline: 0.0,
+            level,
+            trail: 0.0,
+            trail_decorations: 0,
         }
     }
 
     /// True if this box participates in inline flow.
     pub fn is_inline_level(&self) -> bool {
-        matches!(self.kind, BoxKind::InlineBox | BoxKind::TextRun)
+        self.level == Level::Inline
+    }
+}
+
+/// What layout keeps about a box that `build_box_tree` made, to find it once.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Memo {
+    #[allow(dead_code)] // Until the package FIT.
+    pub widths: Option<ContentWidths>,
+    /// What `measure` was last asked, and its answer.
+    pub measured: Option<(MeasureKey, Measured)>,
+    /// `Positioned`: which point of the box is at its static position (0 is the left or top edge,
+    /// 0.5 the middle, 1 the right or bottom one). Only flex sets another than 0.
+    pub static_align: [f32; 2],
+    /// How often it was placed, and measured.
+    #[cfg(test)]
+    pub visits: (u32, u32),
+}
+
+impl Memo {
+    #[cfg(test)]
+    pub(crate) fn count(&mut self, pass: crate::block::Pass) {
+        match pass {
+            crate::block::Pass::Place => self.visits.0 += 1,
+            _ => self.visits.1 += 1,
+        }
     }
 }
 
@@ -87,6 +149,8 @@ impl LayoutBox {
 pub struct BoxTree {
     boxes: Vec<LayoutBox>,
     root: BoxId,
+    /// By `BoxId`. The lines and words that layout makes have none.
+    pub(crate) memo: Vec<Memo>,
 }
 
 impl BoxTree {
@@ -94,6 +158,7 @@ impl BoxTree {
         BoxTree {
             boxes: vec![root],
             root: BoxId(0),
+            memo: Vec::new(),
         }
     }
 
@@ -293,7 +358,55 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
     let children = wrap_anonymous_blocks(&mut tree, children, root_element);
     let root = tree.root();
     tree.get_mut(root).children = children;
+    tree.memo.resize(tree.len(), Memo::default());
     tree
+}
+
+/// Whether `id` lays its content out as a flex container.
+pub(crate) fn is_flex(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let b = tree.get(id);
+    let flex = |s: &ComputedStyle| matches!(s.display, Display::Flex | Display::InlineFlex);
+    matches!(b.kind, BoxKind::BlockContainer | BoxKind::InlineBlock)
+        && styled.get(b.style.node()).is_some_and(flex)
+}
+
+/// Whether the box has a formatting context of its own: the root, one whose `Level` is not `Block`,
+/// an `InlineBlock`, an `Image` and a flex container. It keeps clear of floats outside, goes around
+/// those inside, and its margins do not collapse with those of its children.
+/// A flex item has one, too, which only flex knows.
+pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let b = tree.get(id);
+    id == tree.root()
+        || b.level != Level::Block
+        || matches!(b.kind, BoxKind::InlineBlock | BoxKind::Image)
+        || is_flex(tree, id, styled)
+}
+
+/// Move the `content` of `id` and of all that is in it, the static positions of `Positioned` boxes
+/// included.
+pub(crate) fn translate(tree: &mut BoxTree, id: BoxId, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let b = tree.get_mut(id);
+        b.dimensions.content.x += dx;
+        b.dimensions.content.y += dy;
+        stack.extend_from_slice(&b.children);
+    }
+}
+
+/// How far left of its line a marker that is a shape starts, less 7 px, and how long its sides are.
+/// `None` for the other kinds.
+pub fn marker_symbol(kind: ListStyleType, ascent: f32) -> Option<(f32, f32)> {
+    let offset = (ascent.round() * 2.0 / 3.0).floor();
+    match kind {
+        ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
+            Some((offset, ((offset + 1.0) / 2.0).floor()))
+        }
+        ListStyleType::Decimal | ListStyleType::None => None,
+    }
 }
 
 /// The box-model style of a box: `initial()` for boxes without a styled node
@@ -334,11 +447,21 @@ mod tests {
 
     #[test]
     fn a_flex_container_is_a_block_and_an_inline_one_is_not() {
-        for (display, inline) in [("flex", false), ("inline-flex", true), ("inline-block", true)] {
+        for (display, inline) in [
+            ("flex", false),
+            ("inline-flex", true),
+            ("inline-block", true),
+        ] {
             let doc = starfish_html::parse("<b>x</b>");
             let css = starfish_css::parse_stylesheet(&format!("b {{ display: {display} }}"));
-            let tree = build_box_tree(&doc, &starfish_style::style_tree(&doc, &[css]), doc.children(doc.root())[0]);
-            let is_b = |b: &&LayoutBox| b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b");
+            let tree = build_box_tree(
+                &doc,
+                &starfish_style::style_tree(&doc, &[css]),
+                doc.children(doc.root())[0],
+            );
+            let is_b = |b: &&LayoutBox| {
+                b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b")
+            };
             let b = tree.boxes.iter().find(is_b).unwrap();
             assert_eq!(b.is_inline_level(), inline, "{display}");
             assert_eq!(b.kind == BoxKind::BlockContainer, !inline, "{display}");

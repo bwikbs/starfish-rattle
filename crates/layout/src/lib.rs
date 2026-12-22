@@ -1,20 +1,29 @@
 // Ported from starfish-rs crates/layout/src/lib.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! starfish-layout — block + inline flow layout over a styled DOM.
+//! starfish-layout — flow, float, flex and positioned layout over a styled DOM.
 //!
-//! Given a [`Document`], a [`StyledTree`] and a viewport width, [`layout`]
-//! builds a [`BoxTree`] and computes absolute geometry for every box.
+//! Given a [`Document`], a [`StyledTree`] and a [`Viewport`], [`layout`] builds a [`BoxTree`] and computes absolute geometry for every box.
 
+mod absolute;
 mod block;
 mod boxtree;
 mod dimensions;
+mod flex;
+mod float;
 pub mod inline;
+mod intrinsic;
 mod margins;
 mod measure;
+mod replaced;
+mod sizes;
 
 use starfish_dom::{Document, NodeKind};
 use starfish_style::StyledTree;
 
-pub use boxtree::{BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox};
+use absolute::{layout_absolutes, move_relative};
+use block::{Given, layout_block};
+use float::FloatContext;
+
+pub use boxtree::{BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, marker_symbol};
 pub use dimensions::{Dimensions, EdgeSizes, Rect};
 pub use measure::{DefaultMeasurer, FontQuery, LineMetrics, TextMeasurer};
 pub use starfish_dom::NodeId;
@@ -26,13 +35,65 @@ fn root_element(doc: &Document) -> Option<NodeId> {
         .find(|id| matches!(doc.kind(*id), NodeKind::Element(_)))
 }
 
-/// Build the box tree and lay it out in an initial containing block at `(0, 0)`
-/// that is `viewport_width` wide. Without a root element the tree is a single
-/// box `Anonymous(doc.root())` of size 0.
+/// The initial containing block: that of `position: fixed` boxes, and of absolute ones without a
+/// positioned ancestor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Viewport {
+    /// 3 / 4 as high as wide, as in starfish-rs.
+    pub fn from_width(width: f32) -> Viewport {
+        Viewport {
+            width,
+            height: width * 0.75,
+        }
+    }
+}
+
+/// The natural sizes in px of the decoded images, by the index of their `<img>`. One without a size
+/// is broken.
+#[derive(Debug, Clone, Default)]
+pub struct ImageSizes {
+    sizes: Vec<Option<(f32, f32)>>,
+}
+
+impl ImageSizes {
+    pub fn new() -> ImageSizes {
+        ImageSizes::default()
+    }
+
+    pub fn set(&mut self, node: NodeId, width: f32, height: f32) {
+        if self.sizes.len() <= node.index() {
+            self.sizes.resize(node.index() + 1, None);
+        }
+        self.sizes[node.index()] = Some((width, height));
+    }
+
+    pub fn get(&self, node: NodeId) -> Option<(f32, f32)> {
+        *self.sizes.get(node.index())?
+    }
+}
+
+/// What layout reads and does not change.
+pub(crate) struct Cx<'a, M: TextMeasurer> {
+    #[allow(dead_code)] // Until the package INLINE.
+    pub doc: &'a Document,
+    pub styled: &'a StyledTree,
+    pub images: &'a ImageSizes,
+    pub viewport: Viewport,
+    pub m: &'a M,
+}
+
+/// Build the box tree and lay it out in the initial containing block, whose top left is `(0, 0)`.
+/// Without a root element the tree is a single box `Anonymous(doc.root())` of size 0.
 pub fn layout<M: TextMeasurer>(
     doc: &Document,
     styled: &StyledTree,
-    viewport_width: f32,
+    viewport: Viewport,
+    images: &ImageSizes,
     measurer: &M,
 ) -> BoxTree {
     let Some(root_el) = root_element(doc) else {
@@ -41,10 +102,30 @@ pub fn layout<M: TextMeasurer>(
     };
 
     let mut tree = boxtree::build_box_tree(doc, styled, root_el);
+    let cx = Cx {
+        doc,
+        styled,
+        images,
+        viewport,
+        m: measurer,
+    };
     let mut initial_cb = Dimensions::default();
-    initial_cb.content.width = viewport_width;
+    initial_cb.content.width = viewport.width;
     let root = tree.root();
-    block::layout_block(&mut tree, root, initial_cb, None, styled, measurer);
+    let given = Given {
+        cb_height: Some(viewport.height),
+        ..Given::default()
+    };
+    layout_block(
+        &mut tree,
+        root,
+        initial_cb,
+        given,
+        &mut FloatContext::default(),
+        &cx,
+    );
+    move_relative(&mut tree, root, viewport.width, given.cb_height, styled);
+    layout_absolutes(&mut tree, &cx);
     tree
 }
 
@@ -54,6 +135,11 @@ mod tests {
     use starfish_css::parse_stylesheet;
     use starfish_html::parse;
     use starfish_style::style_tree;
+
+    /// With no images, in a viewport this wide.
+    fn layout<M: TextMeasurer>(doc: &Document, t: &StyledTree, width: f32, m: &M) -> BoxTree {
+        super::layout(doc, t, Viewport::from_width(width), &ImageSizes::new(), m)
+    }
 
     fn build(html: &str, css: &str) -> (Document, StyledTree) {
         let doc = parse(html);

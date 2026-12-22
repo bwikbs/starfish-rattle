@@ -39,14 +39,15 @@ pub fn build_display_list(
         let Some(style) = styled.get(b.style.node()) else { continue };
         match b.kind {
             BoxKind::TextRun => emit_text(b, style, fonts, &mut texts),
-            BoxKind::BlockContainer => {
+            BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image => {
                 if source != Some(b.style.node()) {
                     emit_background(b, style, &mut out);
                 }
                 emit_borders(b, style, &mut out);
             }
             // The style is that of the element around them, which has a box of its own.
-            BoxKind::InlineBox | BoxKind::AnonymousBlock | BoxKind::LineBox => {}
+            // shortcut: no markers; the package FX draws them.
+            BoxKind::InlineBox | BoxKind::AnonymousBlock | BoxKind::LineBox | BoxKind::Marker => {}
         }
     }
     out.extend(texts);

@@ -6,10 +6,15 @@ use starfish_dom::Document;
 use starfish_html::parse;
 use starfish_layout::inline::used_line_height;
 use starfish_layout::{
-    BoxKind, BoxStyleRef, BoxTree, DefaultMeasurer, FontQuery, LayoutBox, LineMetrics,
-    TextMeasurer, layout,
+    BoxKind, BoxStyleRef, BoxTree, DefaultMeasurer, FontQuery, ImageSizes, LayoutBox, LineMetrics,
+    TextMeasurer, Viewport,
 };
 use starfish_style::{ComputedStyle, LineHeight, StyledTree, style_tree};
+
+/// With no images, in a viewport this wide.
+fn layout<M: TextMeasurer>(doc: &Document, t: &StyledTree, width: f32, m: &M) -> BoxTree {
+    starfish_layout::layout(doc, t, Viewport::from_width(width), &ImageSizes::new(), m)
+}
 
 fn build(html: &str, css: &str) -> (Document, StyledTree) {
     let doc = parse(html);

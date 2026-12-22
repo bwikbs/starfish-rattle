@@ -5,7 +5,7 @@ mod dump;
 
 use starfish_css::parse_stylesheet;
 use starfish_dom::{Document, NodeKind};
-use starfish_layout::{BoxTree, layout};
+use starfish_layout::{BoxTree, ImageSizes, Viewport, layout};
 use starfish_paint::{FontMeasurer, paint};
 use starfish_style::{StyledTree, style_tree};
 
@@ -52,7 +52,7 @@ pub fn extract_css(doc: &Document) -> String {
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
 pub fn render(html: &str, css: Option<&str>, viewport_width: f32, fonts: &FontDb) -> Pixmap {
     let (doc, styled) = style_page(html, css);
-    let tree = layout(&doc, &styled, viewport_width, &FontMeasurer(fonts));
+    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &ImageSizes::new(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, width, height)
 }
