@@ -3,22 +3,23 @@
 [PLAN.md](PLAN.md)의 M2 행을 작업 패키지로 푼 것이다. 전제(0절), 크레이트 규약(2.3절), 완료 기준(4.1절), 리뷰 체크리스트(7절)는 그 문서의 것을 그대로 쓰고 여기에는 M2에서 더해지는 것만 적는다.
 
 - 표기: `1a56606:<경로>`는 starfish-rs의 Epic 2 완료 커밋, "오늘"은 M1의 골든을 만든 `8866dd1`이다. 둘 다 `refs/starfish-rs`에서 `git show <커밋>:<경로>`로 본다. "rs §…"는 [`analysis/starfish-rs.md`](analysis/starfish-rs.md)다.
-- 기준 코드: `main`(499637c)에 PR #12(`fix/style-css`)와 #13(`fix/html-ua`)을 합친 것. 두 브랜치는 충돌 없이 합쳐지고, 합친 트리에서 `cargo test` 404개, `tool/rattle.sh test` 전부, `diff-builds.sh` 20항목이 통과했다(2026-12-22 측정).
+- 기준 코드: `main`(592fd76, PR #13 포함)에 PR #12(`fix/style-css`, 4837ba5)를 합친 것. 충돌 없이 합쳐지고, 합친 트리에서 `cargo test` 413개와 `tool/rattle.sh check`가 통과했다(2026-12-22 측정).
 - **(측정)** 은 이 계획을 쓰면서 이 PC에서 돌려 본 것, **(추정)** 은 돌려 보지 않은 것이다.
 - 3절의 시그니처는 본문을 `todo!()`로 둔 상태로 rustc 1.95.0 `cargo check`와 `tool/rattle.sh check`를 모두 통과했다(측정).
 
 ## 1. 범위
 
-**규칙: 무엇을 지원하는지(속성과 값)는 `1a56606`에서, 그것이 어떻게 보이는지는 오늘의 starfish-rs에서 가져온다.** M1과 같은 방식이다. `1a56606`은 눈에 보이게 틀리기 때문이다(그림과 코드로 확인): 줄 상자마다 배경과 그림자를 다시 그리고, 폭이 auto인 float와 inline-block이 줄을 가득 채우고, 이미지가 기준선 위에 서지 않는다. 오늘 것은 6.2절의 배치 페이지 25개 가운데 22개에서 Chrome 159와 상자가 똑같다.
+**규칙: 무엇을 지원하는지(속성과 값)는 `1a56606`에서, 그것이 어떻게 보이는지는 오늘의 starfish-rs에서 가져온다.** M1과 같은 방식이다. `1a56606`은 눈에 보이게 틀리기 때문이다(그림과 코드로 확인): 줄 상자마다 배경과 그림자를 다시 그리고, 폭이 auto인 float와 inline-block이 줄을 가득 채우고, 이미지가 기준선 위에 서지 않는다. 오늘 것은 6.2절의 배치 페이지 30개 가운데 25개에서 Chrome 159와 상자가 똑같다.
 
 ### 1.1 넣는 것
 
 | 기능 | 속성과 값 | `1a56606`보다 나아지는 점(오늘의 동작) |
 |---|---|---|
+| 크기의 한도 | `box-sizing: content-box`, `border-box`; `min-width`, `min-height`: 길이, `%`, `auto`; `max-width`, `max-height`: 길이, `%`, `none` | 전부. `1a56606`에는 없는 속성이다. 오늘의 것이 시험 페이지 둘(블록·float·absolute와 flex)에서 Chrome과 픽셀까지 같다(측정) |
 | 글자 장식 | `text-decoration`, `text-decoration-line`: `none`, `underline`, `overline`, `line-through`와 그 조합. 색·모양 낱말은 받되 무시 | 안쪽 인라인과 자식 블록으로 전파, 낱말 사이 공백에도 그림, 밑줄이 글자 획을 피함, 굵기 = 글자 크기의 1/10 |
 | 목록 마커 | `list-style-type`, `list-style`: `disc`, `circle`, `square`, `decimal`, `none`. 바깥쪽만 | 점은 글리프가 아니라 도형으로, `<li><p>`에도 마커, `<ol start>`와 `<li value>` |
 | inline-block | `display: inline-block` | shrink-to-fit 폭, 마지막 줄의 기준선 |
-| float | `float: left`, `right`, `none`; `clear: left`, `right`, `both`, `none` | shrink-to-fit, 줄 중간의 float, 새 서식 문맥 상자가 float를 피하고 감쌈, clearance와 마진 상쇄 |
+| float | `float: left`, `right`, `none`; `clear: left`, `right`, `both`, `none` | shrink-to-fit, 줄 중간의 float, 새 서식 문맥 상자가 float를 피하고 감쌈, clearance와 마진 상쇄, `clear`가 있는 float |
 | 위치 | `position: static`, `relative`, `absolute`, `fixed`; `top`, `right`, `bottom`, `left` | 정적 위치, `left`+`right`와 `top`+`bottom`으로 늘어남, auto 마진 가운데 맞춤, `height: %` |
 | flex | `display: flex`, `inline-flex`; `flex-direction` 4종; `flex-wrap: nowrap`, `wrap`; `justify-content` 6종; `align-items` 5종; `align-self` 6종; `flex-grow`, `flex-shrink`, `flex-basis`, `flex`; `row-gap`, `column-gap`, `gap` | 내용 폭 기준 크기, 자동 최소 크기, 한도에 걸린 아이템을 뺀 재분배(CSS Flexbox §9.7), auto 마진, 기준선 정렬, 여러 줄의 늘림 |
 | 이미지 | `<img src width height>`: PNG, JPEG(baseline과 progressive). 문서 기준 상대 경로와 절대 경로 | `display: block`, float와 absolute 이미지, 패딩·테두리·배경, bilinear 확대·축소 |
@@ -27,12 +28,12 @@
 | 그림자 | `box-shadow`: 바깥 그림자 하나(x, y, blur, spread, 색) | 상자가 덮는 곳은 비움, 색을 안 적으면 글자색 |
 | 투명도 | `opacity`: 수와 `%` | 쌓임 맥락(positioned와 같은 층에 그림) |
 
-starfish-rs의 M2에 없지만 함께 넣는 것: `style=` 속성과 표현 속성, UA 시트의 빠진 여백, 인라인 조상의 줄 높이, 1px보다 좁은 배경(모두 이미 알려진 결함), 그리고 줄 배치를 새로 쓰는 김에 `<br>`(10줄 남짓. M1과 `1a56606`은 무시한다).
+starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1절), `style=` 속성과 표현 속성, UA 시트의 빠진 여백, 인라인 조상의 줄 높이, 1px보다 좁은 배경(모두 이미 알려진 결함), 그리고 줄 배치를 새로 쓰는 김에 `<br>`(10줄 남짓. M1과 `1a56606`은 무시한다).
 
 ### 1.2 넣지 않는 것
 
-- **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `box-sizing`, `min-width` 계열, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
-- **알면서 두는 차이:** 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
+- **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
+- **알면서 두는 차이:** 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -41,14 +42,14 @@ starfish-rs의 M2에 없지만 함께 넣는 것: `style=` 속성과 표현 속�
 | 원본 파일 | 새 테스트 | 옮길 패키지 |
 |---|---:|---|
 | `html/src/lib.rs` | 1 | 이미 있음(`nested_list_keeps_inner_items_inside_inner_list`) |
-| `style/src/lib.rs` | 33 | STYLE 24, EFFECTS 9 |
-| `layout/src/lib.rs` | 53 | BASE 1, INLINE 19, FLOAT 8, FIT 3, FLEX 22 |
-| `paint/src/display.rs` | 14 | ORDER 7, FX 4, DECO 3 |
+| `style/src/lib.rs` | 33 | STYLE 25, EFFECTS 8 |
+| `layout/src/lib.rs` | 53 | BASE 1, INLINE 21, FLOAT 6, FIT 3, FLEX 22 |
+| `paint/src/display.rs` | 14 | ORDER 4, FX 5, DECO 3, IMAGES 2 |
 | `paint/src/lib.rs` | 17 | ORDER 3, FX 9, IMAGES 5 |
 | `paint/src/image_store.rs` | 5 | IMAGES |
 | `paint/src/raster.rs` | 3 | RASTER |
 
-이름은 4.2절의 패키지마다 적었다. 타입 이름이 달라 고치는 것(예: `Background::Color` → `background_color`)은 기대값을 바꾸는 것이 아니다. **기대값이나 뜻을 바꾸는 것은 다섯 개뿐이고**, 모두 오늘의 starfish-rs에서도 바뀐 것이다.
+이름은 4.2절의 패키지마다 적었다. 테스트는 그것이 기대는 마지막 패키지에 두었다. 타입 이름이 달라 고치는 것(예: `Background::Color` → `background_color`)은 기대값을 바꾸는 것이 아니다. **기대값이나 뜻을 바꾸는 것은 다섯 개뿐이고**, 모두 오늘의 starfish-rs에서도 바뀐 것이다.
 
 | 테스트 | 바꾸는 내용 |
 |---|---|
@@ -175,6 +176,9 @@ pub enum AlignSelf { Auto, Stretch, FlexStart, FlexEnd, Center, Baseline }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStyleType { Disc, Circle, Square, Decimal, None }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxSizing { ContentBox, BorderBox }
+
 /// 비트 집합. `Default`는 `NONE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TextDecorationLine(u8);
@@ -218,6 +222,12 @@ pub struct BoxShadow { pub offset_x: f32, pub offset_y: f32, pub blur: f32, pub 
 `ComputedStyle`에 더하는 필드(주석은 초기값):
 
 ```rust
+// 크기 (상속 안 함)
+pub box_sizing: BoxSizing,              // ContentBox
+pub min_width: Length,                  // Auto (flex 아이템에서는 자동 최소 크기, 그 밖에는 0)
+pub min_height: Length,
+pub max_width: Length,                  // Auto (`none`)
+pub max_height: Length,
 // 배치 (상속 안 함)
 pub position: Position,                 // Static
 pub float: Float,                       // None
@@ -253,7 +263,18 @@ pub list_style_type: ListStyleType,     // Disc
 - `decorations`는 `style_tree`가 요소마다 채운다: 부모의 것을 물려받고, `text_decoration_line`이 비어 있지 않으면 자기 것을 뒤에 더한다. **`float`, `absolute`, `fixed`, `inline-block`, `inline-flex` 요소는 물려받지 않는다**(CSS Text Decoration 3 §2.1). 색은 그 요소의 `color`다.
 - `display`는 지정한 값 그대로다. float나 absolute의 블록화(CSS 2.1 §9.7)는 레이아웃이 `Level`로 한다. 정적 위치를 정할 때 원래 값이 필요하기 때문이다.
 - `Rc`는 여전히 `crates/style`에서만 이름을 쓴다(`check-dialect.sh`). 다른 크레이트는 `as_deref()`로 빌려 읽고 필요하면 `LinearGradient`를 복제한다.
-- 크기: `ComputedStyle`은 136바이트에서 약 290바이트가 된다(추정, 새 필드만 152바이트로 측정). 요소마다 하나이므로 1만 요소에 1.5 MB다. 이 이상 늘면 그리기 필드를 `Option<Rc<…>>` 하나로 묶는다.
+- 크기: `ComputedStyle`은 136바이트에서 약 330바이트가 된다(추정). 요소마다 하나이므로 1만 요소에 2 MB가 는다. 이 이상 늘면 그리기 필드를 `Option<Rc<…>>` 하나로 묶는다.
+
+- `box-shadow`의 색을 안 적으면 `color`인데, `color`는 cascade가 끝나야 정해진다. 그래서 `effects.rs`에 갈고리가 둘 있다. STYLE이 둘 다 부르고 EFFECTS가 본문을 채운다.
+
+```text
+/// cascade가 끝나야 값이 정해지는 것. `Default`에서 시작한다.
+pub(crate) struct Pending { pub shadow_is_current_color: bool }
+/// `name`이 그리기 속성이면 적용한다.
+pub(crate) fn apply(style: &mut ComputedStyle, name: &str, value: &Value, em: f32, rem: f32, pending: &mut Pending);
+/// `finish_borders` 다음에 부른다.
+pub(crate) fn finish(style: &mut ComputedStyle, pending: &Pending);
+```
 
 `style=`와 표현 속성(ATTR 패키지, `crates/style/src/hints.rs`):
 
@@ -345,7 +366,7 @@ impl LayoutBox {
 
 ### 3.4 `starfish_layout`: 파일 사이의 이음매
 
-레이아웃 패키지 다섯이 서로 다른 파일을 동시에 고치므로 이 함수들도 계약이다. BASE가 전부 만들고 아래 "임시 본문"으로 채워 병합한다.
+레이아웃 패키지들이 서로 다른 파일을 동시에 고치므로 이 함수들도 계약이다. BASE가 전부 만들고 아래 "임시 본문"으로 채워 병합한다.
 
 ```rust
 // ---- lib.rs ----
@@ -362,61 +383,101 @@ pub(crate) struct Cx<'a, M: TextMeasurer> {
 /// 생성된 상자마다 하나(`BoxTree::memo`, `BoxId`로 색인. 배치가 만든 줄과 낱말에는 없다).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memo {
-    /// 줄로 바뀌기 전의 자식. 다시 배치할 때 `layout_inline`이 여기서 시작한다.
-    pub items: Option<Vec<BoxId>>,
     pub widths: Option<ContentWidths>,
-    /// `(content 폭, height: auto로 배치한 content 높이)`: 마지막으로 잰 것 하나.
-    pub auto_height: Option<(f32, f32)>,
+    /// `measure`가 마지막으로 잰 content 폭과 결과.
+    pub measured: Option<(f32, Measured)>,
+    /// `Positioned`: 정적 위치의 점이 상자의 어디인가(0 = 왼쪽·위, 0.5 = 가운데, 1 = 오른쪽·아래). flex만 0이 아닌 값을 쓴다.
+    pub static_align: [f32; 2],
 }
+
+/// 자기 서식 문맥을 갖는가: 루트, `Level`이 `Block`이 아닌 것, `InlineBlock`, `Image`, flex 컨테이너.
+/// 이런 상자는 float를 피해 놓이고, 안의 float를 감싸고, 자식과 마진을 상쇄하지 않는다. (flex 아이템은 부르는 쪽이 안다.)
+pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool;
 
 /// 하위 트리의 `content` 원점을 옮긴다(재귀 없음). `Positioned` 상자의 정적 위치도 같이 옮긴다.
 pub(crate) fn translate(tree: &mut BoxTree, id: BoxId, dx: f32, dy: f32);
 
+// ---- sizes.rs ----
+/// 한 축의 크기와 한도를 content 상자의 px로 바꾼 것. `box-sizing`은 여기서만 본다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Limits { pub size: Option<f32>, pub min: f32, pub max: f32 }
+
+impl Limits {
+    /// `max`로 자르고 그다음 `min`으로 올린다(`min`이 이긴다).
+    pub(crate) fn clamp(self, v: f32) -> f32;
+}
+
+/// `pb`는 그 축의 패딩 + 테두리. `basis`가 `None`이면 백분율은 없는 것이다(크기 `None`, 최소 0, 최대 무한대).
+pub(crate) fn width_limits(style: &ComputedStyle, basis: Option<f32>, pb: f32) -> Limits;
+pub(crate) fn height_limits(style: &ComputedStyle, basis: Option<f32>, pb: f32) -> Limits;
+
 // ---- block.rs ----
+/// 배치의 두 모드. **`Place`는 상자마다 정확히 한 번**, 그 상자를 놓는 부모의 `Place`가 부른다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Pass {
+    #[default]
+    Place,
+    /// 크기와 기준선만. 상자를 만들거나 `children`을 바꾸지 않고, flex 컨테이너는 아이템을 놓지 않는다. 위치는 뜻이 없다.
+    Measure,
+    /// `Measure`와 같되 이 상자의 `height`, `min-height`, `max-height`를 무시한다. 자식에게는 `Measure`를 넘긴다.
+    MeasureContent,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Given {
-    /// `width` 대신 쓸 content 폭(shrink-to-fit, flex).
+    pub pass: Pass,
+    /// `width` 대신 쓸 content 폭(shrink-to-fit, flex). 한도는 이미 적용된 값이다.
     pub width: Option<f32>,
-    /// `height` 대신 쓸 content 높이(stretch된 flex 아이템, 위아래 inset이 있는 absolute).
+    /// `height` 대신 쓸 content 높이. 안의 백분율에도 정해진 높이로 보인다.
     pub height: Option<f32>,
     /// 컨테이닝 블록의 높이. 백분율 높이의 기준이고 모르면 `None`(= auto).
     pub cb_height: Option<f32>,
-    /// M1의 `meet`: 위 변에서 만나는 마진. `None`이면 자식과 상쇄하지 않는 상자
-    /// (루트, float, inline-block, flex 아이템, absolute)이고, 자기 float 문맥을 가지며 float를 감싼다.
+    /// M1의 `meet`: 위 변에서 만나는 마진. 자기 서식 문맥을 갖는 상자는 `None`이고 `floats` 대신 자기 것을 쓴다.
     pub meet: Option<Strut>,
 }
 
-/// 블록 하나를 배치하고 아래 변에서 만나는 마진을 돌려준다. `meet`가 `None`이면 `floats`를 쓰지 않는다.
+/// 배치한 결과 가운데 `dimensions`에 없는 것. 기준선은 테두리 상자의 위 변부터.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Laid { pub below: Strut, pub first: Option<f32>, pub last: Option<f32> }
+
+/// 줄 묶음이나 flex 컨테이너의 내용. 기준선은 content 상자의 위 변부터.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Content { pub height: f32, pub first: Option<f32>, pub last: Option<f32> }
+
+/// 상자 하나(`Image` 포함)를 배치한다. `width`와 한도, 가로 auto 마진, `height`와 한도를 여기서 푼다.
 pub(crate) fn layout_block<M: TextMeasurer>(
     tree: &mut BoxTree, id: BoxId, containing: Dimensions, given: Given, floats: &mut FloatContext, cx: &Cx<M>,
-) -> Strut;
+) -> Laid;
 
-/// 자기만의 배치를 하는 상자(float, inline-block, absolute)를 배치한다. `width: auto`는
+/// 폭이 내용에 맞는 상자(float, inline-block, absolute)를 배치한다. `width: auto`는
 /// `fit(available - 자기 가로 마진·테두리·패딩)`. 가로 마진은 지정값(auto는 0)으로 되돌린다.
 pub(crate) fn layout_fitted<M: TextMeasurer>(
     tree: &mut BoxTree, id: BoxId, containing: Dimensions, available: f32, given: Given, cx: &Cx<M>,
-);
+) -> Laid;
+
+/// content 폭이 `width`일 때의 content 높이(자기 `height`와 한도는 무시)와 테두리 상자 위 변부터의 첫 기준선.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Measured { pub height: f32, pub first: Option<f32> }
+
+/// `Pass::MeasureContent`로 배치해 본다. 폭이 `Memo::measured`와 같으면 그것을 돌려준다. flex만 부른다.
+pub(crate) fn measure<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, width: f32, cx: &Cx<M>) -> Measured;
 
 // ---- inline.rs ----
-/// M1의 `layout_inline`에 `floats`와 `cx`가 더해졌다. `Memo::items`가 있으면 그것을 자식으로 삼는다.
-/// 줄 높이의 합을 돌려준다(float는 넣지 않는다).
+/// `container`(content의 x, y, 폭이 정해진 블록)의 인라인 자식을 줄로 나눈다. `Pass::Place`면 `children`이 `LineBox`로
+/// 바뀌고(M1과 같다), 아니면 높이와 기준선만 돌려준다. float는 높이에 넣지 않는다.
 pub(crate) fn layout_inline<M: TextMeasurer>(
-    tree: &mut BoxTree, container: BoxId, cb_height: Option<f32>, floats: &mut FloatContext, cx: &Cx<M>,
-) -> f32;
+    tree: &mut BoxTree, container: BoxId, cb_height: Option<f32>, pass: Pass, floats: &mut FloatContext, cx: &Cx<M>,
+) -> Content;
 
 /// 인라인 자식들의 `(min, max)` 폭. 줄을 만들지 않는다. `content_widths`가 부른다.
 pub(crate) fn inline_widths<M: TextMeasurer>(tree: &mut BoxTree, container: BoxId, cx: &Cx<M>) -> (f32, f32);
 
 // ---- replaced.rs ----
-/// `<img>`의 content 크기(CSS 2.1 §10.3.2, §10.6.2). `natural`이 `None`이면 깨진 이미지(비율 없음, 0 × 0).
+/// `<img>`의 content 크기(CSS 2.1 §10.3.2, §10.4, §10.6.2). 비율이 있으면 한도도 비율을 지키며 적용한다.
+/// `natural`이 `None`이면 깨진 이미지(비율 없음, 0 × 0). `cb_width`가 `None`이면 내용 폭을 재는 중이다.
 pub(crate) fn replaced_size(
-    style: &ComputedStyle, natural: Option<(f32, f32)>, cb_width: f32, cb_height: Option<f32>,
+    style: &ComputedStyle, natural: Option<(f32, f32)>, cb_width: Option<f32>, cb_height: Option<f32>,
 ) -> (f32, f32);
-
-/// `Image` 상자의 크기와 마진·테두리·패딩을 채운다. 위치는 부르는 쪽이 정한다.
-pub(crate) fn layout_replaced<M: TextMeasurer>(
-    tree: &mut BoxTree, id: BoxId, cb_width: f32, cb_height: Option<f32>, cx: &Cx<M>,
-);
 
 // ---- float.rs ----
 /// 블록 서식 문맥 하나의 float들(마진 상자, 페이지 좌표).
@@ -435,10 +496,10 @@ impl FloatContext {
     pub(crate) fn add(&mut self, left: bool, margin_box: Rect);
 }
 
-/// float `id`를 `containing`의 content 영역 안, `y`(페이지 좌표) 이하에 놓고 `floats`에 더한다.
-pub(crate) fn place_float<M: TextMeasurer>(
-    tree: &mut BoxTree, id: BoxId, containing: Dimensions, cb_height: Option<f32>, y: f32,
-    floats: &mut FloatContext, cx: &Cx<M>,
+/// 이미 배치한 float `id`의 자리만 정한다: `clear`를 보고, `containing`의 content 영역에서 `y`(페이지 좌표)나 그 아래
+/// 들어가는 첫 띠로 옮긴 뒤 `floats`에 더한다. 배치는 부르는 쪽이 `layout_fitted`로 한 번만 한다.
+pub(crate) fn place_float(
+    tree: &mut BoxTree, id: BoxId, styled: &StyledTree, containing: Dimensions, y: f32, floats: &mut FloatContext,
 );
 
 // ---- intrinsic.rs ----
@@ -455,12 +516,11 @@ impl ContentWidths {
 pub(crate) fn content_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> ContentWidths;
 
 // ---- flex.rs ----
-/// flex 컨테이너의 자식을 배치하고 content 높이를 돌려준다. `id`의 content x, y, 폭은 정해져 있다.
-/// `height`는 정해진 content 높이. 절대 위치 자식은 정적 위치만 남긴다.
-pub(crate) fn layout_flex<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, height: Option<f32>, cx: &Cx<M>) -> f32;
-
-/// 위에서부터 첫 기준선까지(마진 상자 기준). 줄이 없으면 테두리 상자의 아래 변.
-pub(crate) fn first_baseline(tree: &BoxTree, id: BoxId) -> f32;
+/// flex 컨테이너의 내용. `id`의 content x, y, 폭은 정해져 있고 `height`는 정해진 content 높이다.
+/// `Pass::Place`에서만 아이템을 `layout_block`으로 놓고, 절대 위치 자식의 정적 위치와 `static_align`을 남긴다.
+pub(crate) fn layout_flex<M: TextMeasurer>(
+    tree: &mut BoxTree, id: BoxId, height: Option<f32>, pass: Pass, cx: &Cx<M>,
+) -> Content;
 
 // ---- absolute.rs ----
 /// 흐름 배치가 끝난 트리에서 `Level::Positioned` 상자를 문서 순서로 배치한다. 그때까지 그 상자의
@@ -473,12 +533,23 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
 
 약속:
 
-1. **상대 이동은 놓는 쪽이 한다.** `layout_block`은 `position: relative`를 적용하지 않는다. 자식을 제자리에 놓은 쪽(블록 반복, 줄, `place_float`, flex)이 마지막에 `translate(relative_offset(..))`를 부른다. float 문맥과 다음 형제는 옮기기 전의 자리를 본다.
-2. **`Positioned` 상자는 흐름에서 배치하지 않는다.** 만난 쪽이 `dimensions`를 `content = (정적 위치, 0, 0)`으로 두고 넘어간다. 인라인 요소였으면 줄의 현재 위치, 블록이었으면 줄에 뭔가 있을 때 그 줄 아래의 왼쪽 끝, 없으면 줄의 위치다.
-3. **다시 배치할 수 있어야 한다.** 같은 상자에 `layout_block`을 폭을 바꿔 여러 번 불러도 마지막 결과만 남는다. `layout_inline`은 처음에 생성된 자식을 `Memo::items`로 옮겨 두고 언제나 거기서 시작한다.
-4. **비용이 깊이의 지수가 되지 않는다.** starfish-rs는 폭을 재려고 두 번 배치하고 캐시로 막는다. 여기에는 캐시가 없으므로 (가) `content_widths`는 배치하지 않고 `Memo::widths`에 남기며, (나) flex가 아이템의 auto 높이를 알려고 하는 배치는 `Memo::auto_height`의 폭이 같으면 건너뛰고, (다) 높이가 정해진 뒤의 재배치는 그 높이를 보는 아이템(자신이 flex이거나 자식에 `%` 높이가 있음)만 한다. 그러면 중첩 flex가 깊이의 제곱에 그친다. 512겹 시험이 이것을 지킨다(6.4절).
+1. **놓기(`Place`)는 상자마다 한 번이다.** 상자를 만들거나 `children`을 줄로 바꾸는 것은 `Place`뿐이고, 재는 것은 언제나 그보다 먼저다. 그래서 `margins::leading`, `takes_a_line`, `content_widths`, `inline_widths`가 읽는 하위 트리는 언제나 아직 놓이지 않은 것, 곧 생성된 그대로이고, 버려진 줄 상자가 아레나에 쌓이지 않는다. `layout_inline`은 `Place`일 때 자식이 이미 `LineBox`면 `debug_assert!`로 멈춘다(두 컴파일러의 디버그 빌드에서 동작, 측정).
+2. **재는 것은 flex만 한다.** 내용의 **폭**은 `content_widths`만 쓴다(배치하지 않는다). 내용의 **높이**는 `measure`만 쓴다. `Measure` 중의 flex 컨테이너는 아이템의 크기만 구하고 놓지 않는다. flex가 아이템마다 하는 일은 다음이 전부다.
 
-임시 본문(BASE): `layout_inline`은 M1의 줄 나누기에 원자 상자를 낱말처럼 끼우고(아래 변을 기준선에) `Float`·`Positioned`는 놓기만 한다. 그래야 ORDER가 INLINE을 기다리지 않는다. `inline_widths`는 `(0, f32::INFINITY)`. `place_float`는 `containing`의 왼쪽 위에 놓는다. `content_widths`는 `{ min: 0, max: f32::INFINITY }`(그러면 `fit`이 `1a56606`처럼 가득 채운다). `layout_flex`는 자식을 위에서 아래로 쌓는다. `layout_absolutes`는 정적 위치에 `layout_fitted`를 부른다. `layout_replaced`는 고유 크기를 그대로 쓴다. `panic!`이나 `todo!()`를 남기지 않는다.
+   | 컨테이너 | `measure`(많아야 한 번) | `Place`(한 번) |
+   |---|---|---|
+   | row | 한도까지 적용한 최종 폭에서. 교차 크기가 정해져 있고 늘리는 아이템이면 재지 않음 | 같은 폭. 늘리는 아이템은 줄 높이를 `height`로, 아니면 `None` |
+   | column, 한 줄 | 늘리면 컨테이너 폭, 아니면 `fit` 폭에서. 기준 크기와 자동 최소 크기가 이 값 하나를 같이 쓴다 | 같은 폭. 주축이 정해졌거나 크기가 변했으면 최종 높이를 `height`로 |
+   | column, `wrap` | `fit` 폭에서 | 줄의 폭으로 늘린 폭, 최종 높이 |
+
+   줄바꿈하는 column에서 두 폭이 달라도 다시 재지 않는다. `fit` 폭은 내용이 한 줄에 다 들어가는 폭이거나 쓸 수 있는 폭 전부이므로, 더 넓혀도 줄 수가 줄지 않는다.
+3. **비용.** 아이템 하나를 놓을 때 그 하위 트리를 많아야 한 번 재고, 한 번 재는 일은 하위 트리의 상자를 한 번씩만 지난다. 그러므로 잰 상자의 수는 (상자 수 × 깊이) 이하이고 놓은 수는 상자 수와 같다. `Memo::measured`는 이 상한에 필요하지 않고, 폭이 같을 때(거의 언제나) 한 번으로 줄여 줄 뿐이다. 폭까지 계산하는 비용 모형으로 확인했다(측정): 512겹에서 깊이마다 아이템 1·2·3개, 2갈래 11단계와 3갈래 7단계의 꽉 찬 트리, `wrap` column, 가운데 맞춘 column과 row의 교대에서 놓은 수는 모두 정확히 1이고, 잰 수는 메모 없이 최대 0.50 × 상자 수 × 깊이, 메모가 있으면 상자 수 이하다.
+4. **float도 한 번 배치한다.** 부르는 쪽이 `layout_fitted`로 크기를 정한 뒤, 그 폭을 보고 어느 줄에 놓을지 고르고 `place_float`로 옮긴다. starfish-rs는 글자 옆의 float를 두 번 배치해 24겹에 20초가 넘는다(측정).
+5. **상대 이동은 놓는 쪽이 한다.** `layout_block`은 `position: relative`를 적용하지 않는다. 자식을 제자리에 놓은 쪽(블록 반복, 줄, flex)이 마지막에 `translate(relative_offset(..))`를 부른다. float 문맥과 다음 형제는 옮기기 전의 자리를 본다.
+6. **`Positioned` 상자는 흐름에서 배치하지 않는다.** 만난 쪽이 `Place`일 때 `dimensions`를 `content = (정적 위치, 0, 0)`으로 두고 넘어간다. 인라인 요소였으면 줄의 현재 위치, 블록이었으면 줄에 뭔가 있을 때 그 줄 아래의 왼쪽 끝, 없으면 줄의 위치다. flex 컨테이너의 자식이면 `justify-content`와 `align-self`가 정하는 점과 `static_align`이다: 가운데면 content 상자의 가운데와 0.5. `layout_absolutes`는 크기를 안 뒤 `x - 마진 상자 폭 * static_align[0]`에 놓는다.
+7. **인라인의 조상은 DOM에서 찾는다.** 블록 때문에 쪼개진 인라인은 상자 트리에 남지 않으므로(PR #2), 낱말과 원자 상자의 인라인 조상은 `style.node()`에서 `container`의 요소까지 `parent`를 따라간다. 조상마다 줄 높이와 상대 이동의 누적을 한 번만 계산해 둔다.
+
+임시 본문(BASE): `layout_inline`은 M1의 줄 나누기에 원자 상자를 낱말처럼 끼우고(아래 변을 기준선에) `Float`는 배치해 지금 줄의 `y`에 놓는다. `inline_widths`와 `content_widths`는 `(0, f32::INFINITY)`(그러면 `fit`이 `1a56606`처럼 가득 채운다). `layout_flex`는 자식을 위에서 아래로 쌓고, `layout_absolutes`는 정적 위치에 `layout_fitted`를 부르고, `replaced_size`는 고유 크기를 돌려준다. `panic!`이나 `todo!()`를 남기지 않는다. `sizes.rs`, `float.rs`, `own_context`, `measure`는 임시가 아니라 완성본이다.
 
 ### 3.5 `starfish_raster`, `starfish_font`
 
@@ -494,8 +565,8 @@ pub struct Mask { pub x: i32, pub y: i32, pub width: usize, pub height: usize, p
 
 impl Mask {
     /// `shape`에서 `hole`을 뺀 영역. 픽셀 값은 넓이를 255로 반올림한 것이다. 마스크는 `shape`를 사방으로 `margin`
-    /// 넓혀 `page`(폭, 높이)로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
-    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, page: (u32, u32)) -> Option<Mask>;
+    /// 넓혀 `clip`(왼쪽, 위, 오른쪽, 아래)으로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
+    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, clip: [i32; 4]) -> Option<Mask>;
     /// 반지름 `radius`의 상자 흐림을 가로·세로 세 번. 0이면 그대로.
     pub fn blur(&mut self, radius: u32);
     /// `shape`가 완전히 덮는 픽셀(coverage 255)을 0으로.
@@ -518,14 +589,19 @@ impl Image {
 pub struct Stop { pub at: f32, pub color: [u8; 4] }
 
 impl Pixmap {
+    /// 왼쪽 위가 페이지의 `(x, y)`인 투명한 버퍼. 그리는 메서드는 M1 것까지 모두 **페이지 좌표**를 받아 `clip()`으로 자른다.
+    /// `Pixmap::new(w, h)`는 `(0, 0)`에서 시작한다. `pixel`과 `data`는 버퍼 좌표 그대로다.
+    pub fn new_at(x: i32, y: i32, width: u32, height: u32) -> Option<Pixmap>;
+    /// 그릴 수 있는 영역(왼쪽, 위, 오른쪽, 아래). M2에서는 버퍼 전체다.
+    pub fn clip(&self) -> [i32; 4];
     /// 마스크를 `color`로 src-over. coverage 255인 픽셀은 `fill_rect`와, 나머지는 `blit_coverage`와 같은 식.
     pub fn fill_mask(&mut self, mask: &Mask, color: [u8; 4]);
     /// `from`에서 `to`로 가는 선형 그라디언트를 `mask` 안에 칠한다. 색은 픽셀 중심에서, 미리 곱한 값으로 섞는다.
     pub fn fill_gradient(&mut self, mask: &Mask, from: (f32, f32), to: (f32, f32), stops: &[Stop]);
     /// `dest`(x, y, 폭, 높이)의 변을 반올림한 사각형에 이미지를 늘려 src-over. 크기가 같으면 그대로, 다르면 bilinear.
     pub fn draw_image(&mut self, image: &Image, dest: (f32, f32, f32, f32));
-    /// `layer`를 `(x, y)`에 `opacity`(0~1)로 src-over.
-    pub fn composite(&mut self, layer: &Pixmap, x: i32, y: i32, opacity: f32);
+    /// `layer`를 그것이 시작하는 자리에 `opacity`(0~1)로 src-over.
+    pub fn composite(&mut self, layer: &Pixmap, opacity: f32);
 }
 ```
 
@@ -536,7 +612,7 @@ impl Pixmap {
 | 둥근 모서리 | 모서리마다 κ = 0.5522848의 3차 곡선을 선분으로 평탄화하고 넓이를 부호 있는 누적으로 구한다(`crates/glyph`의 방법). `1a56606`의 `append_rounded_rect`와 같은 점 | 곡선 위 픽셀에서만 채널 차 최대 30(6.1절) |
 | 그라디언트 | `t = 0.5 + ((p - 중심) · 방향) / 길이`, 양쪽 색을 **미리 곱한** `f32`로 섞고 `c + dst * (1 - a)`를 반올림 | ≤ 2. 곱하지 않고 섞으면 46까지 벌어진다 |
 | 레이어 합성 | `round(c * o + dst * (1 - a * o / 255))` (`c`, `a`는 레이어의 미리 곱한 값) | 1,200개 중 3개가 1 |
-| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850` | 각진 상자는 0 (추정) |
+| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850` | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절) |
 | 이미지 | 오늘 `raster.rs:2699-2829, 4176-4199`와 `image_store.rs:29-51`: 목적지가 원본의 절반 이하이면 절반 크기에서 시작해 bilinear | 0 (추정, 같은 식) |
 | 좁은 사각형 | `fill_rect`의 변을 `round()` 대신 `floor(v + 0.5)`로, `x + w <= 0`이나 `y + h <= 0`이면 그리지 않음 | 일부러 다르다. Chrome과 44가지 조합이 모두 같아진다(지금은 `x = -0.4, w = 0.3`과 `x = -0.5, w = 0.9`가 다름. 식을 `f32`로 계산해 대조함, 측정) |
 
@@ -610,7 +686,7 @@ pub fn paint(
 
 1. 쌓임 맥락 = 루트, `opacity < 1`인 상자, `position: fixed`. 상자 자신 → 흐름 안의 블록(배경·테두리) → float(각각 통째로) → 인라인(글자, `InlineBlock`·`Image`·flex 아이템은 각각 통째로) → 그 안의 `relative`·`absolute`와 쌓임 맥락을 문서 순서로.
 2. `relative`·`absolute` 상자는 1의 처음 네 단계를 통째로 그리되, 그 안의 위치 지정된 상자는 바깥 맥락의 목록에 문서 순서로 들어간다.
-3. `opacity < 1`인 맥락은 전부 `PushLayer`/`PopLayer`로 감싼다. 루트의 `opacity`는 캔버스 배경도 감싼다. 인라인 요소의 `opacity`는 그 낱말과 장식의 색 알파에 곱한다(조상 인라인의 것도).
+3. `opacity < 1`인 맥락은 전부 `PushLayer`/`PopLayer`로 감싼다. 루트의 `opacity`는 캔버스 배경도 감싼다. 투명한 **인라인** 요소는 상자가 없으므로 줄의 자식마다 처리한다: 인라인 조상들의 `opacity`를 곱한 값을 낱말과 장식에는 색의 알파에 곱하고, `InlineBlock`과 `Image`는 그 값의 `PushLayer`로 감싼다. (Chrome은 반투명, starfish-rs는 불투명으로 그린다. 측정.)
 4. `AnonymousBlock`과 `LineBox`는 아무것도 그리지 않는다(부모의 스타일이 보일 뿐이다).
 
 **상자 하나**: 그림자 → 배경 → 테두리. 배경은 색, 그 위에 그라디언트. 둥근 상자의 테두리는 `FillRing` 하나이고 안쪽 반지름은 가로·세로 테두리 폭을 뺀 것이다. 불투명한 테두리가 있는 둥근 상자의 배경은 안쪽(패딩 상자)에만 칠한다. 각진 상자는 M1 그대로다. 캔버스 배경은 색이나 그라디언트가 있는 첫 요소(루트, 아니면 `body`)에서 온다.
@@ -621,7 +697,7 @@ pub fn paint(
 
 **이미지**: `Image` 상자는 배경·테두리를 그린 뒤 content 상자에 `Image` 명령. 깨진 이미지는 content 상자가 비지 않았을 때만 안쪽에 1px `#808080` 테두리.
 
-**래스터**: 레이어의 크기는 그 안에서 그려지는 영역을 페이지로 자른 것이다. 살아 있는 레이어의 합이 256 MiB를 넘으면 그 레이어는 만들지 않고 바로 그린다(투명도가 빠진다. `shortcut:` 주석). `opacity: 0`은 통째로 건너뛴다.
+**래스터**: 레이어는 `Pixmap::new_at`으로 그 안에서 그려지는 영역을 페이지로 자른 만큼만 만든다. 좌표는 페이지 것 그대로다. 살아 있는 레이어의 합이 256 MiB를 넘으면 그 레이어는 만들지 않고 바로 그린다(투명도가 빠진다. `shortcut:` 주석). `opacity: 0`은 통째로 건너뛴다.
 
 **각도 → 방향**: `sin`, `cos`는 두 빌드에서 마지막 비트가 달라 쓸 수 없다(toolchain.md 3.4). `paint`가 도를 90°의 배수와 나머지로 나눠 `f64` 다항식(`+ - *`만)으로 구한다. 11차·12차 테일러로 오차가 3e-8 이하이고 두 빌드의 비트가 같다(측정). 모서리 방향은 `sqrt`만 쓴다.
 
@@ -673,6 +749,9 @@ pub enum DecodeError {
 /// 색 유형 0·2·3·4·6, 비트 깊이 1~16, `tRNS`, Adam7. 중간에 끊긴 파일은 풀린 행까지 그리고 나머지는 투명하다.
 /// 어떤 입력에도 panic 하지 않는다.
 pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError>;
+
+/// IHDR만 읽어 폭과 높이. 없거나 0이면 `None`. 디코드 전에 한 페이지의 픽셀 수를 세는 데 쓴다.
+pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 ```rust
@@ -697,6 +776,9 @@ pub enum DecodeError {
 /// baseline·extended(허프만, 8비트)와 progressive. 1·3·4 성분, 표본화 비율 1~4, 재시작 표식, Adobe `APP14`.
 /// 스캔이 중간에 끊기면 그때까지의 계수로 그린다. 어떤 입력에도 panic 하지 않는다.
 pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError>;
+
+/// 프레임 머리말만 읽어 폭과 높이. 없거나 0이면 `None`. 디코드 전에 한 페이지의 픽셀 수를 세는 데 쓴다.
+pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
@@ -708,9 +790,11 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError>;
 ```rust
 use std::path::Path;
 
-/// 이미지 파일 하나의 최대 크기(바이트)와 픽셀 수, 한 페이지가 디코드하는 픽셀 수의 합.
+/// 이미지 하나의 한도: 파일 바이트와 픽셀 수.
 pub const MAX_IMAGE_FILE: u64 = 64 * 1024 * 1024;
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+/// 한 페이지의 한도: 읽은 바이트의 합과, 디코드를 시도한 픽셀 수의 합. **실패한 이미지도 센다.**
+pub const MAX_PAGE_FILES: u64 = 256 * 1024 * 1024;
 pub const MAX_PAGE_PIXELS: u64 = 100_000_000;
 
 /// 문서의 `<img src>`를 문서 순서로 읽어 디코드한다. 같은 `src`는 한 번만. 실패한 것은 깨진 이미지로 남는다.
@@ -725,14 +809,15 @@ pub fn dump(
 ```
 
 - 형식은 확장자가 아니라 첫 바이트로 안다(`89 50 4E 47`, `FF D8`). 실패는 조용하다: 깨진 이미지가 되고 오류를 내지 않는다.
-- 읽기 전에 `std::fs::metadata`로 **보통 파일**인지와 크기를 본다. `<img src="/dev/zero">`나 FIFO가 멈추거나 메모리를 다 쓰게 하지 않으려는 것이다(Rattle 빌드에서도 `is_file`과 `len`이 맞게 나온다, 측정).
+- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정).
+- 디코드 순서: `dimensions`로 픽셀 수를 알아내 페이지의 합에 **먼저 더하고** 디코드한다. 깨진 이미지가 디코드하는 척 시간과 메모리만 쓰는 일도 한도에 든다. 읽은 바이트도 실패와 상관없이 센다.
 - `cli`는 `Path::new(&input).parent()`를 `base`로 넘긴다. 사용법은 그대로다. `viewport`는 `engine`이 `Viewport::from_width`로 만든다.
 
 ## 4. 작업 패키지
 
 ### 4.1 규칙
 
-PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩. 공통 완료 기준도 같다: `cargo test --workspace`, `tool/rattle.sh test <크레이트>`, `tool/check-dialect.sh`, `tool/diff-builds.sh`, 데모 골든과 차이 0. 아래의 "확인"은 거기에 더하는 것이다. `G`는 `tool/gate-m2.sh`(TOOL이 만든다): `G e2m3`은 rustc 빌드로 그 페이지를 그려 6.1절의 조건으로 골든과 비교하고, 디스플레이 덤프를 벡터와 `diff`한다. `G <이름>`은 `tests/fixtures/m2/<이름>.html`에 같은 일을 한다.
+PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩. 공통 완료 기준도 같다: `cargo test --workspace`, `tool/rattle.sh test <크레이트>`, `tool/check-dialect.sh`, `tool/diff-builds.sh`, 데모 골든과 차이 0. 아래의 "확인"은 거기에 더하는 것이다. `G`는 `tool/gate-m2.sh`(TOOL이 만든다): `G e2m3`은 rustc 빌드로 그 페이지를 그려 6.1절의 조건으로 골든과 비교하고, 디스플레이 덤프를 벡터와 `diff`한다. `G <이름>`은 `tests/fixtures/m2/<이름>.html`에 같은 일을 한다. 어느 패키지가 어느 페이지를 처음 통과시키는지는 6.2절의 표에 있고, 그 뒤의 패키지는 통과한 페이지를 깨뜨리지 않는다.
 
 **공유 스타일 속성은 STYLE이 처음에 전부 더한다.** `ComputedStyle`의 필드, 초기값, 상속, 덤프는 STYLE이 끝내고 그 뒤로 `computed.rs`는 아무도 고치지 않는다. 그리기 속성의 **파싱**만 EFFECTS가 나중에 채운다.
 
@@ -742,24 +827,24 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 
 #### 웨이브 1
 
-**STYLE** (약 950줄) — 스타일의 새 필드 전부와 배치·글자 속성의 파싱
-- 소유: `crates/style/src/{computed,properties,lib}.rs`, `crates/style/src/effects.rs`(틀만), `crates/style/tests/m2.rs`; 컴파일을 위해 `crates/layout/src/boxtree.rs`(`Display`의 새 두 값을 `BlockContainer`와 `InlineBox`로 잇는 갈래만), `crates/engine/src/dump.rs`(새 필드 출력)
-- 의존: PR #12, #13
-- 내용: 3.2절. `properties.rs`는 `background`, `background-color`, `background-image`, `border-radius`, `box-shadow`, `opacity`를 `effects::apply(style, name, comps, em, rem)`로 넘긴다. 틀은 M1의 배경색 처리만 옮겨 담는다. 잘못된 값이 하나라도 있으면 선언 전체를 버린다(M1의 규칙. `1a56606`은 관대하다). 음수 `flex-grow`·`flex-shrink`·`gap`·`flex-basis`는 무효
-- 테스트 24: `text_decoration_underline`, `text_decoration_line_combines`, `text_decoration_none`, `text_decoration_shorthand_ignores_color_style`, `list_style_type_values`, `list_style_shorthand_type`, `ua_list_style_defaults`, `list_style_inherits_to_li`, `text_decoration_not_inherited`, `position_values`, `position_bogus_stays_static`, `float_values`, `clear_both`, `offset_lengths_incl_negative_and_percent`, `positioning_not_inherited`, `display_flex_and_inline_flex`, `flex_direction_and_bogus_default`, `flex_wrap_wrap_and_wrap_reverse_deferred`, `justify_content_values`, `align_items_and_self`, `flex_longhands`, `flex_shorthand_forms`, `gap_shorthand_and_longhands`, `flex_props_not_inherited`. 새로: `decorations`의 전파와 끊김, `inf`와 `1e999px`
+**STYLE** (약 1,000줄) — 스타일의 새 필드 전부, 배치·글자·크기 속성과 `opacity`의 파싱
+- 소유: `crates/style/src/{computed,properties,lib,cascade,ua}.rs`, `crates/style/src/effects.rs`(틀만), `crates/style/tests/m2.rs`; 컴파일을 위해 `crates/layout/src/boxtree.rs`(`Display`의 새 두 값을 `BlockContainer`와 `InlineBox`로 잇는 갈래만), `crates/engine/src/dump.rs`(새 필드 출력)
+- 의존: PR #12
+- 내용: 3.2절. `cascade.rs`에는 `effects::finish` 호출과 `decorations` 계산만, `ua.rs`에는 `ul`·`ol`의 `list-style-type`만 더한다. `background`, `background-color`, `background-image`, `border-radius`, `box-shadow`는 `effects::apply`로 넘기고, 틀은 M1의 배경색 처리만 옮겨 담는다. 잘못된 값이 하나라도 있으면 선언 전체를 버린다(M1의 규칙. `1a56606`은 관대하다). 음수 `flex-grow`·`flex-shrink`·`gap`·`flex-basis`와 음수 최소·최대는 무효
+- 테스트 25: `text_decoration_underline`, `text_decoration_line_combines`, `text_decoration_none`, `text_decoration_shorthand_ignores_color_style`, `list_style_type_values`, `list_style_shorthand_type`, `ua_list_style_defaults`, `list_style_inherits_to_li`, `text_decoration_not_inherited`, `position_values`, `position_bogus_stays_static`, `float_values`, `clear_both`, `offset_lengths_incl_negative_and_percent`, `positioning_not_inherited`, `display_flex_and_inline_flex`, `flex_direction_and_bogus_default`, `flex_wrap_wrap_and_wrap_reverse_deferred`, `justify_content_values`, `align_items_and_self`, `flex_longhands`, `flex_shorthand_forms`, `gap_shorthand_and_longhands`, `flex_props_not_inherited`, `opacity_clamps`. 새로: 크기 한도의 값, `decorations`의 전파와 끊김, `inf`와 `1e999px`
 - 확인: `cargo test -p starfish_style`; 데모의 디스플레이 덤프가 그대로
 
 **RASTER** (약 850줄) — 마스크, 그라디언트, 이미지, 레이어 합성, 좁은 사각형
 - 소유: `crates/raster/**`
 - 의존: 없음
-- 내용: 3.5절의 `Mask`, `Image`, `Pixmap` 메서드와 `fill_rect`의 고침. `crates/paint`의 `round_half_up`은 그대로 둔다(글리프가 쓴다)
-- 테스트 3: `blit_downscale_samples_correct_color`, `rounded_rect_corner_is_transparent_through`, `box_blur_spreads_alpha`. 새로: 정수 좌표의 각진 마스크가 `fill_rect`와 같음, 반지름 축소, 고리의 넓이, `x`·`w` 44가지 조합의 표, 유한하지 않은 값, 페이지 밖, 반투명 그라디언트가 미리 곱해 섞임, 레이어 합성식의 표
+- 내용: 3.5절의 `Mask`, `Image`, `Pixmap` 메서드와 `fill_rect`의 고침. M1의 `fill_rect`와 `blit_coverage`도 버퍼의 시작점과 `clip()`을 따르게 한다. `crates/paint`의 `round_half_up`은 그대로 둔다(글리프가 쓴다)
+- 테스트 3: `blit_downscale_samples_correct_color`, `rounded_rect_corner_is_transparent_through`, `box_blur_spreads_alpha`. 새로: `new_at` 버퍼에 그려 합친 것이 바로 그린 것과 같음, 정수 좌표의 각진 마스크가 `fill_rect`와 같음, 반지름 축소, 고리의 넓이, `x`·`w` 44가지 조합의 표, 유한하지 않은 값, 페이지 밖, 반투명 그라디언트가 미리 곱해 섞임, 레이어 합성식의 표
 - 확인: `cargo test -p starfish_raster`; `tool/rattle.sh test raster`
 
 **TOOL** (약 700줄, 대부분 페이지와 스크립트) — 기준과 비교 도구
 - 소유: `tool/**`, `tests/{fixtures,golden,vectors}/**`, `docs/examples/**`
 - 의존: 없음
-- 내용: `ref-golden.sh`, `gate-m2.sh`, `chrome-diff.sh`(6.2절), `gen-images.py`(6.3절), `refdump.rs`에 페이지 하나의 디스플레이 덤프와 이미지 읽기(2.2절의 형식), `pngdiff.py --far D --max-far-pixels N`(채널 차가 D를 넘는 픽셀이 N개 이하), `diff-builds.sh`가 `docs/examples`와 `tests/fixtures/m2`도 돌게. `check-dialect.sh`는 고칠 것이 없다
+- 내용: `ref-golden.sh`, `gate-m2.sh`(페이지마다 6.1절의 조건을 표로), `chrome-diff.sh`(6.2절. `--write`로 Chrome 기준 골든을 만듦), `gen-images.py`(6.3절), `refdump.rs`에 페이지 하나의 디스플레이 덤프와 이미지 읽기(2.2절의 형식), `pngdiff.py --far D --max-far-pixels N`(채널 차가 D를 넘는 픽셀이 N개 이하), `diff-builds.sh`가 `docs/examples`와 `tests/fixtures/m2`도 돌게. `check-dialect.sh`는 고칠 것이 없다
 - 확인: `tool/ref-golden.sh`가 2.2절의 md5를 냄; `bash -n tool/*.sh`; `pngdiff.py`의 새 옵션이 통과와 실패를 모두 보임
 
 #### 웨이브 2
@@ -767,96 +852,104 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **BASE** (약 1,000줄) — 레이아웃의 뼈대. 임계 경로의 두 번째
 - 소유: `crates/layout/**`; 호출부를 맞추기 위해 `crates/paint/src/{lib,display}.rs`, `crates/engine/src/{lib,dump}.rs`
 - 의존: STYLE
-- 내용: 3.3절과 3.4절 전부. 상자 생성(`Level`, `InlineBlock`, `Image`, 마커, flex 자식의 블록화와 익명 아이템, 블록 사이 공백), `ImageSizes`, `Viewport`, `Cx`, `Given`, `translate`, `relative_offset`, 완전한 `FloatContext`, 나머지는 임시 본문. 스켈레톤(시그니처와 임시 본문)을 먼저 병합해 웨이브 3이 시작하게 한다
+- 내용: 3.3절과 3.4절. 상자 생성(`Level`, `InlineBlock`, `Image`, 마커, flex 자식의 블록화와 익명 아이템, 블록 사이 공백), `ImageSizes`, `Viewport`, `Cx`, `Given`과 `Pass`, `sizes.rs`(폭·높이·한도를 푸는 한 곳), `own_context`, `translate`, `relative_offset`, 완전한 `FloatContext`와 `place_float`, 블록 반복에서 float를 배치하고 놓기, 나머지는 임시 본문. 스켈레톤을 먼저 병합해 웨이브 3이 시작하게 한다
+  - `layout_block`이 `Image`도 받는다: `replaced_size`로 크기를 정하고 가로 auto 마진은 폭이 정해진 블록과 똑같이 나눈다(`display: block; margin: 0 auto`)
+  - 폭이 한도에 걸리면 한도의 값을 지정된 폭으로 보고 마진을 다시 푼다(CSS 2.1 §10.4). 그래야 `max-width`와 `margin: auto`가 가운데로 간다
   - `Float`·`Positioned`는 앞뒤에 인라인 형제가 있으면 그 인라인 묶음에 들고, 블록 사이에 있으면 블록의 자식으로 남는다
   - 마커는 첫 줄이 될 곳에 넣는다: 자식이 모두 인라인이면 맨 앞, 아니면 첫 블록이 보통 블록(`Display::Block`, 목록 항목이 아님)인 동안 그 안으로. 그런 곳이 없으면 넣지 않는다(오늘 `boxtree.rs:1010-1048`). 번호는 `<ol start>`와 `<li value>`를 따른다
-  - `src`가 없는 `<img>`는 상자가 없다
-- 테스트 1: `relative_shifts_paint_only_sibling_reserved`. 새로: `Level`의 표(`display` × `float` × `position`), 익명 블록과 float의 묶임, 다시 배치해도 같은 결과, `FloatContext`의 띠
+  - `src`가 없는 `<img>`는 상자가 없다. `<br>`은 지금처럼 자식 없는 `InlineBox`다
+- 테스트 1: `relative_shifts_paint_only_sibling_reserved`. 새로: `Level`의 표(`display` × `float` × `position`), 익명 블록과 float의 묶임, `Limits`의 표(`box-sizing` × 최소 × 최대 × 백분율과 기준 없음), 재기만 하면 트리가 그대로임, `FloatContext`의 띠, `clear`가 있는 float
 - 확인: `cargo test --workspace`(M1의 레이아웃 테스트는 호출만 바뀐다); 데모 골든 차이 0
 
 **ATTR** (약 800줄) — `style=`, 표현 속성, UA 여백, 형제 공유
 - 소유: `crates/style/src/{lib,cascade,matching,ua,hints}.rs`, `crates/style/tests/attributes.rs`, `crates/css/src/{lib,parser}.rs`
-- 의존: STYLE
+- 의존: STYLE, TOOL(게이트)
 - 내용: 3.1절과 3.2절 끝. 표현 속성: `img`의 `width`·`height`·`border`·`hspace`·`vspace`·`align`(left, right → float), `body`의 `bgcolor`·`text`, `div`·`p`·`h1`~`h6`의 `align`, `font`의 `color`·`size`·`face`, `ul`·`ol`·`li`의 `type`. `width`와 `height`는 HTML의 "치수 읽기"(`100`, `100px`, `50%`; `inf`와 음수는 무시). UA: `blockquote, figure { margin: 1em 40px }`, `dl, pre { margin: 1em 0 }`(+`listing`, `xmp`, `plaintext`), `dd { margin-left: 40px }`, `hr { margin: .5em auto; border: 1px solid gray }`, `u, ins`와 `s, strike, del`의 선, 목록 안 목록의 여백 0과 `circle`·`square`. `pre`의 공백 보존은 하지 않는다
 - 새 테스트: cascade 순서 여섯 단계, `!important`와 `style=`, 값 끼워 넣기 시도, 형제가 `style`이나 `width`만 다를 때 스타일이 섞이지 않음, 요소 1만 개에 서로 다른 `style=`를 0.5초 안에
-- 확인: `cargo test -p starfish_style -p starfish_css`; `dimensions_match_viewport_and_height`(`<body style='x'>`)가 그대로 통과
+- 확인: `cargo test -p starfish_style -p starfish_css`; `G quote`; `dimensions_match_viewport_and_height`(`<body style='x'>`)가 그대로 통과
 
 **INFLATE** (약 450줄) — RFC 1951
 - 소유: `crates/inflate/**`
-- 의존: 없음(벡터는 `gen-images.py`가 오기 전이면 직접 만든 짧은 것)
+- 의존: TOOL(벡터)
 - 내용: 3.7절. 정규 허프만 표(길이 15까지), 겹치는 복사, 과잉·부족 부호표의 거부(거리 부호 하나짜리는 허용)
 - 새 테스트: 세 가지 블록, `zlib`의 압축 수준 0·1·6·9로 만든 벡터, 모든 위치에서 자른 입력, 한 비트씩 뒤집은 입력, `limit` 경계, 1 GB로 부푸는 1 MB 입력이 `limit`에서 멈춤
 - 확인: `cargo test -p starfish_inflate`; `tool/rattle.sh test inflate`
 
 #### 웨이브 3
 
-**INLINE** (약 950줄) — 줄 배치
+**INLINE** (약 1,000줄) — 줄 배치
 - 소유: `crates/layout/src/{inline,replaced}.rs`, `crates/layout/tests/{inline,images}.rs`
-- 의존: BASE; 테스트에 ATTR(`width=`)
-- 내용: 원자 상자(`InlineBlock`, `Image`), float를 피하는 띠, 줄 중간의 float(지금 줄에 들어가면 이 줄, 아니면 다음 줄), `<br>`, 마커의 위치, `trail`, 인라인 `relative`. **줄 높이에는 낱말의 인라인 조상도 모두 들어간다**(컨테이너까지의 사슬. 조상마다 한 번 계산해 둔다). 기준선: inline-block은 마지막 줄, inline-flex는 `first_baseline`, 줄이 없으면 아래 마진 변, 이미지는 아래 마진 변. `replaced_size`는 오늘 `inline.rs:1162-1218`에서 min/max와 `aspect-ratio`를 뺀 것. `inline_widths`: 최대는 줄바꿈 없는 폭, 최소는 가장 긴 붙은 묶음
-- 테스트 19: `inline_block_occupies_its_size_on_a_line`, `two_inline_blocks_side_by_side_then_wrap`, `inline_block_wraps_when_exceeding_container`, `ul_li_produces_disc_markers`, `marker_positioned_left_of_content`, `ol_produces_decimal_markers`, `list_style_none_hides_marker`, `nested_ol_numbers_restart_per_list`, `li_with_block_child_has_no_marker`(바꿈), `text_align_center_shifts_text_and_inline_block_equally`, `img_intrinsic_size_no_attrs`, `img_both_attrs_used_verbatim`, `img_one_attr_scales_preserving_aspect`, `img_height_attr_scales_width`, `img_broken_no_attrs_is_zero_box`, `img_css_width_overrides_attr`, `img_inline_flows_in_line_with_text`, `img_display_block_on_own_line`, `img_without_src_produces_no_box`. 새로: 조상 줄 높이(`strut` 페이지), `trail`과 그 장식 수, 두 번 배치
-- 확인: 레이아웃 덤프로 `e2m1`의 상자 y가 벡터와 같음; `G`는 ORDER 뒤에 `ib`, `strut`
+- 의존: BASE, ATTR(`width=`)
+- 내용
+  - 원자 상자(`InlineBlock`, `Image`), float를 피하는 띠, 줄 중간의 float(먼저 배치하고, 지금 줄의 남은 폭에 들어가면 이 줄, 아니면 다음 줄), 마커의 위치, `trail`, 인라인 `relative`. `Pass::Measure`에서는 상자를 만들지 않는다
+  - `<br>`은 줄을 끝낸다. 줄에 `<br>`만 있어도 한 줄이다. `inline_widths`도 거기서 끊는다
+  - **줄 높이에는 낱말의 인라인 조상이 모두 들어간다**(약속 7). 내용 없는 인라인도 줄에 다른 것이 있으면 들어간다: 수집할 때 `InlineBox`마다 폭 0의 여는 항목을 넣어 다음 낱말(없으면 지금 줄)에 붙인다. 여는 항목뿐이면 줄이 아니다. Chrome이 그렇고 starfish-rs는 빼먹는다(측정, `emptyinl`)
+  - 기준선: inline-block은 `Laid::last`, inline-flex는 `Laid::first`, 없으면 아래 마진 변. 이미지는 아래 마진 변
+  - `replaced_size`는 오늘 `inline.rs:1162-1218`에서 `aspect-ratio`를 뺀 것. 깨진 이미지에는 비율이 없다
+- 테스트 21: `inline_block_occupies_its_size_on_a_line`, `two_inline_blocks_side_by_side_then_wrap`, `inline_block_wraps_when_exceeding_container`, `ul_li_produces_disc_markers`, `marker_positioned_left_of_content`, `ol_produces_decimal_markers`, `list_style_none_hides_marker`, `nested_ol_numbers_restart_per_list`, `li_with_block_child_has_no_marker`(바꿈), `text_align_center_shifts_text_and_inline_block_equally`, `img_intrinsic_size_no_attrs`, `img_both_attrs_used_verbatim`, `img_one_attr_scales_preserving_aspect`, `img_height_attr_scales_width`, `img_broken_no_attrs_is_zero_box`, `img_css_width_overrides_attr`, `img_inline_flows_in_line_with_text`, `img_display_block_on_own_line`, `img_without_src_produces_no_box`, `left_float_shortens_following_lines`, `right_float_reduces_line_end`. 새로: 조상 줄 높이, 블록으로 쪼개진 인라인의 줄 높이, `trail`과 그 장식 수, 글자 옆 float 512겹, 잰 높이가 놓은 높이와 같음
+- 확인: 레이아웃 덤프로 `e2m1`의 상자 y가 벡터와 같음
 
-**FLOAT** (약 800줄) — float, clear, 서식 문맥
-- 소유: `crates/layout/src/{float,block,margins}.rs`, `crates/layout/tests/float.rs`
+**FLOAT** (약 700줄) — clear, 서식 문맥, 마진
+- 소유: `crates/layout/src/{block,margins}.rs`, `crates/layout/tests/float.rs`
 - 의존: BASE
-- 내용: 오늘 `block.rs:907-1190`(세로쓰기와 재사용 갈래는 빼고), `:1200-1230` `beside_floats`, `:1235-1303` `place_float`; `margins::leading`에 clearance와 자기 문맥 상자, `takes_a_line`에 새 상자들. 자기 문맥을 갖는 상자: `Level`이 `Block`이 아닌 것, `InlineBlock`, flex 컨테이너, flex 아이템, 블록 수준 `Image`, 루트. 그런 상자는 float를 피해 놓이고 안의 float를 높이로 감싼다. 자식 높이 `%`에 넘길 `cb_height`
-- 테스트 8: `left_float_shortens_following_lines`, `right_float_reduces_line_end`, `two_left_floats_second_drops_down`, `two_wide_left_floats_second_drops_below`, `single_float_wider_than_cb_places_at_left`, `clear_both_drops_below_float`, `non_cleared_sibling_overlaps_float_band`, `float_does_not_advance_parent_height_no_regression_inflow`. 줄을 보는 처음 둘은 INLINE이 병합된 뒤 통과한다. 새로: 마진과 clearance, float 2,000개가 1초 안
-- 확인: `G clearm`, `G bfcfloat`, `G encl`(ORDER와 INLINE 뒤)
+- 내용: 오늘 `block.rs:907-1190`(세로쓰기와 재사용 갈래는 빼고), `:1200-1230` `beside_floats`; `margins::leading`에 clearance, `own_context` 상자, `min-height`(0이 아니면 위아래 마진이 통하지 않음), `takes_a_line`에 원자 상자와 `<br>`. `own_context` 상자는 float를 피해 놓이고 안의 float를 높이로 감싼다. 자식의 백분율 높이에 넘길 `cb_height`
+- 테스트 6: `two_left_floats_second_drops_down`, `two_wide_left_floats_second_drops_below`, `single_float_wider_than_cb_places_at_left`, `clear_both_drops_below_float`, `non_cleared_sibling_overlaps_float_band`, `float_does_not_advance_parent_height_no_regression_inflow`. 새로: 마진과 clearance, float 2,000개가 1초 안
+- 확인: `cargo test -p starfish_layout`
 
-**ORDER** (약 900줄) — 그리는 순서, 새 명령, 레이어, 이미지 저장소
+**ORDER** (약 850줄) — 그리는 순서, 새 명령, 레이어, 이미지 저장소
 - 소유: `crates/paint/src/{lib,display,raster,order,images}.rs`, `crates/engine/src/{lib,dump}.rs`
-- 의존: BASE, RASTER
-- 내용: 3.6절의 타입 전부와 `order.rs`. `PaintCmd`의 새 명령은 래스터까지 다 그린다(명령을 **내는** 것 가운데 그라디언트·둥근 모서리·그림자·마커는 FX, 장식은 DECO). 레이어, 이미지와 깨진 이미지, 인라인 `opacity`, 덤프의 새 줄. `engine`은 빈 `ImageStore`를 넘기고 `render`·`dump`의 인자를 3.8절대로 바꾼다. 스켈레톤을 먼저 병합한다
-- 테스트 10: `decimal_marker_emits_number_glyph`, `inline_block_paints_its_background`, `paint_order_inflow_then_float_then_positioned`, `inflow_only_display_list_unchanged`, `decoded_img_emits_imageblit`, `broken_img_emits_placeholder_border`, `opacity_brackets_subtree_with_push_pop`, `opacity_half_black_over_white_is_grey`, `nested_opacity_multiplies`, `solid_block_no_regression_after_migration`. 새로: `opacity` 안의 positioned, 레이어 한도, 512겹 `opacity`
-- 확인: 데모의 디스플레이 덤프가 M1 벡터와 같음; `G order`, `G opz`
+- 의존: BASE, RASTER, ATTR(시험 페이지의 `style=`)
+- 내용: 3.6절의 타입 전부와 `order.rs`. `PaintCmd`의 새 명령은 래스터까지 다 그린다(명령을 **내는** 것 가운데 그라디언트·둥근 모서리·그림자·마커는 FX, 장식은 DECO). 레이어와 투명한 인라인, 이미지와 깨진 이미지, 덤프의 새 줄. `engine`은 빈 `ImageStore`를 넘기고 `render`·`dump`의 인자를 3.8절대로 바꾼다. 스켈레톤을 먼저 병합한다
+- 테스트 7: `inline_block_paints_its_background`, `paint_order_inflow_then_float_then_positioned`, `inflow_only_display_list_unchanged`, `opacity_brackets_subtree_with_push_pop`, `opacity_half_black_over_white_is_grey`, `nested_opacity_multiplies`, `solid_block_no_regression_after_migration`. BASE의 임시 본문으로 충분한 것만이다. 새로: `opacity` 안의 positioned, 레이어 한도, 512겹 `opacity`, 투명한 인라인 안의 inline-block
+- 확인: 데모의 디스플레이 덤프가 M1 벡터와 같음; `G neg`; W3의 마지막이면 6.2절의 W3 페이지(INLINE, FLOAT도 같다)
 
 #### 웨이브 4
 
 **FIT** (약 900줄) — 내용 폭과 절대 위치
 - 소유: `crates/layout/src/{intrinsic,absolute}.rs`, `crates/layout/tests/{fit,position}.rs`
-- 의존: INLINE(`inline_widths`), FLOAT
+- 의존: INLINE(`inline_widths`, `replaced_size`), FLOAT, ORDER(게이트)
 - 내용: `content_widths`의 규칙
-  - 자식의 기여 = 자기 `width: <px>`이거나 그 내용 폭 + 테두리·패딩 + px 마진(auto와 `%`는 0). `Positioned`와 `Marker`는 0
+  - 자식의 기여 = `width_limits(style, None, pb)`의 크기나 내용 폭을 그 한도로 자른 것 + 테두리·패딩 + px 마진. 백분율은 크기도 한도도 마진도 없는 것으로 본다. `Positioned`와 `Marker`는 0
+  - 블록 수준 `Image`는 `replaced_size(.., None, None)`의 폭이 최소이자 최대다. `width`나 `max-width`가 백분율이면 최소는 0이다(`img { max-width: 100% }`가 좁은 상자에서 줄 수 있게. Chrome과 같고, starfish-rs는 `width: 100%`에서 틀림, 측정). 인라인 이미지도 같은 규칙으로 `inline_widths`가 센다
   - 최소 폭은 자식 중 최대. 최대 폭은 **붙어 있는 float를 더한다**: 왼쪽·오른쪽 합을 따로 두고, `clear`는 그쪽 합을 지우며, 인라인 내용과 자기 문맥을 갖는 블록은 합에 더하고, 보통 블록은 합과 비교해 큰 쪽. Chrome에서 확인한 아홉 가지 값: 70, 50, 80, 60, 40, 50, 46, 50, 40(6.2절 `floatsum`). 오늘의 starfish-rs는 더하지 않아 틀린다
   - row flex는 아이템의 합 + gap(최소 폭은 `nowrap`일 때만 합), column은 최대
-  - `layout_absolutes`: 오늘 `block.rs:1416-1690`에서 anchor·ratio·static_align을 뺀 것. 기준은 가장 가까운 위치 지정된 상자의 패딩 상자, `fixed`는 `viewport`
+  - `layout_absolutes`: 오늘 `block.rs:1416-1690`에서 anchor와 ratio를 뺀 것. 정적 위치는 약속 6의 `static_align`으로. 기준은 가장 가까운 위치 지정된 상자의 패딩 상자, `fixed`는 `viewport`
 - 테스트 3: `absolute_within_relative_parent`, `absolute_no_positioned_ancestor_uses_viewport`, `fixed_positioned_against_viewport`. 새로: 위 아홉 값, `inset: 0`에 해당하는 네 변, auto 마진, 정적 위치 네 가지, absolute 안의 absolute
-- 확인: `G e2m2`, `G floatsum`(Chrome 기준 골든), `G abs1`, `G abs2`, `G ibpct`
+- 확인: `G e2m2`와 6.2절에서 FIT이 여는 페이지
 
 **PNG** (약 700줄) — PNG 디코더
 - 소유: `crates/png/**`
-- 의존: INFLATE
+- 의존: INFLATE, TOOL(벡터)
 - 내용: 3.7절
 - 새 테스트: 색 유형과 깊이의 유효한 조합 15가지 × 인터레이스 여부, 필터 0~4, `tRNS` 세 종류, 나뉜 `IDAT`, 자기가 만든 파일(`encode_rgba8`)의 왕복, 6.3절의 깨진 파일
 - 확인: `cargo test -p starfish_png`; `tool/rattle.sh test png`
 
-**EFFECTS** (약 450줄) — 그라디언트·모서리·그림자·투명도의 파싱
+**EFFECTS** (약 400줄) — 그라디언트·모서리·그림자의 파싱
 - 소유: `crates/style/src/effects.rs`, `crates/style/tests/effects.rs`
-- 의존: STYLE, ATTR(`parse_components`)
-- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그 밖의 것(`url()`, 위치, 반복)이 섞이면 색만 취한다(M1의 동작). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 선언을 버린다. `box-shadow`의 기본색은 `color`이므로 cascade 끝에서 정한다
-- 테스트 9: `gradient_to_right_two_stops`, `gradient_angle_deg`, `gradient_default_direction_to_bottom`, `gradient_with_rgba_and_percent_stops`, `background_solid_no_regression`, `border_radius_shorthand_forms`, `box_shadow_forms`, `opacity_clamps`, `visual_effects_not_inherited`
+- 의존: STYLE(갈고리), ATTR(`parse_components`)
+- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그 밖의 것(`url()`, 위치, 반복)이 섞이면 색만 취한다(M1의 동작). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 선언을 버린다. `box-shadow`의 기본색은 `finish`에서
+- 테스트 8: `gradient_to_right_two_stops`, `gradient_angle_deg`, `gradient_default_direction_to_bottom`, `gradient_with_rgba_and_percent_stops`, `background_solid_no_regression`, `border_radius_shorthand_forms`, `box_shadow_forms`, `visual_effects_not_inherited`
 - 확인: `cargo test -p starfish_style`
 
 #### 웨이브 5
 
 **FLEX** (약 950줄) — flexbox. 임계 경로의 끝
 - 소유: `crates/layout/src/flex.rs`, `crates/layout/tests/flex.rs`
-- 의존: FIT, INLINE
-- 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, min/max, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 3.4절의 약속 4
-- 테스트 22: `flex_three_items_split_equally`, `flex_three_items_split_with_gap`, `flex_grow_1_vs_2`, `flex_shrink_proportional`, `flex_shrink_zero_keeps_size`, `justify_content_center`, `justify_content_space_between`, `justify_content_space_around`, `justify_content_space_evenly`, `align_items_center_cross`, `align_items_stretch_default`, `align_self_override`, `flex_direction_column_stacks`, `flex_direction_row_reverse`, `flex_direction_column_reverse_auto_height`, `flex_direction_column_reverse_explicit_height`, `flex_direction_row_reverse_unaffected`, `flex_wrap_second_line`, `nested_flex`, `flex_basis_explicit_vs_auto`, `inline_flex_lays_out_children`, `flex_no_regression_normal_block`. 새로: 자동 최소 크기, auto 마진, 512겹 중첩이 2초 안(두 빌드)
-- 확인: `G e2m3`, 6.2절의 flex 페이지 아홉 개
+- 의존: FIT, INLINE, ORDER(게이트)
+- 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 재고 놓는 순서는 원본이 아니라 3.4절의 약속 2를 따른다. 자동 최소 크기는 row에서 `content_widths`의 최소, column에서 `measure`의 높이이고 어느 쪽도 지정한 크기를 넘지 않는다(`min-*`이 `auto`일 때만). 절대 위치 자식의 `static_align`
+- 테스트 22: `flex_three_items_split_equally`, `flex_three_items_split_with_gap`, `flex_grow_1_vs_2`, `flex_shrink_proportional`, `flex_shrink_zero_keeps_size`, `justify_content_center`, `justify_content_space_between`, `justify_content_space_around`, `justify_content_space_evenly`, `align_items_center_cross`, `align_items_stretch_default`, `align_self_override`, `flex_direction_column_stacks`, `flex_direction_row_reverse`, `flex_direction_column_reverse_auto_height`, `flex_direction_column_reverse_explicit_height`, `flex_direction_row_reverse_unaffected`, `flex_wrap_second_line`, `nested_flex`, `flex_basis_explicit_vs_auto`, `inline_flex_lays_out_children`, `flex_no_regression_normal_block`. 새로: 자동 최소 크기(높이 100px 안의 `height: 200px` 둘이 50px씩), auto 마진, 한도에 걸린 아이템, 6.4절의 깊은 페이지(두 빌드)
+- 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 
-**FX** (약 700줄) — 배경·모서리·그림자·마커를 명령으로
+**FX** (약 750줄) — 배경·모서리·그림자·마커를 명령으로
 - 소유: `crates/paint/src/{display,effects,raster,lib}.rs`
 - 의존: ORDER, EFFECTS, INLINE
 - 내용: 3.6절의 "상자 하나", "마커", 각도 → 방향, 그라디언트의 위치 풀기(오늘 `paint/src/gradient.rs:23-45`)
-- 테스트 13: `marker_emits_bullet_glyph`(바꿈), `gradient_div_emits_gradient_rect_not_fillrect_bg`, `box_shadow_emitted_before_background`, `rounded_bg_emits_fillrect_with_radius`, `gradient_to_bottom_varies_top_to_bottom`, `gradient_to_right_varies_left_to_right`, `rounded_corner_is_background_through`, `box_shadow_paints_dark_pixels_at_offset`, `box_shadow_blur_is_a_gradient`, `rounded_border_no_bg_interior_is_canvas`, `rounded_border_opaque_bg_interior_is_bg`, `thick_border_on_small_box_no_panic`, `huge_box_shadow_blur_does_not_panic`. 새로: `sin_cos` 표(0, 45, 90, 180, 270, 음수, 1e9)
-- 확인: `G e2m5`, `G radius`, `G gradcanvas`
+- 테스트 14: `marker_emits_bullet_glyph`(바꿈), `decimal_marker_emits_number_glyph`, `gradient_div_emits_gradient_rect_not_fillrect_bg`, `box_shadow_emitted_before_background`, `rounded_bg_emits_fillrect_with_radius`, `gradient_to_bottom_varies_top_to_bottom`, `gradient_to_right_varies_left_to_right`, `rounded_corner_is_background_through`, `box_shadow_paints_dark_pixels_at_offset`, `box_shadow_blur_is_a_gradient`, `rounded_border_no_bg_interior_is_canvas`, `rounded_border_opaque_bg_interior_is_bg`, `thick_border_on_small_box_no_panic`, `huge_box_shadow_blur_does_not_panic`. 새로: `sin_cos` 표(0, 45, 90, 180, 270, 음수, 1e9)
+- 확인: `G e2m5`와 6.2절에서 FX가 여는 페이지
 
 **JPEG-A** (약 950줄) — baseline
 - 소유: `crates/jpeg/**`
-- 의존: 없음(벡터는 TOOL)
+- 의존: TOOL(벡터)
 - 내용: 표식, 허프만, IDCT, 업샘플링, 색 변환, 재시작 표식, 1·3·4 성분. progressive는 `Unsupported`
 - 새 테스트: 6.3절의 baseline 벡터, 깨진 파일
 - 확인: `cargo test -p starfish_jpeg`; `tool/rattle.sh test jpeg`
@@ -865,17 +958,17 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 
 **DECO** (약 500줄) — 글자 장식
 - 소유: `crates/paint/src/{decoration,display,lib}.rs`, `crates/font/src/lib.rs`
-- 의존: FX(같은 `display.rs`), INLINE(`trail`)
+- 의존: FX(같은 `display.rs`), INLINE(`trail`), FIT(게이트)
 - 내용: 3.6절의 "글자", 3.5절의 `glyph_outline`. 획 피하기는 평탄화한 윤곽이 선의 띠와 만나는 구간(오늘 `decoration.rs`의 `crossing`)
 - 테스트 3: `underline_emits_fillrect_below_baseline`, `combined_decoration_emits_three_rects`, `marker_is_not_decorated`(둘은 바꿈). 새로: `g`·`p`·`j`에서 끊김, 부모의 큰 글자, 상자 둘의 겹침
 - 확인: `G e2m1`, `G deco`
 
-**IMAGES** (약 500줄) — 파일에서 화면까지
+**IMAGES** (약 550줄) — 파일에서 화면까지
 - 소유: `crates/engine/**`, `crates/cli/src/main.rs`, `NOTICE`
-- 의존: PNG, JPEG-A, ORDER, INLINE
+- 의존: PNG, JPEG-A, ORDER, FIT
 - 내용: 3.8절
-- 테스트 10: `decodes_2x2_png`, `missing_file_is_none_and_cached`, `non_image_file_is_none`, `resolve_relative_and_absolute`(바꿈), `intrinsic_size_via_trait`, `img_upscaled_pixels_match_source`, `broken_img_render_does_not_panic`, `img_huge_attr_render_does_not_hang`, `img_inf_attr_falls_back_to_intrinsic`, `img_intrinsic_render_height_grows`. 새로: 같은 `src` 1,000개가 한 번만 디코드됨, `/dev/zero`, 폴더, FIFO, 한도 셋
-- 확인: `G e2m4`; `G images`
+- 테스트 12: `decoded_img_emits_imageblit`, `broken_img_emits_placeholder_border`(둘은 `crates/engine`의 덤프로 본다), `decodes_2x2_png`, `missing_file_is_none_and_cached`, `non_image_file_is_none`, `resolve_relative_and_absolute`(바꿈), `intrinsic_size_via_trait`, `img_upscaled_pixels_match_source`, `broken_img_render_does_not_panic`, `img_huge_attr_render_does_not_hang`, `img_inf_attr_falls_back_to_intrinsic`, `img_intrinsic_render_height_grows`. 새로: 같은 `src` 1,000개가 한 번만 디코드됨, `/dev/zero`, `/proc/self/pagemap`, 폴더, FIFO, 한도 넷, 깨진 이미지도 한도에 듦
+- 확인: `G e2m4`, `G images`, `G boximg`, `G opinl`
 
 **JPEG-B** (약 450줄) — progressive
 - 소유: `crates/jpeg/**`
@@ -892,13 +985,13 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 
 | 파일 | 순서 |
 |---|---|
-| `style/src/lib.rs` | STYLE → ATTR |
-| `style/src/effects.rs` | STYLE(틀) → EFFECTS |
+| `style/src/{lib,cascade,ua}.rs` | STYLE → ATTR |
+| `style/src/effects.rs` | STYLE(틀과 갈고리) → EFFECTS |
 | `layout/src/{inline,replaced}.rs` | BASE(틀) → INLINE |
-| `layout/src/{block,margins,float}.rs` | BASE → FLOAT |
+| `layout/src/{block,margins}.rs` | BASE → FLOAT |
 | `layout/src/{intrinsic,absolute}.rs` | BASE(틀) → FIT |
 | `layout/src/flex.rs` | BASE(틀) → FLEX |
-| `layout/src/{lib,boxtree}.rs` | STYLE(`match` 갈래 하나) → BASE. 그 뒤로 고치지 않는다 |
+| `layout/src/{lib,boxtree,float,sizes}.rs` | STYLE(`boxtree`의 `match` 갈래 하나) → BASE. 그 뒤로 고치지 않는다 |
 | `paint/src/display.rs` | BASE(호출부) → ORDER → FX → DECO |
 | `paint/src/lib.rs` | BASE(호출부) → ORDER → FX → DECO (`mod` 줄과 테스트 도우미) |
 | `paint/src/raster.rs` | ORDER → FX |
@@ -912,41 +1005,51 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 
 | 웨이브 | 패키지 | 시작 조건 |
 |---|---|---|
-| 0 | PR #12, #13 병합 | – |
+| 0 | PR #12 병합 | – |
 | 1 | STYLE, RASTER, TOOL | 웨이브 0 |
-| 2 | BASE, ATTR, INFLATE | STYLE (INFLATE는 아무 때나) |
-| 3 | INLINE, FLOAT, ORDER | BASE의 스켈레톤; ORDER는 RASTER도 |
-| 4 | FIT, PNG, EFFECTS | INLINE·FLOAT; INFLATE; ATTR |
-| 5 | FLEX, FX, JPEG-A | FIT; ORDER·EFFECTS; – |
-| 6 | DECO, IMAGES, JPEG-B | FX; PNG·JPEG-A·ORDER; JPEG-A |
+| 2 | BASE, ATTR, INFLATE | STYLE; STYLE·TOOL; TOOL |
+| 3 | INLINE, FLOAT, ORDER | BASE의 스켈레톤과 ATTR; BASE; BASE·RASTER·ATTR |
+| 4 | FIT, PNG, EFFECTS | INLINE·FLOAT·ORDER; INFLATE; ATTR |
+| 5 | FLEX, FX, JPEG-A | FIT; ORDER·EFFECTS·INLINE; TOOL |
+| 6 | DECO, IMAGES, JPEG-B | FX·FIT; PNG·JPEG-A·FIT; JPEG-A |
 | 7 | V-M2 | 전부 |
 
-패키지 18개, 약 13,500줄(테스트와 페이지 포함), 동시에 셋까지. 웨이브는 장벽이 아니다: 의존이 병합되고 자리가 비면 다음 것을 시작한다. 이음매가 없는 INFLATE, PNG, JPEG-A, JPEG-B는 빈자리를 메우는 데 쓴다.
+패키지 18개, 약 13,500줄(테스트와 페이지 포함), 동시에 셋까지. 웨이브는 장벽이 아니다: 의존이 병합되고 자리가 비면 다음 것을 시작한다. 레이아웃과 상관없는 INFLATE, PNG, JPEG-A, JPEG-B는 빈자리를 메우는 데 쓴다.
 
 ```
 STYLE ─► BASE ─► INLINE ─► FIT ─► FLEX ─────────────► V-M2
-            └──► FLOAT ─┘                              ▲
-            └──► ORDER ──────► FX ─► DECO ─────────────┤
-RASTER ─────────┘   ATTR ─► EFFECTS ─┘                  │
-INFLATE ─► PNG ─┬─► IMAGES ────────────────────────────┘
-JPEG-A ─────────┘   (+ ORDER, INLINE)    JPEG-A ─► JPEG-B
+  │         ├──► FLOAT ─┤                              ▲
+  │         └──► ORDER ─┴────► FX ─► DECO ─────────────┤
+  └► ATTR ─► (INLINE, ORDER) ─► EFFECTS ┘               │
+RASTER ─► ORDER                                        │
+TOOL ─► INFLATE ─► PNG ─┬─► IMAGES ────────────────────┘
+TOOL ─► JPEG-A ─────────┘   (+ FIT)      JPEG-A ─► JPEG-B
 ```
 
-임계 경로는 STYLE → BASE → INLINE → FIT → FLEX의 다섯이다(약 4,750줄). 여섯 번째 웨이브가 있는 것은 `display.rs`를 ORDER → FX → DECO가 차례로 고치기 때문이다. 가장 위험한 것은 BASE다: 다섯 패키지가 그 이음매를 기다린다.
+임계 경로는 STYLE → BASE → INLINE → FIT → FLEX의 다섯이다(약 4,850줄). 여섯 번째 웨이브가 있는 것은 `display.rs`를 ORDER → FX → DECO가 차례로 고치기 때문이다. 가장 위험한 것은 BASE다: 여섯 패키지(INLINE, FLOAT, ORDER, FIT, FLEX, FX)가 그 이음매 위에 선다.
 
 ## 6. 검증
 
 ### 6.1 통과 조건
 
-PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 지킬 수 없다. 정확한 넓이와 starfish-rs(tiny-skia의 4×4 표본)를 비교하면 모서리 넷짜리 상자 하나에서 100~200픽셀이 2를 넘고 최대 30이다. 그런데 starfish-rs와 Chrome도 서로 그만큼(최대 63) 다르다(측정). tiny-skia의 표본 방식을 약 900줄로 옮기는 대신 조건을 이렇게 정한다.
+PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 지킬 수 없다. 정확한 넓이와 starfish-rs(tiny-skia의 4×4 표본)를 비교하면 모서리 넷짜리 상자 하나에서 100~200픽셀이 2를 넘고 최대 30이다. 그런데 starfish-rs와 Chrome도 서로 그만큼(최대 63) 다르다(측정). tiny-skia의 표본 방식을 약 900줄로 옮기는 대신 조건을 이렇게 정한다. **모서리 한도**는 페이지의 둥근 모서리마다(고리는 안팎을 따로) `1.5 * r + 10`을 더한 것이다(`r`은 큰 쪽 반지름, 축소한 뒤). 화면의 비율로 정하면 작은 페이지에서 지킬 수 없다: `radius`는 정확한 넓이로도 0.86 %다.
 
 | 페이지 | 조건(골든과 비교, `pngdiff.py`) | 디스플레이 덤프 |
 |---|---|---|
 | `e2m2`, `e2m3`, 텍스트와 사각형뿐인 페이지 | 다른 픽셀 0 | 벡터와 같음 |
 | `e2m1` | 마커 점 셋(`39,134`~`43,138`, `39,153`~`43,157`, `39,172`~`43,176`) 밖은 0 | 같음 |
 | `e2m4` | 다른 픽셀 0. 안 되면 이미지 안에서만 채널 차 ≤ 1 | 같음 |
-| `e2m5`, 둥근 모서리·그라디언트·그림자 페이지 | 채널 차 > 2인 픽셀 ≤ 0.25 %, 최대 40 | 같음 |
+| `e2m5`, 둥근 모서리·그라디언트·그림자 페이지 | 채널 차 > 2인 픽셀 ≤ 모서리 한도, 최대 48 | 같음 |
+| Chrome에서 만든 골든(6.2절) | 다른 픽셀 0. `boximg`는 이미지 안에서만 채널 차 ≤ 16 | 비교하지 않음 |
 | M1의 데모 | 다른 픽셀 0 | 같음 |
+
+3.5절의 식을 그대로 옮긴 모의 계산과 골든을 비교한 값(측정, 글자 제외):
+
+| 페이지 | 모서리 한도 | 채널 차 > 2인 픽셀 | 최대 |
+|---|---:|---:|---:|
+| `e2m5` | 480 | 218 | 21 |
+| `radius` | 717 | 513 | 39 |
+| 각진 상자의 흐린 그림자 | 0 | 0 | 0 |
 
 두 빌드는 모든 페이지에서 덤프와 PNG가 바이트까지 같아야 한다(`diff-builds.sh`). 덤프가 벡터와 다른데 그림이 통과하면 통과가 아니다.
 
@@ -954,22 +1057,38 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 
 `tool/chrome-diff.sh <이름>…`: `google-chrome --headless=new --screenshot`(창 크기 = 골든 크기, 배율 1)으로 찍어 골든과 우리 그림을 각각 비교한다. 배치 페이지의 글자는 투명하게 해서 글자 윤곽의 차이를 뺀다. CI가 아니라 V-M2와 "레퍼런스가 틀렸다"고 주장하는 PR에서 쓴다.
 
-`tests/fixtures/m2/`의 페이지. 이 계획이 쓴 사본이 `/home/bwikbs/.cache/rattle-review/m2-plan/img/pr/`에 있다(`gen.py`). TOOL이 거기서 가져와 저장소에 둔다.
+`tests/fixtures/m2/`의 페이지. 이 계획이 쓴 사본이 `/home/bwikbs/.cache/rattle-review/m2-plan/img/pr/*.html`에 있다. TOOL이 거기서 가져와 저장소에 둔다.
 
-| 무리 | 이름 | starfish-rs(8866dd1)와 Chrome |
-|---|---|---|
-| float | `clearm`, `bfcfloat`, `inlfloat`, `encl` | 같음 |
-| | `floatsum`, `floatsum2` | **starfish-rs가 틀림**: shrink-to-fit에서 float를 더하지 않아 아래로 떨어진다. 골든을 Chrome에서 만든다 |
-| 인라인 | `ib`, `ibpct`, `strut`, `rel` | 같음 |
-| | `inlrel` | 조금 다름. 우리는 둘 다와 다르다(1.2절). 게이트에서 뺀다 |
-| 위치 | `abs1`, `abs2`, `fixed` | 같음(`fixed`는 창 높이 = 폭 × 0.75로 찍어 위 300행을 비교) |
-| flex | `flexbase`, `flexshrink`, `flexcol`, `flexwrap`, `flexauto`, `flexbl`, `flexnest`, `flexabs`, `flexfloat` | 같음 |
-| 순서 | `order`, `opz` | 같음 |
-| 목록·UA | `marker`, `quote` | 상자는 같고 글자 윤곽만 다름. `quote`에서 `<pre>`(고정폭 글꼴)와 `<hr>`(입체 테두리)는 지우고 쓴다 |
-| 그리기 | `radius`, `gradcanvas` | 모서리의 안티에일리어싱만 다름 |
-| | `shad`, `grad` | 1.2절에서 뺀 값(그림자 둘, `inset`, 중간점, `url()`)을 지우고 쓴다. 흐린 그림자는 최대 6(둥근 상자 23) 다르다 |
-| 글자 장식 | `deco` | 거의 같음. inline-block 옆 공백만 다르므로 그것을 지우고 쓴다 |
-| 배경 | `bgpx`, `neg` | `neg`(1px보다 좁고 음수 자리)는 **starfish-rs가 틀림**. 골든을 Chrome에서 만든다 |
+`style=`를 쓰므로 모두 ATTR 뒤에 열린다. "여는 패키지"는 그 페이지가 기대는 것 가운데 마지막이고, `W3`은 INLINE, FLOAT, ORDER 가운데 마지막으로 병합되는 PR이다.
+
+| 무리 | 이름 | 여는 패키지 | starfish-rs(8866dd1)와 Chrome |
+|---|---|---|---|
+| float | `clearm` | W3 | 같음 |
+| | `inlfloat`, `encl` | FIT | 같음 |
+| | `bfcfloat` | FLEX | 같음 |
+| | `floatclear` | W3 | **starfish-rs가 틀림**: `clear: left`인 float가 앞의 float 옆에 남는다. Chrome 골든 |
+| | `floatsum`, `floatsum2` | FIT | **starfish-rs가 틀림**: shrink-to-fit에서 float를 더하지 않아 아래로 떨어진다. Chrome 골든 |
+| 크기 | `boxsize` | FIT | 같음(차이 0) |
+| | `boxflex` | FLEX | 같음(차이 0) |
+| 인라인 | `strut`, `rel`, `brclear` | W3, W3, FIT | 같음 |
+| | `ib`, `ibpct` | FIT | 같음 |
+| | `emptyinl` | W3 | **starfish-rs가 틀림**: 내용 없는 인라인이 줄 높이에서 빠진다. Chrome 골든 |
+| | `inlrel` | – | 조금 다름. 우리는 둘 다와 다르다(1.2절). 게이트에서 뺀다 |
+| 위치 | `abs1`, `abs2`, `fixed` | FIT | 같음(`fixed`는 창 높이 = 폭 × 0.75로 찍어 위 300행을 비교) |
+| flex | `flexbase`, `flexshrink`, `flexcol`, `flexwrap`, `flexauto`, `flexbl`, `flexnest`, `flexabs`, `flexfloat` | FLEX | 같음 |
+| 순서 | `order` | W3 | 같음 |
+| | `opz` | FIT | 같음 |
+| 목록·UA | `marker` | FX | 상자는 같고 글자 윤곽만 다름 |
+| | `quote` | ATTR | 위와 같음. `<pre>`(고정폭 글꼴)와 `<hr>`(입체 테두리)는 지우고 쓴다 |
+| 그리기 | `radius`, `gradcanvas` | FX | 모서리의 안티에일리어싱만 다름 |
+| | `shad`, `grad` | FX | 1.2절에서 뺀 값(그림자 둘, `inset`, 중간점, `url()`)을 지우고 쓴다. 흐린 그림자는 최대 6(둥근 상자 23) 다르다 |
+| 글자 장식 | `deco` | DECO | 거의 같음. inline-block 옆 공백만 다르므로 그것을 지우고 쓴다 |
+| 이미지 | `boximg` | IMAGES | **starfish-rs가 틀림**: `width: 100%`인 이미지가 float를 가득 채운다. Chrome 골든 |
+| | `opinl` | IMAGES | **starfish-rs가 틀림**: 투명한 인라인 안의 이미지와 inline-block이 불투명하다. Chrome 골든 |
+| 배경 | `bgpx` | FIT | 같음 |
+| | `neg` | ORDER | 1px보다 좁고 음수 자리. **starfish-rs가 틀림**. Chrome 골든 |
+
+Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디스플레이 벡터는 없다.
 
 앞으로 "레퍼런스가 틀렸다"고 판정하는 기준: 명세가 정한 동작이고 Chrome이 명세를 따르며 PR 설명에 두 그림이 있을 때. 그 밖에는 starfish-rs를 따른다. 축소한 이미지의 필터는 Chrome과 크게 다르지만(최대 120) 명세가 정하지 않으므로 starfish-rs를 따른다. M1에서 이미 다르게 정한 것(음수의 .5를 위로, 길 잃은 `}`)은 유지한다.
 
@@ -985,9 +1104,9 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 
 | 한도 | 값 | 넘으면 |
 |---|---|---|
-| 파일 크기 | 64 MiB, 보통 파일만 | 깨진 이미지 |
+| 파일 크기 | 64 MiB, 보통 파일만. 읽는 양을 `take`로 자른다 | 깨진 이미지 |
 | 이미지 하나 | 40,000,000픽셀(RGBA 160 MB). 할당 전에 머리말로 검사 | `TooLarge` |
-| 한 페이지의 합 | 100,000,000픽셀. 문서 순서로 센다 | 그 뒤 이미지는 깨짐 |
+| 한 페이지의 합 | 디코드를 시도한 100,000,000픽셀과 읽은 256 MiB. 문서 순서로, 실패한 것도 센다 | 그 뒤 이미지는 깨짐 |
 | inflate 출력 | 행 크기로 계산한 정확한 바이트 수 | 거기서 멈추고 그 앞까지 씀 |
 | 허프만 부호 | 15비트(PNG), 16비트(JPEG). 넘치는 표는 거부 | 깨진 데이터 |
 | JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
@@ -1002,23 +1121,26 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 |---|---:|---:|
 | `e2m1`~`e2m5` 각각 | 0.5초 | 100 MB |
 | 요소 1만 개(float, inline-block, flex 아이템을 섞음) | 2초 | 300 MB |
-| flex 512겹, inline-block 512겹, `absolute` 512겹 | 2초 | 200 MB |
+| 512겹: row flex, column flex, **`flex-wrap: wrap` column**, 가운데 맞춘 column과 row의 교대(아이템 1개와 3개씩), inline-block, `absolute`, 글자 옆 float | 각 2초 | 200 MB |
+| 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
 | `blur` 100px 그림자 1,000개, 800 × 600 | 10초 | 100 MB |
 | 40 Mpx PNG 하나, 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
 | 100 Mpx 어치 이미지 | 15초 | 1.3 GB |
 
+starfish-rs는 줄바꿈하는 column 20겹과 글자 옆 float 24겹에서 20초를 넘긴다(측정). 여기서는 `Pass`의 규칙이 막으므로 캐시를 더해 통과시키는 것은 고친 것이 아니다.
+
 재귀가 깊어지는 곳(`layout_block` → flex → `layout_block`)은 스택이 넘치면 메시지 없이 죽는다(toolchain.md 3.5). 512겹 시험을 Rattle의 기본 빌드로도 돌린다.
 
 ### 6.5 방언
 
-이 계획이 쓰는 구문은 작은 프로그램으로 시험했고 두 컴파일러의 출력이 같았다(측정): 제네릭 필드를 빌린 문맥 구조체와 `&mut` 재귀, `Option<Rc<구조체>>`의 `as_deref`, 비트 집합의 연관 상수, `const`에서 만든 지그재그 표, `u64` 비트 버퍼, `std::array::from_fn`, `f32::total_cmp`, `BTreeMap::entry`, 레이어 스택의 `last_mut`, `Path::parent`·`join`, `fs::metadata`, `Read::take`. 새로 피할 것은 `sin`·`cos`(3.6절)뿐이고 `dyn`, `HashMap`, `RefCell` 금지는 그대로다. 그래서 `ImageSource`를 트레이트 대신 `ImageSizes` 값으로, 캐시를 `BoxTree::memo`로 바꿨다.
+이 계획이 쓰는 구문은 작은 프로그램으로 시험했고 두 컴파일러의 출력이 같았다(측정): 제네릭 필드를 빌린 문맥 구조체와 `&mut` 재귀, `Option<Rc<구조체>>`의 `as_deref`, 비트 집합의 연관 상수, `const`에서 만든 지그재그 표, `u64` 비트 버퍼, `std::array::from_fn`, `f32::total_cmp`, `BTreeMap::entry`, 레이어 스택의 `last_mut`, `Path::parent`·`join`, `fs::metadata`, `Read::take`, `debug_assert!`. 새로 피할 것은 `sin`·`cos`(3.6절)뿐이고 `dyn`, `HashMap`, `RefCell` 금지는 그대로다. 그래서 `ImageSource`를 트레이트 대신 `ImageSizes` 값으로, 캐시를 `BoxTree::memo`로 바꿨다.
 
 ## 7. 위험과 결정
 
 ### 7.1 소유자가 정할 것
 
-1. **starfish-rs의 M2에 없지만 흔한 것을 넣을지** (기본: 넣지 않고 M2 다음의 첫 묶음으로). 실제 페이지에서 가장 눈에 띄는 것은 인라인 요소의 배경·테두리·패딩(`<span class="badge">`), `box-sizing: border-box`, `max-width`, `overflow: hidden`이다. 넣는다면 인라인 상자가 약 700줄, 나머지가 합쳐 약 600줄이고 INLINE과 BASE의 이음매가 바뀌므로 **웨이브 2 전에** 정해야 한다.
+1. **인라인 요소의 배경·테두리·패딩과 `overflow`를 M2에 넣을지.** 기본은 빼고 M2 다음의 첫 묶음으로 한다. 넣으려면 **웨이브 2 전에** 정해야 한다(INLINE과 ORDER가 각각 두 패키지로 나뉜다, 약 700줄과 200줄). `box-sizing`과 최소·최대 크기는 넣는 것으로 바꿨다: 약 200줄이고, 폭과 높이를 푸는 곳이 `sizes.rs` 하나라 나중에 넣으면 BASE, INLINE, FIT, FLEX를 모두 다시 열어야 한다. 이것도 웨이브 2 전에는 되돌릴 수 있다.
 2. **안티에일리어싱의 통과 조건** (기본: 6.1절). 픽셀까지 같게 하려면 tiny-skia(BSD-3)의 경로 래스터를 옮겨야 하고, 그래도 Chrome과의 거리는 줄지 않는다.
 3. **페이지가 읽을 수 있는 이미지 경로** (기본: starfish-rs처럼 절대 경로와 `..`을 허용하고 보통 파일만 읽는다). 믿을 수 없는 HTML을 다룰 계획이면 문서의 폴더 안으로 제한하는 편이 낫다. 두 줄 차이다.
 
@@ -1026,7 +1148,10 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 
 ### 7.2 위험
 
-- **BASE의 이음매가 틀리면 다섯 패키지가 멈춘다.** 그래서 스켈레톤을 먼저 병합하고 임시 본문으로 M1의 테스트를 통과시킨다. 이음매를 바꾸는 PR은 이 문서의 3.4절을 같이 고친다.
+- **BASE의 이음매가 틀리면 여섯 패키지가 멈춘다.** 그래서 스켈레톤을 먼저 병합하고 임시 본문으로 M1의 테스트를 통과시킨다. 이음매를 바꾸는 PR은 이 문서의 3.4절을 같이 고친다.
+- **뒤로 미룬 것이 다시 쓰기를 부르지 않게 하는 준비.** 지금 쓰이는 것만 코드에 둔다: `own_context()` 한 곳(`overflow: hidden`이 조건 하나로 들어간다), 그리는 모든 메서드가 따르는 `Pixmap::clip()`과 `Mask::new`의 `clip`(지금은 레이어의 영역이고, 나중에 좁히는 메서드 하나면 `overflow`가 된다), 수집 단계의 여는 항목(빈 인라인의 줄 높이). 다음은 M2에서 죽은 코드가 되므로 적어만 둔다.
+  - 인라인 상자를 그리려면 닫는 항목을 더하고, 여는 항목과 닫는 항목의 폭을 패딩·테두리로 하고, 줄마다 걸친 요소의 `InlineBox` 조각을 `LineBox`의 자식으로 남긴다. 조각은 **그릴 것이 있는 요소만**, 줄을 만들 때 DOM의 조상에서 만든다. 상자 생성에서 쪼개진 조각을 모두 감싸면 내용이 있는 것만 남겨도 깊이 × 글자 묶음만큼 생긴다(PR #2가 없앤 비용).
+  - 쪼개진 인라인의 첫 조각과 마지막 조각(왼쪽·오른쪽 테두리가 있는 곳)은 그때 표시를 더해야 안다.
 - **마진 상쇄와 float가 만나는 곳**이 레이아웃에서 가장 틀리기 쉽다. starfish-rs의 이 부분은 여러 번 고쳐진 코드다. FLOAT는 새로 설계하지 말고 오늘의 순서를 그대로 옮긴다.
 - **그림자의 비용은 상자 수 × 페이지 크기다.** 6.4절의 시험을 넘는 페이지는 막지 않는다(M1의 글리프와 달리 화면 안의 일이다).
 - `render`와 `layout`의 인자가 바뀌어 M1 테스트의 호출 70여 곳이 바뀐다. BASE와 ORDER의 PR에서 호출 말고 기대값이 바뀌었는지를 리뷰어가 본다.
