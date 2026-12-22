@@ -1,153 +1,257 @@
-// Ported from starfish-rs crates/layout/src/block.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! Block layout: width, position, children, height. Margin collapsing is that of
-//! starfish-rs 8866dd1 without floats and clearance.
+// Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
+//! Block layout: width, position, children, height.
 
-use starfish_style::{ComputedStyle, Length, StyledTree};
+use starfish_style::{BoxSizing, ComputedStyle, Length};
 
-use crate::boxtree::{BoxId, BoxTree, style_of};
+use crate::Cx;
+use crate::absolute::move_relative;
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of, translate};
 use crate::dimensions::Dimensions;
+use crate::flex::layout_flex;
+use crate::float::{FloatContext, place_out_of_flow};
 use crate::inline::layout_inline;
+use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
+use crate::replaced::replaced_size;
+use crate::sizes::{Limits, edges, height_limits, width_limits};
 
-/// Resolve a `Length` against the containing-block width. `Auto` → `None`.
-pub(crate) fn resolve(len: Length, cb_width: f32) -> Option<f32> {
-    match len {
-        Length::Px(v) => Some(v),
-        Length::Percent(p) => Some(p / 100.0 * cb_width),
-        Length::Auto => None,
+/// The two modes of layout. **Each box is placed exactly once**, by the `Place` of its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Pass {
+    #[default]
+    Place,
+    /// Only sizes and baselines. Makes no box, changes no `children`, and flex containers do not
+    /// place their items. It writes `dimensions`, but only their sizes mean something, and only
+    /// until the next `Measure` or `Place` writes them anew.
+    Measure,
+    /// As `Measure`, but without the `height`, `min-height` and `max-height` of this box. Its
+    /// children get `Measure`.
+    MeasureContent,
+}
+
+impl Pass {
+    /// The mode of the children.
+    pub(crate) fn inside(self) -> Pass {
+        match self {
+            Pass::Place => Pass::Place,
+            Pass::Measure | Pass::MeasureContent => Pass::Measure,
+        }
     }
 }
 
-/// Resolve a `Length` used as a definite value (`Auto` → 0).
-pub(crate) fn resolve_or_zero(len: Length, cb_width: f32) -> f32 {
-    resolve(len, cb_width).unwrap_or(0.0)
+/// What the caller of `layout_block` knows. `Given::default()` places a box with a formatting
+/// context of its own whose containing block has no known height.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Given {
+    pub pass: Pass,
+    /// The content width in place of `width` (shrink-to-fit, flex), within its limits. Who gives it
+    /// decides where the box is, so the horizontal margins are those specified, `auto` as 0.
+    pub width: Option<f32>,
+    /// The content height in place of `height`. Percentages inside see it as a known height.
+    pub height: Option<f32>,
+    /// The height of the containing block, which percentages are of. Unknown (`auto`) is `None`.
+    pub cb_height: Option<f32>,
+    /// The margins that meet at the top edge. `None` for a box with a formatting context of its
+    /// own, which then has its own floats in place of `floats`.
+    pub meet: Option<Strut>,
 }
 
-/// Lay out a block-level box (`BlockContainer` / `AnonymousBlock`) within its
-/// containing block's content geometry. `meet`: all margins that meet at the
-/// top edge, or `None` if the box's margins do not collapse with those of its
-/// children (the root). Returns the margins that meet at the bottom edge.
+/// What layout finds that is not in `dimensions`. Baselines are from the top of the border box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Laid {
+    /// The margins that meet at the bottom edge.
+    pub below: Strut,
+    pub first: Option<f32>,
+    pub last: Option<f32>,
+}
+
+/// The content of a run of lines or a flex container. Baselines are from the top of the content box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Content {
+    pub height: f32,
+    pub first: Option<f32>,
+    pub last: Option<f32>,
+}
+
+/// Lay out one box (`Image` too): its width and limits, horizontal `auto` margins, height and
+/// limits. Its margin box goes to the left edge of the content area of `containing`, and
+/// `containing.content.height` below the top of it: for a block that is where the last one ended.
+/// `position: relative` is left to the caller (`move_relative`).
 /// Recursion depth is that of the box tree.
 pub(crate) fn layout_block<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
     containing: Dimensions,
-    meet: Option<Strut>,
-    styled: &StyledTree,
-    m: &M,
-) -> Strut {
-    let style = style_of(styled, tree.get(id).style);
-    let d = &mut tree.get_mut(id).dimensions;
-    calculate_block_width(d, &style, containing);
-    calculate_block_position(d, &style, containing);
-    let bottom = layout_block_children(tree, id, &style, meet, styled, m);
-    // A percent height against an indefinite CB is `auto`: `content.height`
-    // already holds the height of the children.
-    if let Length::Px(v) = style.height {
-        tree.get_mut(id).dimensions.content.height = v;
-    }
-    bottom
-}
-
-/// Width resolution (content-box, no box-sizing).
-fn calculate_block_width(d: &mut Dimensions, style: &ComputedStyle, containing: Dimensions) {
-    let cb = containing.content.width;
-
-    let margin_l = resolve(style.margin_left, cb);
-    let margin_r = resolve(style.margin_right, cb);
-    let border_l = style.border_left_width;
-    let border_r = style.border_right_width;
-    let padding_l = resolve_or_zero(style.padding_left, cb);
-    let padding_r = resolve_or_zero(style.padding_right, cb);
-    let width = resolve(style.width, cb);
-
-    // Sum of all non-auto parts (auto width/margins count as 0).
-    let total = margin_l.unwrap_or(0.0)
-        + border_l
-        + padding_l
-        + width.unwrap_or(0.0)
-        + padding_r
-        + border_r
-        + margin_r.unwrap_or(0.0);
-    let underflow = cb - total;
-
-    let (used_width, used_ml, used_mr) = match width {
-        // Auto width fills available space; auto margins → 0.
-        None => (
-            underflow.max(0.0),
-            margin_l.unwrap_or(0.0),
-            margin_r.unwrap_or(0.0),
-        ),
-        // Too wide: auto margins → 0, the right margin takes the overflow.
-        Some(w) if total > cb => (
-            w,
-            margin_l.unwrap_or(0.0),
-            margin_r.unwrap_or(0.0) + underflow,
-        ),
-        Some(w) => match (margin_l, margin_r) {
-            // both auto → center
-            (None, None) => (w, underflow / 2.0, underflow / 2.0),
-            // left auto → absorbs underflow
-            (None, Some(mr)) => (w, underflow, mr),
-            // right auto → absorbs underflow
-            (Some(ml), None) => (w, ml, underflow),
-            // none auto → push right margin by underflow (left-aligned)
-            (Some(ml), Some(mr)) => (w, ml, mr + underflow),
-        },
+    given: Given,
+    floats: &mut FloatContext,
+    cx: &Cx<M>,
+) -> Laid {
+    #[cfg(test)]
+    tree.memo[id.index()].count(given.pass);
+    let limits = size_box(tree, id, containing, given, cx);
+    let (kind, d) = (tree.get(id).kind, tree.get(id).dimensions);
+    let mut own_floats = FloatContext::default();
+    let floats = if given.meet.is_some() {
+        floats
+    } else {
+        &mut own_floats
     };
+    // An anonymous block is not a containing block (CSS 2.1 §10.1).
+    let anonymous = kind == BoxKind::AnonymousBlock;
+    let cb_height = if anonymous {
+        given.cb_height
+    } else {
+        limits.size
+    };
+    let pass = given.pass.inside();
 
-    d.content.width = used_width;
-    d.margin.left = used_ml;
-    d.margin.right = used_mr;
-    d.border.left = border_l;
-    d.border.right = border_r;
-    d.padding.left = padding_l;
-    d.padding.right = padding_r;
+    let mut below = Strut::of(d.margin.bottom);
+    let content = if kind == BoxKind::Image {
+        Content::default()
+    } else if is_flex(tree, id, cx.styled) {
+        layout_flex(tree, id, limits, pass, cx)
+    } else if tree
+        .get(id)
+        .children
+        .iter()
+        .any(|c| tree.get(*c).is_inline_level())
+    {
+        layout_inline(tree, id, cb_height, pass, floats, cx)
+    } else {
+        let (content, open) = layout_blocks(tree, id, given.meet, cb_height, pass, floats, cx);
+        // The margins still open at the bottom edge leave the box when nothing parts them from its own.
+        if limits.size.is_none() && limits.clamp(content.height) == content.height {
+            below = open.map_or(below, |open| open.join(below));
+        }
+        content
+    };
+    let height = limits.size.unwrap_or(limits.clamp(content.height));
+    tree.get_mut(id).dimensions.content.height = height;
+    let top = d.border.top + d.padding.top;
+    let from_border = |b: Option<f32>| b.map(|b| top + b);
+    Laid {
+        below,
+        first: from_border(content.first),
+        last: from_border(content.last),
+    }
 }
 
-/// Position. `containing.content.height` is the running y-cursor.
-fn calculate_block_position(d: &mut Dimensions, style: &ComputedStyle, containing: Dimensions) {
-    let cb = containing.content.width;
-
-    d.margin.top = resolve_or_zero(style.margin_top, cb);
-    d.margin.bottom = resolve_or_zero(style.margin_bottom, cb);
-    d.padding.top = resolve_or_zero(style.padding_top, cb);
-    d.padding.bottom = resolve_or_zero(style.padding_bottom, cb);
-    d.border.top = style.border_top_width;
-    d.border.bottom = style.border_bottom_width;
-
-    d.content.x = containing.content.x + d.margin.left + d.border.left + d.padding.left;
-    d.content.y = containing.content.y
-        + containing.content.height
-        + d.margin.top
-        + d.border.top
-        + d.padding.top;
-}
-
-/// Lay out the children and leave their height in `content.height`. Returns the
-/// margins that meet at the bottom edge.
-fn layout_block_children<M: TextMeasurer>(
+/// Set the `dimensions` of a box, except a height that its content decides, which is 0 so far.
+/// Returns the limits of that height; a `size` is final.
+// Apart from `layout_block`, which nests: a style takes a lot of stack.
+fn size_box<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
-    style: &ComputedStyle,
-    meet: Option<Strut>,
-    styled: &StyledTree,
-    m: &M,
-) -> Strut {
-    let d = tree.get(id).dimensions;
-    let own_bottom = Strut::of(d.margin.bottom);
-    let children = tree.get(id).children.clone();
+    containing: Dimensions,
+    given: Given,
+    cx: &Cx<M>,
+) -> Limits {
+    let b = tree.get(id);
+    let style = style_of(cx.styled, b.style);
+    let cb = containing.content;
+    let mut d = edges(&style, cb.width);
+    let pb_h = d.padding.left + d.padding.right + d.border.left + d.border.right;
+    let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
 
-    // `build_children` never mixes the two kinds.
-    if children
-        .first()
-        .is_some_and(|c| tree.get(*c).is_inline_level())
-    {
-        let h = layout_inline(tree, id, styled, m);
-        tree.get_mut(id).dimensions.content.height = h;
-        return own_bottom;
+    let widths = width_limits(&style, Some(cb.width), pb_h);
+    let mut width = widths.size.map(|w| widths.clamp(w));
+    let mut heights = match given.pass {
+        Pass::MeasureContent => Limits::fixed(None),
+        _ => height_limits(&style, given.cb_height, pb_v),
+    };
+    let mut height = given.height.or(heights.size.map(|h| heights.clamp(h)));
+    if b.kind == BoxKind::Image {
+        let natural = cx.images.get(b.style.node());
+        let style = image_style(&style, pb_h, given);
+        let (w, h) = replaced_size(&style, natural, Some(cb.width), given.cb_height);
+        (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
     }
+    if height.is_some() {
+        heights = Limits::fixed(height);
+    }
+
+    if let Some(w) = given.width {
+        d.content.width = w;
+    } else {
+        let fill = (cb.width - outer_width(&d)).max(0.0);
+        d.content.width = width.unwrap_or(widths.clamp(fill));
+        // At a limit, too, the width is as one specified (CSS 2.1 §10.4).
+        if width.is_some() || d.content.width != fill {
+            share_margins(&mut d, &style, cb.width);
+        }
+    }
+    d.content.x = cb.x + d.margin.left + d.border.left + d.padding.left;
+    d.content.y = cb.y + cb.height + d.margin.top + d.border.top + d.padding.top;
+    d.content.height = heights.size.unwrap_or(0.0);
+    tree.get_mut(id).dimensions = d;
+    heights
+}
+
+fn outer_width(d: &Dimensions) -> f32 {
+    d.margin.left
+        + d.border.left
+        + d.padding.left
+        + d.content.width
+        + d.padding.right
+        + d.border.right
+        + d.margin.right
+}
+
+/// Give the horizontal margins of a block, whose width is known, what is left of the containing
+/// block (CSS 2.1 §10.3.3).
+fn share_margins(d: &mut Dimensions, style: &ComputedStyle, cb_width: f32) {
+    let total = outer_width(d);
+    let left_over = cb_width - total;
+    let auto = |l: Length| l == Length::Auto;
+    match (auto(style.margin_left), auto(style.margin_right)) {
+        // Too wide: auto margins stay 0, and the right margin takes the overflow.
+        _ if total > cb_width => d.margin.right += left_over,
+        (true, true) => (d.margin.left, d.margin.right) = (left_over / 2.0, left_over / 2.0),
+        (true, false) => d.margin.left = left_over,
+        (false, _) => d.margin.right += left_over,
+    }
+}
+
+/// The style of an image for `replaced_size`: with a width that is given in place of its own, which
+/// the height follows, and without a height while its content is measured.
+fn image_style(style: &ComputedStyle, pb_h: f32, given: Given) -> ComputedStyle {
+    let mut style = style.clone();
+    if let Some(w) = given.width {
+        let outside = if style.box_sizing == BoxSizing::BorderBox {
+            pb_h
+        } else {
+            0.0
+        };
+        style.width = Length::Px(w + outside);
+        (style.min_width, style.max_width) = (Length::Auto, Length::Auto);
+    }
+    if given.pass == Pass::MeasureContent {
+        style.height = Length::Auto;
+        (style.min_height, style.max_height) = (Length::Auto, Length::Auto);
+    }
+    style
+}
+
+/// Lay out children that are blocks, floats and positioned boxes. Returns the margins that are open
+/// at the bottom edge, too, `None` if they stay inside.
+fn layout_blocks<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    meet: Option<Strut>,
+    cb_height: Option<f32>,
+    pass: Pass,
+    floats: &mut FloatContext,
+    cx: &Cx<M>,
+) -> (Content, Option<Strut>) {
+    let mut d = tree.get(id).dimensions;
+    d.content.height = 0.0;
+    let given = Given {
+        pass,
+        cb_height,
+        ..Given::default()
+    };
+    let mut content = Content::default();
 
     // `y` is where the last border edge is, `pending` the margins since then.
     // Those at the top edge are above it already: it was placed below them.
@@ -155,40 +259,201 @@ fn layout_block_children<M: TextMeasurer>(
     let mut pending = meet.filter(|_| open_top).unwrap_or_default();
     let mut y = -pending.sum();
     let mut empty = true;
-    for child in children {
-        let lead = leading(tree, child, d.content.width, styled);
+    for i in 0..tree.get(id).children.len() {
+        let child = tree.get(id).children[i];
+        if matches!(tree.get(child).level, Level::Float | Level::Positioned) {
+            place_out_of_flow(tree, child, d, y + pending.sum(), given, floats, cx);
+            continue;
+        }
+        let lead = leading(tree, child, d.content.width, cx.styled);
         // The top border edge, below the margins that meet there.
         let above = pending.join(lead.top);
         let at = y + above.sum();
-        let own = style_of(styled, tree.get(child).style);
         let mut cb = d;
-        cb.content.height = at - resolve_or_zero(own.margin_top, d.content.width);
-        let below = layout_block(tree, child, cb, Some(above), styled, m);
+        cb.content.height = at - lead.margin_top;
+        let meet = if own_context(tree, child, cx.styled) {
+            None
+        } else {
+            Some(above)
+        };
+        let laid = layout_block(tree, child, cb, Given { meet, ..given }, floats, cx);
         let height = tree.get(child).dimensions.border_box().height;
+        content.first = content.first.or(laid.first.map(|b| at + b));
+        content.last = laid.last.map(|b| at + b).or(content.last);
         if lead.through && height == 0.0 {
             pending = pending.join(lead.all);
         } else {
             y = at + height;
-            pending = below;
+            pending = laid.below;
             empty = false;
+        }
+        if pass == Pass::Place {
+            move_relative(tree, child, d.content.width, cb_height, cx.styled);
         }
     }
 
-    // The margins still open at the bottom edge leave the box when nothing
-    // parts them from its own.
-    let open_bottom = meet.is_some()
-        && d.border.bottom == 0.0
-        && d.padding.bottom == 0.0
-        && !matches!(style.height, Length::Px(_));
-    let (height, bottom) = if !open_bottom {
-        (y + pending.sum(), own_bottom)
+    let open_bottom = meet.is_some() && d.border.bottom == 0.0 && d.padding.bottom == 0.0;
+    let height = if !open_bottom {
+        y + pending.sum()
     } else if empty {
         // `y` still holds the top margins: starfish-rs gives an empty block with
         // a negative one a height here, against CSS 2.1 §10.6.3.
-        (0.0, pending.join(own_bottom))
+        0.0
     } else {
-        (y, pending.join(own_bottom))
+        y
     };
-    tree.get_mut(id).dimensions.content.height = height.max(0.0);
-    bottom
+    content.height = height.max(0.0);
+    (content, Some(pending).filter(|_| open_bottom))
+}
+
+/// Lay out a box whose width follows its content (a float, inline-block or absolutely positioned
+/// box). `width: auto` is `fit(available - its horizontal margins, borders and padding)`. The
+/// horizontal margins are those specified (`auto` is 0), so its margin box is no wider than it.
+/// The box has a formatting context of its own; where it goes is up to the caller (`translate`).
+pub(crate) fn layout_fitted<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    containing: Dimensions,
+    available: f32,
+    given: Given,
+    cx: &Cx<M>,
+) -> Laid {
+    let mut given = Given {
+        meet: None,
+        ..given
+    };
+    if given.width.is_none() {
+        given.width = fitted_width(tree, id, containing.content.width, available, cx);
+    }
+    let laid = layout_block(
+        tree,
+        id,
+        containing,
+        given,
+        &mut FloatContext::default(),
+        cx,
+    );
+    fit_margins(tree, id, containing.content.width, cx);
+    laid
+}
+
+/// Take back what `share_margins` gave the horizontal margins of `id`.
+fn fit_margins<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb_width: f32, cx: &Cx<M>) {
+    let margin = edges(&style_of(cx.styled, tree.get(id).style), cb_width).margin;
+    let d = &mut tree.get_mut(id).dimensions;
+    let dx = margin.left - d.margin.left;
+    (d.margin.left, d.margin.right) = (margin.left, margin.right);
+    translate(tree, id, dx, 0.0);
+}
+
+/// The content width of a box with `width: auto` whose width follows its content.
+fn fitted_width<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    cb_width: f32,
+    available: f32,
+    cx: &Cx<M>,
+) -> Option<f32> {
+    let b = tree.get(id);
+    let style = style_of(cx.styled, b.style);
+    if b.kind == BoxKind::Image || style.width != Length::Auto {
+        return None;
+    }
+    let d = edges(&style, cb_width);
+    let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
+    let limits = width_limits(&style, Some(cb_width), pb);
+    Some(limits.clamp(content_widths(tree, id, cx).fit(available - outer_width(&d))))
+}
+
+/// The content height, and the first baseline from the top of the border box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Measured {
+    pub height: f32,
+    pub first: Option<f32>,
+}
+
+/// All that decides the result. `cb_width` and `cb_height` are the content size of the containing
+/// block, the flex container: percentages of padding are of the width. `MeasureContent` does not
+/// look at the height, so its `cb_height` is `None`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MeasureKey {
+    pub pass: Pass,
+    pub width: f32,
+    pub cb_width: f32,
+    pub cb_height: Option<f32>,
+}
+
+/// Lay out the box `id` at the content width `key.width` for its `Measured` alone, or take what
+/// `Memo::measured` has for the same `key`. `key.pass` is `Measure` (with its own height and
+/// limits) or `MeasureContent` (without). Only flex calls it, before it places the box.
+#[allow(dead_code)] // Until the package FLEX.
+pub(crate) fn measure<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    key: MeasureKey,
+    cx: &Cx<M>,
+) -> Measured {
+    if let Some((known, measured)) = tree.memo[id.index()].measured
+        && known == key
+    {
+        return measured;
+    }
+    let mut cb = Dimensions::default();
+    cb.content.width = key.cb_width;
+    let given = Given {
+        pass: key.pass,
+        width: Some(key.width),
+        cb_height: key.cb_height,
+        ..Given::default()
+    };
+    let laid = layout_block(tree, id, cb, given, &mut FloatContext::default(), cx);
+    let height = tree.get(id).dimensions.content.height;
+    let measured = Measured {
+        height,
+        first: laid.first,
+    };
+    tree.memo[id.index()].measured = Some((key, measured));
+    measured
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_sized_by_what_is_given() {
+        let mut style = ComputedStyle::initial();
+        [style.width, style.min_width, style.max_width] = [Length::Px(9.0); 3];
+        [style.height, style.min_height, style.max_height] = [Length::Px(8.0); 3];
+        let of = |style: &ComputedStyle, given: Given| {
+            let s = image_style(style, 6.0, given);
+            (
+                [s.width, s.min_width, s.max_width],
+                [s.height, s.min_height, s.max_height],
+            )
+        };
+        let auto = [Length::Auto; 3];
+        let (own_w, own_h) = ([Length::Px(9.0); 3], [Length::Px(8.0); 3]);
+        assert_eq!(of(&style, Given::default()), (own_w, own_h));
+        // Its content does not know its height.
+        let content = Given {
+            pass: Pass::MeasureContent,
+            ..Given::default()
+        };
+        assert_eq!(of(&style, content), (own_w, auto));
+        let measure = Given {
+            pass: Pass::Measure,
+            ..Given::default()
+        };
+        assert_eq!(of(&style, measure), (own_w, own_h));
+        // A width that is given is that of the content.
+        let wide = Given {
+            width: Some(50.0),
+            ..Given::default()
+        };
+        let width = |w: f32| [Length::Px(w), Length::Auto, Length::Auto];
+        assert_eq!(of(&style, wide), (width(50.0), own_h));
+        style.box_sizing = BoxSizing::BorderBox;
+        assert_eq!(of(&style, wide), (width(56.0), own_h));
+    }
 }

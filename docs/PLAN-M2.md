@@ -476,9 +476,10 @@ pub(crate) fn layout_fitted<M: TextMeasurer>(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Measured { pub height: f32, pub first: Option<f32> }
 
-/// 결과를 정하는 것 전부. `MeasureContent`는 컨테이닝 블록의 높이를 보지 않으므로 `cb_height`를 `None`으로 둔다.
+/// 결과를 정하는 것 전부. `cb_width`와 `cb_height`는 컨테이닝 블록(flex 컨테이너)의 content 크기다: 백분율 패딩은 그 폭에서 푼다.
+/// `MeasureContent`는 컨테이닝 블록의 높이를 보지 않으므로 `cb_height`를 `None`으로 둔다.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct MeasureKey { pub pass: Pass, pub width: f32, pub cb_height: Option<f32> }
+pub(crate) struct MeasureKey { pub pass: Pass, pub width: f32, pub cb_width: f32, pub cb_height: Option<f32> }
 
 /// 상자를 content 폭 `key.width`로 재어 본다. `Memo::measured`와 `key`가 같으면 그 결과를 돌려준다. flex만 부른다.
 /// `key.pass`는 `Measure`(자기 높이와 한도를 적용)나 `MeasureContent`(무시)다.
@@ -558,7 +559,7 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
 약속:
 
 1. **놓기(`Place`)는 상자마다 한 번이다.** 상자를 만들거나 `children`을 줄로 바꾸는 것은 `Place`뿐이고, 재는 것은 언제나 그보다 먼저다. 그래서 `margins::leading`, `takes_a_line`, `content_widths`, `inline_widths`가 읽는 하위 트리는 언제나 아직 놓이지 않은 것, 곧 생성된 그대로이고, 버려진 줄 상자가 아레나에 쌓이지 않는다. `layout_inline`은 `Place`일 때 자식이 이미 `LineBox`면 `debug_assert!`로 멈춘다(두 컴파일러의 디버그 빌드에서 동작, 측정).
-2. **재는 것은 flex만 한다.** 내용의 **폭**은 `content_widths`만 쓴다(배치하지 않는다). 내용의 **높이**는 `measure`만 쓴다. `Measure` 중의 flex 컨테이너는 아이템의 크기만 구하고 놓지 않는다. flex가 아이템마다 하는 일은 다음이 전부다.
+2. **재는 것은 flex만 한다.** 내용의 **폭**은 `content_widths`만 쓴다(배치하지 않는다). 내용의 **높이**는 `measure`만 쓴다. `Measure` 중의 flex 컨테이너는 아이템의 크기만 구하고 놓지 않는다. `MeasureKey::cb_width`는 row에서도 column에서도 언제나 컨테이너의 content 폭(`dimensions.content.width`)이고, `Place`에서 `layout_block`에 넘기는 `containing`의 폭과 같다. flex가 아이템마다 하는 일은 다음이 전부다.
 
    | 컨테이너 | `measure`(많아야 한 번) | `Place`(한 번) |
    |---|---|---|
@@ -569,11 +570,26 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
    - `Measure` 중에는 정해진 교차 크기로 늘리는 아이템도 잰다. 재지 않으면 첫 기준선이 없어서 `inline-flex`가 든 줄의 높이가 잰 것과 놓은 것이 달라진다.
    - 줄바꿈하는 column에서 두 폭이 달라도 다시 재지 않는다. `fit` 폭은 내용이 한 줄에 다 들어가는 폭이거나 쓸 수 있는 폭 전부이므로, 더 넓혀도 줄 수가 줄지 않는다.
    - 컨테이너의 `min-height`와 `max-height`는 `layout_block`이 풀어 `limits`로 넘긴다(`min-height: 100%`와 가운데 맞춤, 줄이 늘어날 공간, 줄어들 공간이 모두 이것을 본다).
-3. **비용.** 아이템 하나를 놓을 때 그 하위 트리를 많아야 한 번 재고, 한 번 재는 일은 하위 트리의 상자를 한 번씩만 지난다. 그러므로 잰 상자의 수는 (상자 수 × 깊이) 이하이고 놓은 수는 상자 수와 같다. `Memo::measured`는 이 상한에 필요하지 않고, 같은 조건일 때(거의 언제나) 한 번으로 줄여 줄 뿐이다. 열쇠에서 `pass`나 `cb_height`를 빼면 틀린 값을 돌려준다. 폭까지 계산하는 비용 모형으로 확인했다(측정): 512겹에서 깊이마다 아이템 1·2·3개, 2갈래 11단계와 3갈래 7단계의 꽉 찬 트리, `wrap` column, 가운데 맞춘 column과 row의 교대에서 놓은 수는 모두 정확히 1이고, 잰 수는 메모 없이 최대 0.50 × 상자 수 × 깊이, 메모가 있으면 상자 수 이하다. 리뷰어의 독립된 원형도 같은 결과(최대 0.51)이고, 이 절의 규칙으로 무작위 페이지 3,000개를 배치해 Chrome과 비교하니 10개만 달랐다(리뷰의 측정. 위 규칙 가운데 `limits`, row의 `Measure`, 재는 중의 기준선, 최종 높이의 비교를 빼면 63개).
+3. **비용.** 아이템 하나를 놓을 때 그 하위 트리를 많아야 한 번 재고, 한 번 재는 일은 하위 트리의 상자를 한 번씩만 지난다. 그러므로 잰 상자의 수는 (상자 수 × 깊이) 이하이고 놓은 수는 상자 수와 같다. `Memo::measured`는 이 상한에 필요하지 않고, 같은 조건일 때(거의 언제나) 한 번으로 줄여 줄 뿐이다. 열쇠에서 `pass`나 `cb_width`, `cb_height`를 빼면 틀린 값을 돌려준다. 폭까지 계산하는 비용 모형으로 확인했다(측정): 512겹에서 깊이마다 아이템 1·2·3개, 2갈래 11단계와 3갈래 7단계의 꽉 찬 트리, `wrap` column, 가운데 맞춘 column과 row의 교대에서 놓은 수는 모두 정확히 1이고, 잰 수는 메모 없이 최대 0.50 × 상자 수 × 깊이, 메모가 있으면 상자 수 이하다. 리뷰어의 독립된 원형도 같은 결과(최대 0.51)이고, 이 절의 규칙으로 무작위 페이지 3,000개를 배치해 Chrome과 비교하니 10개만 달랐다(리뷰의 측정. 위 규칙 가운데 `limits`, row의 `Measure`, 재는 중의 기준선, 최종 높이의 비교를 빼면 63개).
 4. **float도 한 번 배치한다.** 부르는 쪽이 `layout_fitted`로 크기를 정한 뒤, 그 폭을 보고 어느 줄에 놓을지 고르고 `place_float`로 옮긴다. starfish-rs는 글자 옆의 float를 두 번 배치해 24겹에 20초가 넘는다(측정).
 5. **상대 이동은 놓는 쪽이 한다.** `layout_block`은 `position: relative`를 적용하지 않는다. 자식을 제자리에 놓은 쪽(블록 반복, 줄, flex)이 마지막에 `translate(relative_offset(..))`를 부른다. float 문맥과 다음 형제는 옮기기 전의 자리를 본다.
 6. **`Positioned` 상자는 흐름에서 배치하지 않는다.** 만난 쪽이 `Place`일 때 `dimensions`를 `content = (정적 위치, 0, 0)`으로 두고 넘어간다. 인라인 요소였으면 줄의 현재 위치, 블록이었으면 줄에 뭔가 있을 때 그 줄 아래의 왼쪽 끝, 없으면 줄의 위치다. flex 컨테이너의 자식이면 `justify-content`와 `align-self`가 정하는 점과 `static_align`이다: 가운데면 content 상자의 가운데와 0.5. `layout_absolutes`는 크기를 안 뒤 `x - 마진 상자 폭 * static_align[0]`에 놓는다.
 7. **인라인의 조상은 DOM에서 찾는다.** 블록 때문에 쪼개진 인라인은 상자 트리에 남지 않으므로(PR #2), 낱말과 원자 상자의 인라인 조상은 `style.node()`에서 `container`의 요소까지 `parent`를 따라간다. 조상마다 줄 높이와 상대 이동의 누적을 한 번만 계산해 둔다.
+8. **`containing.content.height`는 y 커서다.** `layout_block`과 `layout_fitted`는 상자의 마진 상자를 `containing.content.y + containing.content.height`에 놓는다. 컨테이닝 블록의 높이는 여기가 아니라 `Given::cb_height`로 넘긴다.
+9. **`Given::width`를 주면 가로 마진은 지정값이고 `auto`는 0이다.** 남는 폭을 마진에 나누지 않는다. auto 마진을 나누는 것(flex, absolute)은 폭을 준 쪽이 한다.
+10. **재는 동안 쓰인 `dimensions`는 임시값이다.** `layout_block`이 돌아온 직후 그 상자의 크기만 읽을 수 있고, 다음 `Measure`나 `Place`가 덮어쓴다. 위치는 뜻이 없다.
+11. **재귀하는 함수에 `ComputedStyle`을 값으로 두지 않는다**(`style_of`가 돌려주는 `Cow`와 복제도). inline-block 509겹이 rustc 디버그 테스트의 2 MB 스택을 넘겼다(측정). 스타일을 읽는 일은 재귀하지 않는 함수로 떼어 낸다(`size_box`, `break_lines`처럼).
+12. **빈 `<li>`도 한 줄을 차지한다:** 마커만 있는 줄이 생기고, `takes_a_line`도 그렇게 답한다.
+13. **flex 컨테이너의 `<br>`은 옆의 글과 함께 익명 아이템 하나가 된다**(Chrome과 같다). 혼자 있는 `<br>`도 아이템이다.
+
+같이 쓰는 함수(BASE가 만들었다):
+
+| 함수 | 하는 일 |
+|---|---|
+| `sizes::edges(style, cb_width)` | 패딩, 테두리, 마진을 px로 푼 `Dimensions`. auto 마진과 `content`는 0 |
+| `absolute::move_relative(tree, id, cb_width, cb_height, styled)` | 약속 5의 이동. `Place`에서만, 상자를 제자리에 놓은 뒤 마지막에 |
+| `absolute::set_static_position(tree, id, x, y)` | 약속 6의 정적 위치를 남긴다. `Place`에서만 |
+| `float::place_out_of_flow(tree, id, cb, y, given, floats, cx)` | `Float`를 배치해 자리를 주거나 `Positioned`의 정적 위치를 왼쪽 끝에 남긴다. `y`는 `cb`의 content 위 변부터 |
 
 임시 본문(BASE): `layout_inline`은 M1의 줄 나누기에 원자 상자를 낱말처럼 끼우고(아래 변을 기준선에) `Float`는 배치해 지금 줄의 `y`에 놓는다. `inline_widths`와 `content_widths`는 `(0, f32::INFINITY)`(그러면 `fit`이 `1a56606`처럼 가득 채운다). `layout_flex`는 자식을 위에서 아래로 쌓고, `layout_absolutes`는 정적 위치에 `layout_fitted`를 부르고, `replaced_size`는 고유 크기를 돌려준다. `panic!`이나 `todo!()`를 남기지 않는다. `sizes.rs`, `float.rs`, `own_context`, `measure`는 임시가 아니라 완성본이다.
 
@@ -908,6 +924,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 의존: BASE, ATTR(`width=`)
 - 내용
   - 원자 상자(`InlineBlock`, `Image`), float를 피하는 띠, 줄 중간의 float(먼저 배치하고, 지금 줄의 남은 폭에 들어가면 이 줄, 아니면 다음 줄), 마커의 위치, `trail`, 인라인 `relative`. `Pass::Measure`에서는 상자를 만들지 않는다
+  - **약속 11을 지킨다.** `layout_inline`은 inline-block과 float를 거쳐 재귀한다. 낱말의 스타일을 읽고 줄을 나누는 일은 `layout_fitted`를 부르지 않는 함수에 둔다. `deep_boxes_of_each_kind`(rustc 디버그)가 잡는다
   - `<br>`은 줄을 끝낸다. 줄에 `<br>`만 있어도 한 줄이다. `inline_widths`도 거기서 끊는다
   - **줄 높이에는 낱말의 인라인 조상이 모두 들어간다**(약속 7). 내용 없는 인라인도 줄에 다른 것이 있으면 들어간다: 수집할 때 `InlineBox`마다 폭 0의 여는 항목을 넣어 다음 낱말(없으면 지금 줄)에 붙인다. 여는 항목뿐이면 줄이 아니다. 여는 항목은 접힌 공백의 앞인지 뒤인지를 기억한다: `a <b> b</b>`의 공백은 `<b>` 앞에, `a<b> b</b>`의 공백은 안에 있다. 지금은 공백에 걸리는 장식(`trail_decorations`)이 이것으로 정해지고, 나중에 패딩의 자리도 그렇다. Chrome이 그렇고 starfish-rs는 빼먹는다(측정, `emptyinl`)
   - 기준선: inline-block은 `Laid::last`, inline-flex는 `Laid::first`, 없으면 아래 마진 변. 이미지는 아래 마진 변
@@ -963,6 +980,8 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 소유: `crates/layout/src/flex.rs`, `crates/layout/tests/flex.rs`
 - 의존: FIT, INLINE, ORDER(게이트)
 - 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 재고 놓는 순서는 원본이 아니라 3.4절의 약속 2를 따른다. 자동 최소 크기는 row에서 `content_widths`의 최소, column에서 `measure`의 높이이고 어느 쪽도 지정한 크기를 넘지 않는다(`min-*`이 `auto`일 때만). 절대 위치 자식의 `static_align`. 기준 높이가 정해지지 않은 column에서 백분율 `flex_basis`(`flex: 1`의 `0%`도)는 `content`로 본다(3.2절)
+- **약속 11을 지킨다.** 컨테이너나 아이템의 스타일을 `Cow`로 든 채 `measure`나 `layout_block`을 부른 시험 본문은 `deep_boxes_of_each_kind`에서 스택이 넘쳤다(rustc 디버그, 측정). 필요한 값만 꺼내 두고 스타일은 놓는다
+- 알려진 한계: 늘어나는 아이템의 첫 기준선이 자기 높이에 달려 있으면(예: 이미지로 시작하는 flex) 잰 기준선과 놓은 기준선이 다르다. 늘어난 높이는 재고 나서야 알고, 다시 재면 겹칠 때마다 비용이 두 배가 된다. 그래서 `random_pages_measure_as_they_are_placed`는 아이템을 늘리지 않는다
 - 테스트 22: `flex_three_items_split_equally`, `flex_three_items_split_with_gap`, `flex_grow_1_vs_2`, `flex_shrink_proportional`, `flex_shrink_zero_keeps_size`, `justify_content_center`, `justify_content_space_between`, `justify_content_space_around`, `justify_content_space_evenly`, `align_items_center_cross`, `align_items_stretch_default`, `align_self_override`, `flex_direction_column_stacks`, `flex_direction_row_reverse`, `flex_direction_column_reverse_auto_height`, `flex_direction_column_reverse_explicit_height`, `flex_direction_row_reverse_unaffected`, `flex_wrap_second_line`, `nested_flex`, `flex_basis_explicit_vs_auto`, `inline_flex_lays_out_children`, `flex_no_regression_normal_block`. 새로: 3.4절의 네 경우(`min-height: 100%`와 가운데 맞춤, 높이가 정해진 flex 옆의 기준선, 재는 중의 `inline-flex`, 내용 높이까지 준 column 아이템), flex 아이템인 이미지, 자동 최소 크기(높이 100px 안의 `height: 200px` 둘이 50px씩), auto 마진, 한도에 걸린 아이템, 6.4절의 깊은 페이지(두 빌드)
 - 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 

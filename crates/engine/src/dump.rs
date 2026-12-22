@@ -2,7 +2,7 @@
 //! Fields are separated by spaces. An `f32` is the 8 hex digits of its bits, and a text is the hex of its UTF-8.
 
 use starfish_dom::Document;
-use starfish_layout::{BoxTree, layout};
+use starfish_layout::{BoxTree, ImageSizes, Viewport, layout};
 use starfish_paint::{FontMeasurer, PaintCmd, build_display_list};
 use starfish_style::{ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree};
 
@@ -19,7 +19,7 @@ pub fn dump(stage: DumpStage, html: &str, css: Option<&str>, viewport_width: f32
         DumpStage::Style => return dump_styles(&doc, &styled),
         DumpStage::Layout | DumpStage::Display => {}
     }
-    let tree = layout(&doc, &styled, viewport_width, &FontMeasurer(fonts));
+    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &ImageSizes::new(), &FontMeasurer(fonts));
     if stage == DumpStage::Layout {
         return dump_boxes(&tree);
     }

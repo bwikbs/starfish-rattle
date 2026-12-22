@@ -6,8 +6,8 @@
 
 use starfish_style::{Length, StyledTree};
 
-use crate::block::{resolve, resolve_or_zero};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, own_context, style_of};
+use crate::sizes::{resolve, resolve_or_zero};
 
 /// Margins that meet: they count as the largest one plus the most negative.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -38,6 +38,8 @@ impl Strut {
 
 /// The margins that meet at the top edge of a block.
 pub(crate) struct Leading {
+    /// The block's own top margin.
+    pub(crate) margin_top: f32,
     pub(crate) top: Strut,
     /// For an empty block its bottom margin too, else `top`.
     pub(crate) all: Strut,
@@ -58,14 +60,20 @@ fn leading_at(tree: &BoxTree, id: BoxId, cbw: f32, styled: &StyledTree, depth: u
     let b = tree.get(id);
     let s = style_of(styled, b.style);
     let pad = |l: Length| resolve_or_zero(l, cbw);
-    let mut top = Strut::of(pad(s.margin_top));
+    let margin_top = pad(s.margin_top);
+    let mut top = Strut::of(margin_top);
     let stop = |top: Strut| Leading {
+        margin_top,
         top,
         all: top,
         through: false,
     };
-    // `!= 0.0`, as in `layout_block_children`: style lets negative edges in.
-    if depth >= 64 || s.border_top_width != 0.0 || pad(s.padding_top) != 0.0 {
+    // `!= 0.0`, as in `layout_blocks`: style lets negative edges in.
+    if depth >= 64
+        || own_context(tree, id, styled)
+        || s.border_top_width != 0.0
+        || pad(s.padding_top) != 0.0
+    {
         return stop(top);
     }
     let inner = resolve(s.width, cbw).unwrap_or_else(|| {
@@ -74,11 +82,10 @@ fn leading_at(tree: &BoxTree, id: BoxId, cbw: f32, styled: &StyledTree, depth: u
         cbw - edges - pad(s.margin_left) - pad(s.margin_right)
     });
     for c in &b.children {
-        if tree.get(*c).is_inline_level() {
-            if takes_a_line(tree, *c) {
-                return stop(top);
-            }
-            continue;
+        match tree.get(*c).level {
+            Level::Inline if takes_a_line(tree, *c) => return stop(top),
+            Level::Inline | Level::Float | Level::Positioned => continue,
+            Level::Block => {}
         }
         let inside = leading_at(tree, *c, inner, styled, depth + 1);
         top = top.join(inside.all);
@@ -86,20 +93,21 @@ fn leading_at(tree: &BoxTree, id: BoxId, cbw: f32, styled: &StyledTree, depth: u
             return stop(top);
         }
     }
-    // shortcut: a percentage height is `auto` here, as in `layout_block`; M1 leaves them out.
+    // shortcut: a percentage height is `auto` here, and `min-height` 0; the package FLOAT reads them.
     let no_height = !matches!(s.height, Length::Px(v) if v != 0.0);
     if !no_height || s.border_bottom_width != 0.0 || pad(s.padding_bottom) != 0.0 {
         return stop(top);
     }
     Leading {
+        margin_top,
         top,
         all: top.join(Strut::of(pad(s.margin_bottom))),
         through: true,
     }
 }
 
-/// Whether the inline-level box `id` makes a line box: `inline::collect_words`
-/// finds a word in it.
+/// Whether the inline-level box `id` makes a line box: `inline::layout_inline`
+/// finds a word, an atomic box or a marker in it.
 fn takes_a_line(tree: &BoxTree, id: BoxId) -> bool {
     let b = tree.get(id);
     match b.kind {
@@ -107,7 +115,11 @@ fn takes_a_line(tree: &BoxTree, id: BoxId) -> bool {
             .text
             .as_deref()
             .is_some_and(|t: &str| !t.trim_matches(' ').is_empty()),
-        BoxKind::InlineBox => b.children.iter().any(|c| takes_a_line(tree, *c)),
+        BoxKind::InlineBox => {
+            let mut children = b.children.iter();
+            children.any(|c| tree.get(*c).is_inline_level() && takes_a_line(tree, *c))
+        }
+        BoxKind::InlineBlock | BoxKind::Image | BoxKind::Marker => true,
         _ => false,
     }
 }

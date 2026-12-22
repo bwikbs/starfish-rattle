@@ -36,7 +36,7 @@ pub fn paint(tree: &BoxTree, doc: &Document, styled: &StyledTree, fonts: &FontDb
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_layout::layout;
+    use starfish_layout::{ImageSizes, Viewport, layout};
 
     /// The regular face only, as every PC with the default font has it.
     pub(crate) fn fonts() -> FontDb {
@@ -47,7 +47,7 @@ mod tests {
     pub(crate) fn page(html: &str, css: &str, width: f32, fonts: &FontDb) -> (Document, StyledTree, BoxTree) {
         let doc = starfish_html::parse(html);
         let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
-        let tree = layout(&doc, &styled, width, &FontMeasurer(fonts));
+        let tree = layout(&doc, &styled, Viewport::from_width(width), &ImageSizes::new(), &FontMeasurer(fonts));
         (doc, styled, tree)
     }
 

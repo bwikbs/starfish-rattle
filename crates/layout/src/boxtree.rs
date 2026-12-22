@@ -5,9 +5,11 @@
 use std::borrow::Cow;
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Display, StyledTree};
+use starfish_style::{ComputedStyle, Display, Float, ListStyleType, Position, StyledTree};
 
+use crate::block::{MeasureKey, Measured};
 use crate::dimensions::Dimensions;
+use crate::intrinsic::ContentWidths;
 
 /// Index into a [`BoxTree`]. Only valid for the tree that produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,17 +23,38 @@ impl BoxId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxKind {
-    /// Block-level box. Its children are all blocks or all `LineBox`es.
+    /// Block container or flex container. Its children are `Level::Block` or `LineBox`es, and
+    /// either can have `Float` and `Positioned` boxes among them.
     BlockContainer,
-    /// A `display: inline`/`inline-block` element. Layout flattens it into
-    /// lines, so none is left in a laid-out tree.
+    /// A `display: inline` element. Layout flattens it into lines, so none is
+    /// left in a laid-out tree.
     InlineBox,
     /// Synthesized block wrapping a run of inline-level siblings.
     AnonymousBlock,
     /// A run of text. After layout: one word, child of a `LineBox`.
     TextRun,
-    /// One line produced by inline layout.
+    /// One line produced by inline layout. Its children are the `Marker` (first), `TextRun`s,
+    /// `InlineBlock`s and `Image`s, and the `Float`s and `Positioned` boxes met on it.
     LineBox,
+    /// `inline-block` or `inline-flex`.
+    InlineBlock,
+    /// The marker of a list item. `text` is one of `"•"`, `"◦"`, `"▪"`, or a number: `"1."`.
+    Marker,
+    /// An `<img>` with a `src`. No children. Its natural size is that of `style.node()` in
+    /// `ImageSizes`.
+    Image,
+}
+
+/// How a box takes part in the layout of its parent. Not from the style: an anonymous box or a text
+/// has that of its element, whose `float` and `position` are not its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Block,
+    Inline,
+    /// `float` is not `none`, and it is not `Positioned`.
+    Float,
+    /// `position: absolute` or `fixed`, which wins over `float` (CSS 2.1 §9.7).
+    Positioned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,16 +78,27 @@ impl BoxStyleRef {
 pub struct LayoutBox {
     pub kind: BoxKind,
     pub style: BoxStyleRef,
-    /// `Some` iff `kind == TextRun`.
+    /// `Some` iff `kind` is `TextRun` or `Marker`.
     pub text: Option<String>,
     pub dimensions: Dimensions,
     pub children: Vec<BoxId>,
     /// `LineBox`: from the top of the line to its baseline. Else 0.
     pub baseline: f32,
+    pub level: Level,
+    /// `TextRun`: the width of the space up to the next word or atomic box on the line, 0 at its end.
+    /// The lines of text decorations go on over it.
+    pub trail: f32,
+    /// How many decorations are on `trail`: the first ones of `ComputedStyle::decorations`.
+    pub trail_decorations: usize,
 }
 
 impl LayoutBox {
+    /// `level` is `Block` for a `BlockContainer` and an `AnonymousBlock`, else `Inline`.
     pub fn new(kind: BoxKind, style: BoxStyleRef) -> LayoutBox {
+        let level = match kind {
+            BoxKind::BlockContainer | BoxKind::AnonymousBlock => Level::Block,
+            _ => Level::Inline,
+        };
         LayoutBox {
             kind,
             style,
@@ -72,12 +106,40 @@ impl LayoutBox {
             dimensions: Dimensions::default(),
             children: Vec::new(),
             baseline: 0.0,
+            level,
+            trail: 0.0,
+            trail_decorations: 0,
         }
     }
 
     /// True if this box participates in inline flow.
     pub fn is_inline_level(&self) -> bool {
-        matches!(self.kind, BoxKind::InlineBox | BoxKind::TextRun)
+        self.level == Level::Inline
+    }
+}
+
+/// What layout keeps about a box that `build_box_tree` made, to find it once.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Memo {
+    #[allow(dead_code)] // Until the package FIT.
+    pub widths: Option<ContentWidths>,
+    /// What `measure` was last asked, and its answer.
+    pub measured: Option<(MeasureKey, Measured)>,
+    /// `Positioned`: which point of the box is at its static position (0 is the left or top edge,
+    /// 0.5 the middle, 1 the right or bottom one). Only flex sets another than 0.
+    pub static_align: [f32; 2],
+    /// How often it was placed, and measured.
+    #[cfg(test)]
+    pub visits: (u32, u32),
+}
+
+impl Memo {
+    #[cfg(test)]
+    pub(crate) fn count(&mut self, pass: crate::block::Pass) {
+        match pass {
+            crate::block::Pass::Place => self.visits.0 += 1,
+            _ => self.visits.1 += 1,
+        }
     }
 }
 
@@ -87,6 +149,10 @@ impl LayoutBox {
 pub struct BoxTree {
     boxes: Vec<LayoutBox>,
     root: BoxId,
+    /// By `BoxId`. The lines and words that layout makes have none.
+    pub(crate) memo: Vec<Memo>,
+    /// `page_bottom`, once laid out.
+    pub(crate) page_height: f32,
 }
 
 impl BoxTree {
@@ -94,6 +160,8 @@ impl BoxTree {
         BoxTree {
             boxes: vec![root],
             root: BoxId(0),
+            memo: Vec::new(),
+            page_height: 0.0,
         }
     }
 
@@ -143,11 +211,55 @@ impl BoxTree {
         })
     }
 
-    /// Bottom edge of the root's margin box.
+    /// How high the page is, with what overflows the root but for what one cannot scroll to.
     pub fn page_height(&self) -> f32 {
-        let r = self.get(self.root).dimensions.margin_box();
-        r.y + r.height
+        self.page_height
     }
+}
+
+/// The lowest bottom edge of the root's margin box and of all border boxes that are not empty. Those
+/// in a `fixed` box do not count, and those in an `absolute` one without a positioned ancestor only
+/// if one of them reaches over the left edge of the page (as measured in Chrome).
+pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
+    let root = tree.get(tree.root()).dimensions.margin_box();
+    let mut lowest = root.y + root.height;
+    // The root, then the absolute boxes without a positioned ancestor.
+    let mut groups = vec![tree.root()];
+    while let Some(group) = groups.pop() {
+        let (mut right, mut bottom) = (0.0f32, lowest);
+        // With whether there is a positioned box from its ancestors down to it.
+        let mut stack = vec![(group, false)];
+        while let Some((id, held)) = stack.pop() {
+            let b = tree.get(id);
+            let position = match b.kind {
+                BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image => styled
+                    .get(b.style.node())
+                    .map_or(Position::Static, |s| s.position),
+                // Their style is that of another box.
+                _ => Position::Static,
+            };
+            if b.level == Level::Positioned && id != group {
+                if position == Position::Fixed {
+                    continue;
+                }
+                if !held {
+                    groups.push(id);
+                    continue;
+                }
+            }
+            let r = b.dimensions.border_box();
+            if r.width > 0.0 && r.height > 0.0 {
+                right = right.max(r.x + r.width);
+                bottom = bottom.max(r.y + r.height);
+            }
+            let held = held || position != Position::Static;
+            stack.extend(b.children.iter().map(|c| (*c, held)));
+        }
+        if right > 0.0 || group == tree.root() {
+            lowest = bottom;
+        }
+    }
+    lowest
 }
 
 /// Collapse runs of ASCII whitespace to a single U+0020 space. Leading/trailing
@@ -175,8 +287,43 @@ fn collapse_ws(s: &str) -> String {
     out
 }
 
+/// What an element generates: the kind of its box and its level, or `None` for no box. A float, a
+/// positioned box and a flex item are blocks whatever their `display` (CSS 2.1 §9.7, Flexbox §4),
+/// and an item does not float (Flexbox §3).
+fn box_type(
+    doc: &Document,
+    styled: &StyledTree,
+    id: NodeId,
+    in_flex: bool,
+) -> Option<(BoxKind, Level)> {
+    let Some(s) = styled.get(id) else {
+        return Some((BoxKind::InlineBox, Level::Inline));
+    };
+    let level = match s.position {
+        _ if s.display == Display::None => return None,
+        Position::Absolute | Position::Fixed => Level::Positioned,
+        _ if in_flex => Level::Block,
+        _ if s.float != Float::None => Level::Float,
+        _ if matches!(s.display, Display::Block | Display::Flex) => Level::Block,
+        _ => Level::Inline,
+    };
+    let kind = if doc.tag_name(id) == Some("img") {
+        doc.get_attribute(id, "src")?;
+        BoxKind::Image
+    } else if level != Level::Inline {
+        BoxKind::BlockContainer
+    } else if s.display == Display::Inline {
+        BoxKind::InlineBox
+    } else {
+        BoxKind::InlineBlock
+    };
+    Some((kind, level))
+}
+
 /// Generate the box for one DOM node (and its subtree). `None` if the node
 /// produces no box (display:none element, or neither text nor element).
+/// `in_flex`: the parent is a flex container. `number`: its own among the list
+/// items around it.
 /// Recursion depth is that of the document (the HTML parser caps it at 512).
 fn build_node(
     tree: &mut BoxTree,
@@ -184,6 +331,8 @@ fn build_node(
     styled: &StyledTree,
     id: NodeId,
     parent_elem: NodeId,
+    in_flex: bool,
+    number: i32,
 ) -> Option<BoxId> {
     match doc.kind(id) {
         NodeKind::Text(raw) => {
@@ -192,79 +341,93 @@ fn build_node(
             Some(tree.push(b))
         }
         NodeKind::Element(_) => {
-            let kind = match styled.get(id).map_or(Display::Inline, |s| s.display) {
-                Display::None => return None,
-                Display::Block | Display::Flex => BoxKind::BlockContainer,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex => BoxKind::InlineBox,
-            };
-            let b = tree.push(LayoutBox::new(kind, BoxStyleRef::Node(id)));
-            let mut children = build_children(tree, doc, styled, id);
-            if kind == BoxKind::BlockContainer {
-                children = wrap_anonymous_blocks(tree, children, id);
+            // A `<br>` is text: it does not end the item it is in.
+            let in_flex = in_flex && doc.tag_name(id) != Some("br");
+            let (kind, level) = box_type(doc, styled, id, in_flex)?;
+            let mut new = LayoutBox::new(kind, BoxStyleRef::Node(id));
+            new.level = level;
+            let b = tree.push(new);
+            if kind != BoxKind::Image {
+                build_children(tree, doc, styled, b);
             }
-            tree.get_mut(b).children = children;
+            if is_list_item(doc, styled, id) {
+                insert_marker(tree, doc, styled, b, number);
+            }
             Some(b)
         }
         _ => None,
     }
 }
 
-/// Generate child boxes for an element, applying whitespace dropping between
-/// block siblings.
-fn build_children(
-    tree: &mut BoxTree,
-    doc: &Document,
-    styled: &StyledTree,
-    elem: NodeId,
-) -> Vec<BoxId> {
-    let in_inline = styled
-        .get(elem)
-        .is_some_and(|s| s.display == Display::Inline);
+/// Generate the child boxes of `parent`, an element's box, applying whitespace
+/// dropping between block siblings.
+fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, parent: BoxId) {
+    let elem = tree.get(parent).style.node();
+    let in_inline = tree.get(parent).kind == BoxKind::InlineBox;
+    let in_flex = is_flex(tree, parent, styled);
+    // The number of the last list item.
+    let mut number = match integer(doc, elem, "start") {
+        Some(start) if doc.tag_name(elem) == Some("ol") => start.saturating_sub(1),
+        _ => 0,
+    };
     let mut raw: Vec<BoxId> = Vec::new();
+    // Whether the last box that is in the flow is inline-level.
+    let mut after_inline = false;
     for child in doc.children(elem) {
         // Whitespace-only text counts only next to inline content: after an
         // inline-level box, or inside an inline element (`a<b> </b>c`).
         if let NodeKind::Text(t) = doc.kind(child)
             && t.chars().all(|c| c.is_ascii_whitespace())
+            && (t.is_empty() || !after_inline && !in_inline)
         {
-            let after_inline = raw.last().is_some_and(|b| tree.get(*b).is_inline_level());
-            if t.is_empty() || !after_inline && !in_inline {
-                continue;
-            }
+            continue;
         }
-        let Some(b) = build_node(tree, doc, styled, child, elem) else {
+        if is_list_item(doc, styled, child) {
+            number = integer(doc, child, "value").unwrap_or(number.saturating_add(1));
+        }
+        let Some(b) = build_node(tree, doc, styled, child, elem, in_flex, number) else {
             continue;
         };
         // An inline box is split around the blocks in it (CSS 2.1 §9.2.1.1).
         // Nested inline boxes were split before, so the blocks are its children.
         // shortcut: its parts are left out, as nothing of an inline box but its
-        // text is laid out; make them when it has a border or a background.
+        // content is laid out; make them when it has a border or a background.
         let inner = tree.get(b);
-        let holds_block = |c: &BoxId| !tree.get(*c).is_inline_level();
-        if inner.kind == BoxKind::InlineBox && inner.children.iter().any(holds_block) {
+        let is_block = |c: &BoxId| tree.get(*c).level == Level::Block;
+        let at = raw.len();
+        if inner.kind == BoxKind::InlineBox && inner.children.iter().any(is_block) {
             // Moved: a copy at each level would take depth times blocks.
             raw.append(&mut std::mem::take(&mut tree.get_mut(b).children));
         } else {
             raw.push(b);
         }
+        let mut last = raw[at..].iter().rev().map(|b| tree.get(*b).level);
+        if let Some(level) = last.find(|l| matches!(l, Level::Block | Level::Inline)) {
+            after_inline = level == Level::Inline;
+        }
     }
-    raw
+    if in_flex {
+        raw = wrap_flex_text(tree, raw, elem);
+    } else if !in_inline {
+        raw = wrap_anonymous_blocks(tree, raw, elem);
+    }
+    tree.get_mut(parent).children = raw;
 }
 
 /// If children mix block- and inline-level boxes, wrap each maximal run of
 /// inline-level children in an `AnonymousBlock`. If all inline or all block,
-/// return unchanged.
+/// return unchanged. Floats and positioned boxes next to inline-level ones are
+/// in their run, as they do not end a line; the others stay among the blocks.
 fn wrap_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec<BoxId> {
-    let has_block = children.iter().any(|c| !tree.get(*c).is_inline_level());
-    let has_inline = children.iter().any(|c| tree.get(*c).is_inline_level());
-    if !(has_block && has_inline) {
+    let has = |level: Level| children.iter().any(|c| tree.get(*c).level == level);
+    if !(has(Level::Block) && has(Level::Inline)) {
         return children;
     }
 
     let mut out: Vec<BoxId> = Vec::new();
     let mut run: Vec<BoxId> = Vec::new();
     for c in children {
-        if tree.get(c).is_inline_level() {
+        if tree.get(c).level != Level::Block {
             run.push(c);
         } else {
             flush_run(tree, &mut run, &mut out, elem);
@@ -276,7 +439,8 @@ fn wrap_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId)
 }
 
 fn flush_run(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>, elem: NodeId) {
-    if run.is_empty() {
+    if !run.iter().any(|c| tree.get(*c).is_inline_level()) {
+        out.append(run);
         return;
     }
     let mut anon = LayoutBox::new(BoxKind::AnonymousBlock, BoxStyleRef::Anonymous(elem));
@@ -284,16 +448,156 @@ fn flush_run(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>, ele
     out.push(tree.push(anon));
 }
 
+/// Wrap each run of text in a flex container in an anonymous item. One of only
+/// whitespace is dropped (Flexbox §4).
+fn wrap_flex_text(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec<BoxId> {
+    let mut out: Vec<BoxId> = Vec::new();
+    let mut run: Vec<BoxId> = Vec::new();
+    let flush = |tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>| {
+        let space = |c: &BoxId| tree.get(*c).text.as_deref() == Some(" ");
+        if run.iter().all(space) {
+            run.clear();
+        }
+        flush_run(tree, run, out, elem);
+    };
+    for c in children {
+        if tree.get(c).is_inline_level() {
+            run.push(c);
+        } else {
+            flush(tree, &mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(tree, &mut run, &mut out);
+    out
+}
+
+/// An `<li>` that is a block, which the UA sheet makes it, has a marker.
+// shortcut: style has no `list-item`, so `display: block` does not take the marker away as it
+// should; tell them apart when style does.
+fn is_list_item(doc: &Document, styled: &StyledTree, id: NodeId) -> bool {
+    doc.tag_name(id) == Some("li") && styled.get(id).is_some_and(|s| s.display == Display::Block)
+}
+
+/// The attribute `name` as an integer.
+fn integer(doc: &Document, id: NodeId, name: &str) -> Option<i32> {
+    doc.get_attribute(id, name)?.trim().parse::<i32>().ok()
+}
+
+/// Put the marker of the list item `li` where its first line is going to be: before its children
+/// when none is a block, else into the first block with a line, as long as that is a plain one. If
+/// none has a line, the first block gets one.
+// shortcut: a first block that is not (flex, or a list item) gets no marker; hang it beside that
+// box when pages need it.
+fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: BoxId, number: i32) {
+    let style = tree.get(li).style;
+    let text = match styled.computed(style.node()).list_style_type {
+        ListStyleType::None => return,
+        ListStyleType::Disc => "\u{2022}".to_string(),
+        ListStyleType::Circle => "\u{25E6}".to_string(),
+        ListStyleType::Square => "\u{25AA}".to_string(),
+        ListStyleType::Decimal => format!("{number}."),
+    };
+    let mut at = li;
+    loop {
+        let children = &tree.get(at).children;
+        let is_block = |c: &BoxId| tree.get(*c).level == Level::Block;
+        if !children.iter().any(is_block) {
+            break;
+        }
+        let mut blocks = children.iter().filter(|c| is_block(c));
+        let with_line = blocks.clone().find(|c| !is_blank(tree, **c));
+        let Some(first) = with_line.or(blocks.next()) else {
+            return;
+        };
+        let b = tree.get(*first);
+        let plain = |n: NodeId| {
+            styled.get(n).is_some_and(|s| s.display == Display::Block)
+                && !is_list_item(doc, styled, n)
+        };
+        match b.kind {
+            BoxKind::AnonymousBlock => {}
+            BoxKind::BlockContainer if plain(b.style.node()) => {}
+            _ => return,
+        }
+        at = *first;
+    }
+    let mut marker = LayoutBox::new(BoxKind::Marker, style);
+    marker.text = Some(text);
+    let marker = tree.push(marker);
+    tree.get_mut(at).children.insert(0, marker);
+}
+
+/// A box with no line in it: of nothing but whitespace, empty inline boxes and blocks, and boxes out
+/// of the flow.
+fn is_blank(tree: &BoxTree, id: BoxId) -> bool {
+    let b = tree.get(id);
+    match (b.level, b.kind) {
+        (Level::Float | Level::Positioned, _) => true,
+        (_, BoxKind::BlockContainer | BoxKind::AnonymousBlock | BoxKind::InlineBox) => {
+            b.children.iter().all(|c| is_blank(tree, *c))
+        }
+        (_, BoxKind::TextRun) => b.text.as_deref() == Some(" "),
+        _ => false,
+    }
+}
+
 /// Build the box tree from `root_element`, which is forced to a
 /// `BlockContainer` (the initial containing block is block).
 pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: NodeId) -> BoxTree {
     let root = LayoutBox::new(BoxKind::BlockContainer, BoxStyleRef::Node(root_element));
     let mut tree = BoxTree::with_root(root);
-    let children = build_children(&mut tree, doc, styled, root_element);
-    let children = wrap_anonymous_blocks(&mut tree, children, root_element);
     let root = tree.root();
-    tree.get_mut(root).children = children;
+    build_children(&mut tree, doc, styled, root);
+    tree.memo.resize(tree.len(), Memo::default());
     tree
+}
+
+/// Whether `id` lays its content out as a flex container.
+pub(crate) fn is_flex(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let b = tree.get(id);
+    let flex = |s: &ComputedStyle| matches!(s.display, Display::Flex | Display::InlineFlex);
+    matches!(b.kind, BoxKind::BlockContainer | BoxKind::InlineBlock)
+        && styled.get(b.style.node()).is_some_and(flex)
+}
+
+/// Whether the box has a formatting context of its own: the root, one whose `Level` is not `Block`,
+/// an `InlineBlock`, an `Image` and a flex container. It keeps clear of floats outside, goes around
+/// those inside, and its margins do not collapse with those of its children.
+/// A flex item has one, too, which only flex knows.
+pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let b = tree.get(id);
+    id == tree.root()
+        || b.level != Level::Block
+        || matches!(b.kind, BoxKind::InlineBlock | BoxKind::Image)
+        || is_flex(tree, id, styled)
+}
+
+/// Move the `content` of `id` and of all that is in it, the static positions of `Positioned` boxes
+/// included.
+pub(crate) fn translate(tree: &mut BoxTree, id: BoxId, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let b = tree.get_mut(id);
+        b.dimensions.content.x += dx;
+        b.dimensions.content.y += dy;
+        stack.extend_from_slice(&b.children);
+    }
+}
+
+/// How far left of its line a marker that is a shape starts, less 7 px, and how long its sides are.
+/// `None` for the other kinds.
+pub fn marker_symbol(kind: ListStyleType, ascent: f32) -> Option<(f32, f32)> {
+    let offset = (ascent.round() * 2.0 / 3.0).floor();
+    match kind {
+        ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
+            Some((offset, ((offset + 1.0) / 2.0).floor()))
+        }
+        ListStyleType::Decimal | ListStyleType::None => None,
+    }
 }
 
 /// The box-model style of a box: `initial()` for boxes without a styled node
@@ -334,15 +638,291 @@ mod tests {
 
     #[test]
     fn a_flex_container_is_a_block_and_an_inline_one_is_not() {
-        for (display, inline) in [("flex", false), ("inline-flex", true), ("inline-block", true)] {
+        for (display, inline) in [
+            ("flex", false),
+            ("inline-flex", true),
+            ("inline-block", true),
+        ] {
             let doc = starfish_html::parse("<b>x</b>");
             let css = starfish_css::parse_stylesheet(&format!("b {{ display: {display} }}"));
-            let tree = build_box_tree(&doc, &starfish_style::style_tree(&doc, &[css]), doc.children(doc.root())[0]);
-            let is_b = |b: &&LayoutBox| b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b");
+            let tree = build_box_tree(
+                &doc,
+                &starfish_style::style_tree(&doc, &[css]),
+                doc.children(doc.root())[0],
+            );
+            let is_b = |b: &&LayoutBox| {
+                b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b")
+            };
             let b = tree.boxes.iter().find(is_b).unwrap();
             assert_eq!(b.is_inline_level(), inline, "{display}");
             assert_eq!(b.kind == BoxKind::BlockContainer, !inline, "{display}");
         }
+    }
+
+    fn built(html: &str, css: &str) -> (Document, StyledTree, BoxTree) {
+        let doc = starfish_html::parse(html);
+        let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
+        let root = doc.children(doc.root())[0];
+        let tree = build_box_tree(&doc, &styled, root);
+        (doc, styled, tree)
+    }
+
+    /// The box that `<b>` generates in a `<div>`.
+    fn b_box(css: &str, tag: &str) -> Option<(BoxKind, Level)> {
+        let (doc, _, tree) = built(&format!("<div><{tag}></{tag}></div>"), css);
+        let of = |b: &&LayoutBox| {
+            b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some(&tag[..1])
+        };
+        tree.boxes.iter().find(of).map(|b| (b.kind, b.level))
+    }
+
+    #[test]
+    fn kind_and_level_of_each_display() {
+        use BoxKind::{BlockContainer, InlineBlock, InlineBox};
+        for (display, kind, level) in [
+            ("block", BlockContainer, Level::Block),
+            ("flex", BlockContainer, Level::Block),
+            ("inline", InlineBox, Level::Inline),
+            ("inline-block", InlineBlock, Level::Inline),
+            ("inline-flex", InlineBlock, Level::Inline),
+        ] {
+            for (float, floats) in [("none", false), ("left", true), ("right", true)] {
+                for (position, positioned) in [
+                    ("static", false),
+                    ("relative", false),
+                    ("absolute", true),
+                    ("fixed", true),
+                ] {
+                    let css = format!("b{{display:{display};float:{float};position:{position}}}");
+                    let want = match (positioned, floats) {
+                        (true, _) => (BlockContainer, Level::Positioned),
+                        (false, true) => (BlockContainer, Level::Float),
+                        _ => (kind, level),
+                    };
+                    assert_eq!(b_box(&css, "b"), Some(want), "{css}");
+                    // A flex item is a block and does not float.
+                    let level = if positioned {
+                        Level::Positioned
+                    } else {
+                        Level::Block
+                    };
+                    let css = format!("div{{display:flex}} {css}");
+                    assert_eq!(b_box(&css, "b"), Some((BlockContainer, level)), "{css}");
+                }
+            }
+        }
+        assert_eq!(b_box("b{display:none;float:left}", "b"), None);
+    }
+
+    /// The boxes under `<body>`, each as a letter, with its children in parentheses.
+    fn shape(html: &str, css: &str) -> String {
+        fn write(tree: &BoxTree, id: BoxId, out: &mut String) {
+            let b = tree.get(id);
+            let text = b.text.as_deref().unwrap_or_default();
+            out.push_str(&match (b.level, b.kind) {
+                (Level::Float, _) => "F".to_string(),
+                (Level::Positioned, _) => "P".to_string(),
+                (_, BoxKind::TextRun | BoxKind::Marker) => format!("'{text}'"),
+                (_, BoxKind::BlockContainer) => "B".to_string(),
+                (_, BoxKind::AnonymousBlock) => "A".to_string(),
+                (_, BoxKind::InlineBox) => "i".to_string(),
+                (_, kind) => format!("{kind:?}"),
+            });
+            if !b.children.is_empty() {
+                out.push('(');
+                b.children.iter().for_each(|c| write(tree, *c, out));
+                out.push(')');
+            }
+        }
+        let css = format!("u{{float:left}} s{{position:absolute}} q{{display:inline-block}} {css}");
+        let (doc, _, tree) = built(html, &css);
+        let mut out = String::new();
+        let body = |b: &BoxId| doc.tag_name(tree.get(*b).style.node()) == Some("body");
+        write(
+            &tree,
+            tree.preorder().into_iter().find(body).unwrap(),
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn what_is_out_of_the_flow_is_with_the_text_next_to_it() {
+        for (html, want) in [
+            // Between blocks.
+            ("<p></p><u></u> <s></s><p></p>", "B(BFPB)"),
+            // Next to text, before or after it.
+            ("<p></p><u></u>a<p></p>", "B(BA(F'a')B)"),
+            ("<p></p>a <s></s> <p></p>", "B(BA('a 'P' ')B)"),
+            ("a<u></u>b<s></s>", "B('a'F'b'P)"),
+            ("<u></u><s></s>", "B(FP)"),
+            ("<u>a<p></p></u>", "B(F(A('a')B))"),
+            // White space counts by what is in the flow before it.
+            ("<p></p> <u></u> a", "B(BA(F' a'))"),
+            ("<b></b><u></u> <b></b>", "B(iF' 'i)"),
+            // It does not split an inline box, but goes with the parts of one.
+            ("<b>a<u></u>b</b>", "B(i('a'F'b'))"),
+            ("<b><u></u>a<p></p><s></s></b> <i></i>", "B(A(F'a')BA(Pi))"),
+        ] {
+            assert_eq!(shape(html, ""), want, "{html}");
+        }
+    }
+
+    #[test]
+    fn atomic_boxes_and_images() {
+        for (html, css, want) in [
+            ("a<q>b<p></p></q>", "", "B('a'InlineBlock(A('b')B))"),
+            ("<img src=x>a", "", "B(Image'a')"),
+            ("<img src=x>a", "img{display:block}", "B(ImageA('a'))"),
+            ("<img src=x>", "img{float:right}", "B(F)"),
+            // Without a source there is no image, and never one of no `display`.
+            ("a<img>", "", "B('a')"),
+            ("a<img src=x>", "img{display:none}", "B('a')"),
+            ("a<br>b", "", "B('a'i'b')"),
+        ] {
+            assert_eq!(shape(html, css), want, "{html} {css}");
+        }
+    }
+
+    #[test]
+    fn flex_items() {
+        for (html, want) in [
+            ("<p></p> <b>a</b> <q></q>", "B(BB('a')B)"),
+            // Text is wrapped, with the line breaks in it.
+            (
+                "a <b></b> b<br>c <img src=x>",
+                "B(A('a ')BA(' b'i'c ')Image)",
+            ),
+            ("<br>", "B(A(i))"),
+            // `float` counts for nothing here, but a positioned box is no item.
+            ("<u>a</u>b<s></s>", "B(B('a')A('b')P)"),
+            // An item is a block container, whatever its `display`.
+            ("<b>a<p></p></b>", "B(B(A('a')B))"),
+        ] {
+            assert_eq!(shape(html, "body{display:flex}"), want, "{html}");
+        }
+        let nested = shape("<q>a <b></b></q>", "q{display:inline-flex}");
+        assert_eq!(nested, "B(InlineBlock(A('a ')B))");
+    }
+
+    #[test]
+    fn a_marker_is_where_the_first_line_is_going_to_be() {
+        for (html, css, want) in [
+            ("<li>a", "", "B(B('•''a'))"),
+            ("<li>", "", "B(B('•'))"),
+            ("<li>a", "li{list-style:circle}", "B(B('◦''a'))"),
+            ("<li>a", "li{list-style:square}", "B(B('▪''a'))"),
+            ("<li>a", "li{list-style:none}", "B(B('a'))"),
+            ("<li>a", "li{display:inline}", "B(i('a'))"),
+            ("<li>a", "li{display:flex}", "B(B(A('a')))"),
+            ("<li><u></u>a", "", "B(B('•'F'a'))"),
+            ("<li><u></u>", "", "B(B('•'F))"),
+            // In the first plain block that has text.
+            ("<li><p>a</p>b", "", "B(B(B('•''a')A('b')))"),
+            ("<li>a<p></p>", "", "B(B(A('•''a')B))"),
+            ("<li><div><p>a", "", "B(B(B(B('•''a'))))"),
+            ("<li><b></b> <p>a", "", "B(B(A(i' ')B('•''a')))"),
+            ("<li><u></u><p>a", "", "B(B(FB('•''a')))"),
+            // Not in an empty one before it, unless there is no other.
+            ("<li><div></div>a", "", "B(B(BA('•''a')))"),
+            ("<li><p></p><p>a", "", "B(B(BB('•''a')))"),
+            (
+                "<li><ul><li></ul>a",
+                "li li{list-style:none}",
+                "B(B(B(B)A('•''a')))",
+            ),
+            (
+                "<li><ul></ul><p><u>b</u></p>a",
+                "",
+                "B(B(BB(F('b'))A('•''a')))",
+            ),
+            ("<li><p></p><p></p>", "", "B(B(B('•')B))"),
+            ("<li><p>a", "p{display:flex}", "B(B(B(A('a'))))"),
+            ("<li><ul><li>a", "", "B(B(B(B('•''a'))))"),
+        ] {
+            let css = format!("ul{{list-style:disc}} {css}");
+            assert_eq!(shape(html, &css), want, "{html} {css}");
+        }
+    }
+
+    #[test]
+    fn list_items_are_numbered() {
+        for (html, want) in [
+            ("<ol><li><li><li></ol>", "1. 2. 3."),
+            ("<ol start=5><li><li></ol>", "5. 6."),
+            (
+                "<ol start=-1><li><li value=9><p></p><li></ol>",
+                "-1. 9. 10.",
+            ),
+            ("<ol start=x><li><li value=1.5></ol>", "1. 2."),
+            // The first item has no place for its marker; the 1 is that of the list in it.
+            ("<ol><li><ol><li>a</ol><li></ol>", "1. 2."),
+            // An item that is none is not counted, and one without a marker is.
+            ("<ol><li><li class=n><li class=m><li></ol>", "1. 3."),
+            ("<ul start=5><li></ul>", "1."),
+            (
+                "<ol start=2147483647><li><li></ol>",
+                "2147483647. 2147483647.",
+            ),
+            (
+                "<ol start=-2147483648><li><li></ol>",
+                "-2147483647. -2147483646.",
+            ),
+        ] {
+            let css = "ul,ol{list-style:decimal} .n{display:inline} .m{list-style:none}";
+            let (_, _, tree) = built(html, css);
+            let markers = tree.preorder().into_iter().map(|b| tree.get(b));
+            let markers = markers.filter(|b| b.kind == BoxKind::Marker);
+            let texts: Vec<&str> = markers.map(|b| b.text.as_deref().unwrap()).collect();
+            assert_eq!(texts.join(" "), want, "{html}");
+        }
+    }
+
+    #[test]
+    fn marker_shapes() {
+        // DejaVu Sans at 16 px.
+        assert_eq!(marker_symbol(ListStyleType::Disc, 14.85), Some((10.0, 5.0)));
+        assert_eq!(marker_symbol(ListStyleType::Circle, 14.4), Some((9.0, 5.0)));
+        assert_eq!(
+            marker_symbol(ListStyleType::Square, 26.0),
+            Some((17.0, 9.0))
+        );
+        assert_eq!(marker_symbol(ListStyleType::Decimal, 15.0), None);
+        assert_eq!(marker_symbol(ListStyleType::None, 15.0), None);
+    }
+
+    #[test]
+    fn who_has_a_formatting_context_of_its_own() {
+        for (tag, css, want) in [
+            ("b", "b{display:block}", false),
+            ("b", "b{display:block;position:relative}", false),
+            ("b", "b{display:flex}", true),
+            ("b", "b{display:inline-flex}", true),
+            ("b", "b{display:inline-block}", true),
+            ("b", "b{float:left}", true),
+            ("b", "b{position:absolute}", true),
+            ("img src=x", "img{display:block}", true),
+        ] {
+            let (doc, styled, tree) = built(&format!("<{tag}>"), css);
+            let tag = tag.split(' ').next();
+            let of = |b: &BoxId| doc.tag_name(tree.get(*b).style.node()) == tag;
+            let b = tree.preorder().into_iter().find(of).unwrap();
+            assert_eq!(own_context(&tree, b, &styled), want, "{css}");
+            assert!(own_context(&tree, tree.root(), &styled));
+        }
+        // An anonymous block has none, whatever the style it shows.
+        let (_, styled, tree) = built("<div>a<p></p></div>", "div{float:left}");
+        let anonymous = |b: &BoxId| tree.get(*b).kind == BoxKind::AnonymousBlock;
+        let anonymous = tree.preorder().into_iter().find(anonymous).unwrap();
+        assert!(!own_context(&tree, anonymous, &styled));
+        assert!(!is_flex(&tree, anonymous, &styled));
+    }
+
+    #[test]
+    fn many_floats_and_items_take_linear_time() {
+        let html = format!("a{}", "<u></u> <li>x</li> ".repeat(20_000));
+        let (_, _, tree) = built(&html, "u{float:left} li{list-style:decimal}");
+        assert!(tree.len() > 80_000);
     }
 
     #[test]
