@@ -28,8 +28,8 @@ pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb) -> 
                         .is_some_and(|b| !is_off_page(b, at, width, height));
                     if seen {
                         let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
-                        let gx = (at.0 + bmp.left as f32).round() as i32;
-                        let gy = (at.1 - bmp.top as f32).round() as i32;
+                        let gx = round_half_up(at.0 + bmp.left as f32) as i32;
+                        let gy = round_half_up(at.1 - bmp.top as f32) as i32;
                         pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
                     }
                     pen_x += g.x_advance;
@@ -38,6 +38,13 @@ pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb) -> 
         }
     }
     pixmap
+}
+
+/// `v.round()`, but halves below 0 go up as those above 0 do. A box or a line of text then moves as
+/// one when it is partly off the page. Chrome rounds this way; starfish-rs takes -0.5 to -1.
+pub(crate) fn round_half_up(v: f32) -> f32 {
+    let nearest = v.round();
+    if nearest - v == -0.5 { nearest + 1.0 } else { nearest }
 }
 
 /// Whether a glyph with this `FontDb::glyph_box` cannot have a pixel on the page when its pen is at `at`.
@@ -140,6 +147,38 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(!is_off_page([0.0, 0.0, 9.0, 9.0], (bad, 5.0), 30, 24));
         }
+    }
+
+    #[test]
+    fn halves_go_up_and_all_else_to_the_nearest() {
+        let cases = [(-1.5, -1.0), (-0.5, 0.0), (0.5, 1.0), (1.5, 2.0), (-0.75, -1.0), (-0.25, 0.0), (-2.0, -2.0)];
+        for (v, want) in cases {
+            assert_eq!(round_half_up(v), want, "{v}");
+        }
+        // Where `(v + 0.5).floor()` is wrong.
+        for v in [0.49999997, -0.50000006, 8388609.0, -8388609.0, f32::MAX, f32::NEG_INFINITY] {
+            assert_eq!(round_half_up(v), v.round(), "{v}");
+        }
+        assert!(round_half_up(f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn text_cut_by_an_edge_stays_in_line() {
+        // The last column and row with ink.
+        let end = |text: &str, at: (f32, f32)| {
+            let mut cmd = run(text, 0.0);
+            if let PaintCmd::GlyphRun { origin, .. } = &mut cmd {
+                *origin = at;
+            }
+            let pm = rasterize(&[cmd], 24, 24, &fonts());
+            let ink = |x: u32, y: u32| pm.pixel(x, y) != WHITE;
+            let column = (0..24).rev().find(|&x| (0..24).any(|y| ink(x, y)));
+            (column.unwrap(), (0..24).rev().find(|&y| (0..24).any(|x| ink(x, y))).unwrap())
+        };
+        // The baseline is at 11.5: the top of "x" is at 2.5, but that of "l" at -0.5.
+        assert_eq!((end("x", (0.0, -3.5)).1, end("l", (0.0, -3.5)).1), (11, 11));
+        // The left of "l" is at 1.5, then at -1.5.
+        assert_eq!(end("l", (0.5, 0.0)).0, end("l", (-2.5, 0.0)).0 + 3);
     }
 
     #[test]

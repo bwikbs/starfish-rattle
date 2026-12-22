@@ -8,6 +8,8 @@ use starfish_font::FontDb;
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
 use starfish_style::{BorderStyle, ComputedStyle, Display, FontWeight, Rgba, StyledTree};
 
+use crate::raster::round_half_up;
+
 /// A paint command in page coordinates, which the rasterizer rounds. Colors are straight.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaintCmd {
@@ -79,8 +81,8 @@ fn emit_borders(b: &LayoutBox, style: &ComputedStyle, out: &mut Vec<PaintCmd>) {
     let edges = b.dimensions.border;
     let bb = b.dimensions.border_box();
     // The outer box goes to whole pixels first, so that the sides meet.
-    let (l, t) = (bb.x.round(), bb.y.round());
-    let (r, bot) = ((bb.x + bb.width).round(), (bb.y + bb.height).round());
+    let (l, t) = (round_half_up(bb.x), round_half_up(bb.y));
+    let (r, bot) = (round_half_up(bb.x + bb.width), round_half_up(bb.y + bb.height));
     let (width, height) = (r - l, bot - t);
     let side_height = height - edges.top - edges.bottom;
     let sides = [
@@ -236,6 +238,18 @@ mod tests {
             rect(30.0, 15.0, 4.0, 9.0),
         ];
         assert_eq!(fills(&cmds), sides.map(|r| (r, BLUE)));
+    }
+
+    #[test]
+    fn a_border_half_a_pixel_off_the_page_is_on_it() {
+        let border = |margin: &str| {
+            let css = format!("body{{margin:0}} div{{margin:{margin};width:9px;height:5px;border:2px solid #0000ff}}");
+            fills(&list("<div></div>", &css))[0].0
+        };
+        // As Chrome draws them.
+        assert_eq!(border("-0.5px 0 0 -0.5px"), rect(0.0, 0.0, 13.0, 2.0));
+        assert_eq!(border("-1.5px 0 0 -1.5px"), rect(-1.0, -1.0, 13.0, 2.0));
+        assert_eq!(border("-0.75px 0 0 -0.75px"), rect(-1.0, -1.0, 13.0, 2.0));
     }
 
     #[test]
