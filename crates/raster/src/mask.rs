@@ -1,0 +1,528 @@
+// Ported from starfish-rs crates/paint/src/raster.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
+// The coverage is not: that file fills paths with tiny-skia, which samples 4x4 points of a pixel.
+//! Coverage masks of rounded rects: fills, rings and shadows.
+
+/// A rect with rounded corners. The radii are for TL, TR, BR, BL, `rx` across and `ry` down.
+/// A corner is square if either is 0 or less. If two radii do not fit the side they share, all
+/// four corners are scaled down alike (CSS Backgrounds 3, 5.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub rx: [f32; 4],
+    pub ry: [f32; 4],
+}
+
+/// 8-bit coverage, row by row: `coverage.len() == width * height`. The top left is at `(x, y)` on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mask {
+    pub x: i32,
+    pub y: i32,
+    pub width: usize,
+    pub height: usize,
+    pub coverage: Vec<u8>,
+}
+
+impl Mask {
+    /// `shape` less `hole`: the covered part of each pixel, times 255 and rounded. The mask is the
+    /// pixels of `shape`, `margin` more on each side, cut to `clip` (left, top, right, bottom).
+    /// `None` if that is empty, if `shape` is, or if a value is not finite. An empty `hole` is none.
+    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, clip: [i32; 4]) -> Option<Mask> {
+        if !shape.is_finite() || hole.is_some_and(|h| !h.is_finite()) || shape.is_empty() {
+            return None;
+        }
+        // `f64`, as `f32` has no hundredths of a pixel left some 100,000 px down a page.
+        let (right, bottom) = (shape.x as f64 + shape.width as f64, shape.y as f64 + shape.height as f64);
+        let left = (shape.x.floor() as i32).saturating_sub_unsigned(margin).max(clip[0]);
+        let top = (shape.y.floor() as i32).saturating_sub_unsigned(margin).max(clip[1]);
+        let right = (right.ceil() as i32).saturating_add_unsigned(margin).min(clip[2]);
+        let bottom = (bottom.ceil() as i32).saturating_add_unsigned(margin).min(clip[3]);
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let (width, height) = (right.abs_diff(left) as usize, bottom.abs_diff(top) as usize);
+        let mut coverage = vec![0; width.checked_mul(height)?];
+
+        let mut edges =
+            Edges { left: left as f64, top: top as f64, width: width as f64, height: height as f64, lines: Vec::new() };
+        edges.add(shape, 1.0);
+        if let Some(hole) = hole.filter(|h| !h.is_empty()) {
+            edges.add(hole, -1.0);
+        }
+        // By how much the coverage of each pixel differs from that of the one before it.
+        let mut steps = vec![0.0; width + 1];
+        for (y, row) in coverage.chunks_exact_mut(width).enumerate() {
+            steps.fill(0.0);
+            for line in &edges.lines {
+                line.cover(y as f64, &mut steps);
+            }
+            let mut covered = 0.0;
+            for (c, step) in row.iter_mut().zip(&steps) {
+                covered += *step;
+                // Below 0 where the hole is outside the shape.
+                *c = (covered.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+        Some(Mask { x: left, y: top, width, height, coverage })
+    }
+
+    /// Three box blurs of `radius` across and down, as if the pixels at the edge of the mask went on
+    /// beyond it. The time does not depend on `radius`. Nothing happens if it is 0.
+    pub fn blur(&mut self, radius: u32) {
+        if radius == 0 || self.area().is_none() {
+            return;
+        }
+        let mut turned = vec![0; self.coverage.len()];
+        for _ in 0..3 {
+            blur_and_turn(&self.coverage, &mut turned, self.width, radius as usize);
+            blur_and_turn(&turned, &mut self.coverage, self.height, radius as usize);
+        }
+    }
+
+    /// Clears the pixels that `shape` covers whole (coverage 255).
+    pub fn cut(&mut self, shape: &RoundRect) {
+        let Some(area) = self.area() else {
+            return;
+        };
+        let clip = area.map(|v| v.min(i32::MAX as i64) as i32);
+        let Some(cut) = Mask::new(shape, None, 0, clip) else {
+            return;
+        };
+        let (dx, dy) = (cut.x.abs_diff(self.x) as usize, cut.y.abs_diff(self.y) as usize);
+        for (y, row) in cut.coverage.chunks_exact(cut.width).enumerate() {
+            let at = (dy + y) * self.width + dx;
+            for (c, cov) in self.coverage[at..at + cut.width].iter_mut().zip(row) {
+                if *cov == 255 {
+                    *c = 0;
+                }
+            }
+        }
+    }
+
+    /// The mask's left, top, right and bottom on the page. `None` if it is empty or `coverage` does
+    /// not have its size, as anyone can write the fields.
+    pub(crate) fn area(&self) -> Option<[i64; 4]> {
+        let len = self.width.checked_mul(self.height)?;
+        if len == 0 || len != self.coverage.len() {
+            return None;
+        }
+        let (x, y) = (self.x as i64, self.y as i64);
+        Some([x, y, x + self.width as i64, y + self.height as i64])
+    }
+
+    /// The coverage of the pixel at `(x, y)` on the page, which must be in `area()`.
+    pub(crate) fn at(&self, x: i64, y: i64) -> u8 {
+        self.coverage[(y - self.y as i64) as usize * self.width + (x - self.x as i64) as usize]
+    }
+}
+
+/// Blurs the rows of `src`, `width` long, and writes them as the columns of `dst`.
+fn blur_and_turn(src: &[u8], dst: &mut [u8], width: usize, radius: usize) {
+    let height = src.len() / width;
+    let window = 2 * radius as u64 + 1;
+    let inside = radius.min(width - 1);
+    for (y, row) in src.chunks_exact(width).enumerate() {
+        let mut sum = row[0] as u64 * radius as u64 + row[width - 1] as u64 * (radius - inside) as u64;
+        sum += row[..=inside].iter().map(|&c| c as u64).sum::<u64>();
+        for x in 0..width {
+            dst[x * height + y] = (sum / window) as u8;
+            sum += row[(x + radius + 1).min(width - 1)] as u64;
+            sum -= row[x.saturating_sub(radius)] as u64;
+        }
+    }
+}
+
+impl RoundRect {
+    fn is_finite(&self) -> bool {
+        let sides = [self.x, self.y, self.width, self.height];
+        sides.iter().chain(&self.rx).chain(&self.ry).all(|v| v.is_finite())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.width <= 0.0 || self.height <= 0.0
+    }
+
+    /// The radii (across, down) of each corner, scaled down until they fit.
+    fn fitted(&self) -> [(f64, f64); 4] {
+        let radii: [(f64, f64); 4] = std::array::from_fn(|i| match self.rx[i] > 0.0 && self.ry[i] > 0.0 {
+            true => (self.rx[i] as f64, self.ry[i] as f64),
+            false => (0.0, 0.0),
+        });
+        let [tl, tr, br, bl] = radii;
+        let fit = |side: f32, sum: f64| if sum > side as f64 { side as f64 / sum } else { 1.0 };
+        let across = fit(self.width, tl.0 + tr.0).min(fit(self.width, bl.0 + br.0));
+        let down = fit(self.height, tl.1 + bl.1).min(fit(self.height, tr.1 + br.1));
+        let scale = across.min(down);
+        radii.map(|(x, y)| (x * scale, y * scale))
+    }
+}
+
+/// A part of an outline that goes down from `from` to `to`, `(x, y)` in the mask.
+/// It covers what is to the right of it, times `sign`.
+struct Line {
+    from: (f64, f64),
+    to: (f64, f64),
+    sign: f64,
+}
+
+impl Line {
+    /// Adds what the line covers in the row of pixels at `y`. `steps` is one longer than the row.
+    fn cover(&self, y: f64, steps: &mut [f64]) {
+        let ((x0, y0), (x1, y1)) = (self.from, self.to);
+        let (top, bottom) = (y0.max(y), y1.min(y + 1.0));
+        if top >= bottom {
+            return;
+        }
+        let x_at = |v: f64| x0 + (v - y0) * (x1 - x0) / (y1 - y0);
+        let (a, b) = (x_at(top), x_at(bottom));
+        let (left, right) = (a.min(b), a.max(b));
+        let covered = (bottom - top) * self.sign;
+        // The casts take what is left of the mask to 0.
+        let last = (right.ceil() as usize).min(steps.len() - 1);
+        let mut before = 0.0;
+        for x in left.floor() as usize..last {
+            // How much of the line is left of this pixel, and in it. It covers all of the pixel
+            // from the former, and from the latter what is right of its middle.
+            let (from, to) = (left.max(x as f64), right.min(x as f64 + 1.0));
+            let (past, here) = match right > left {
+                true => ((from - left) / (right - left), (to - from) / (right - left)),
+                false => (0.0, 1.0),
+            };
+            let share = covered * (past + here * (x as f64 + 1.0 - (from + to) / 2.0));
+            steps[x] += share - before;
+            before = share;
+        }
+        steps[last] += covered - before;
+    }
+}
+
+/// How far (px) a line may be from the curve it stands for: it takes less than 1/255 off a pixel.
+const FLATNESS: f64 = 1.0 / 1024.0;
+
+/// The outlines of a mask's shapes, as lines.
+struct Edges {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    lines: Vec<Line>,
+}
+
+impl Edges {
+    /// Adds the outline of `r`, whose inside counts `sign` times.
+    fn add(&mut self, r: &RoundRect, sign: f64) {
+        let (left, top) = (r.x as f64 - self.left, r.y as f64 - self.top);
+        let (right, bottom) = (left + r.width as f64, top + r.height as f64);
+        let [tl, tr, br, bl] = r.fitted();
+        // The outline covers from its left side on, and no more from its right side on.
+        self.corner((left, top), tl, (1.0, 1.0), sign);
+        self.line((left, top + tl.1), (left, bottom - bl.1), sign);
+        self.corner((left, bottom), bl, (1.0, -1.0), sign);
+        self.corner((right, top), tr, (-1.0, 1.0), -sign);
+        self.line((right, top + tr.1), (right, bottom - br.1), -sign);
+        self.corner((right, bottom), br, (-1.0, -1.0), -sign);
+    }
+
+    /// Adds the arc of a corner at `at`, as the cubic curve starfish-rs draws, cut into lines.
+    /// `inward` is where the rect is from its corner: 1 or -1 on each axis.
+    fn corner(&mut self, at: (f64, f64), (rx, ry): (f64, f64), inward: (f64, f64), sign: f64) {
+        const KAPPA: f64 = 0.5522848;
+        // How far the curve is from the end of a radius at `t`: 0 at 0, 1 at 1.
+        let along = |t: f64| t * t * (3.0 * (1.0 - t) * (1.0 - KAPPA) + t);
+        let point = |t: f64| (at.0 + inward.0 * rx * along(1.0 - t), at.1 + inward.1 * ry * along(t));
+        // A line over the whole arc is off by at most 0.345 of the radius, and each halving takes
+        // three quarters of that away. 30 of them are enough for any arc that is not far off the page.
+        let (mut halvings, mut off) = (0, 0.345 * rx.max(ry));
+        while off > FLATNESS && halvings < 30 {
+            halvings += 1;
+            off /= 4.0;
+        }
+        let mut parts = vec![(0.0, 1.0, halvings)];
+        while let Some((start, end, halvings)) = parts.pop() {
+            let (a, b) = (point(start), point(end));
+            // What a part outside the mask covers in it does not depend on how the part bends.
+            let outside = a.0.max(b.0) <= 0.0
+                || a.0.min(b.0) >= self.width
+                || a.1.max(b.1) <= 0.0
+                || a.1.min(b.1) >= self.height;
+            if halvings == 0 || outside {
+                self.line(a, b, sign);
+            } else {
+                let middle = (start + end) / 2.0;
+                parts.push((start, middle, halvings - 1));
+                parts.push((middle, end, halvings - 1));
+            }
+        }
+    }
+
+    /// Adds a line unless it covers nothing in the mask.
+    fn line(&mut self, a: (f64, f64), b: (f64, f64), sign: f64) {
+        let (from, to) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+        if from.1 < to.1 && to.1 > 0.0 && from.1 < self.height && from.0.min(to.0) < self.width {
+            self.lines.push(Line { from, to, sign });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Pixmap;
+
+    const PAGE: [i32; 4] = [0, 0, 100, 100];
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> RoundRect {
+        RoundRect { x, y, width, height, rx: [0.0; 4], ry: [0.0; 4] }
+    }
+
+    fn round(x: f32, y: f32, width: f32, height: f32, radius: f32) -> RoundRect {
+        RoundRect { rx: [radius; 4], ry: [radius; 4], ..rect(x, y, width, height) }
+    }
+
+    fn mask(shape: &RoundRect) -> Mask {
+        Mask::new(shape, None, 0, PAGE).unwrap()
+    }
+
+    /// The covered area in px.
+    fn area_of(mask: &Mask) -> f64 {
+        mask.coverage.iter().map(|&c| c as f64).sum::<f64>() / 255.0
+    }
+
+    #[test]
+    fn square_mask_on_whole_pixels_paints_as_fill_rect() {
+        for color in [[255, 0, 0, 255], [200, 99, 7, 100]] {
+            let (mut a, mut b) = (Pixmap::new(20, 20).unwrap(), Pixmap::new(20, 20).unwrap());
+            a.fill([10, 200, 90, 255]);
+            b.fill([10, 200, 90, 255]);
+            a.fill_rect(3.0, 4.0, 9.0, 40.0, color);
+            b.fill_mask(&Mask::new(&rect(3.0, 4.0, 9.0, 40.0), None, 2, b.clip()).unwrap(), color);
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn a_pixel_has_the_part_of_it_that_is_covered() {
+        // 0.75, 1, 0.5 across and 0.5, 0.25 down.
+        let m = mask(&rect(1.25, 2.5, 2.25, 0.75));
+        assert_eq!((m.x, m.y, m.width, m.height), (1, 2, 3, 2));
+        assert_eq!(m.coverage, [96, 128, 64, 48, 64, 32]);
+        // Both edges in one pixel, and the same rect far down a page.
+        assert_eq!(mask(&rect(7.25, 7.0, 0.5, 1.0)).coverage, [128]);
+        let far = Mask::new(&rect(1.25, 100000.5, 2.25, 0.75), None, 0, [0, 0, 10, 200000]).unwrap();
+        assert_eq!((far.y, far.coverage), (100000, m.coverage));
+    }
+
+    #[test]
+    fn corners_cover_their_exact_area() {
+        // Measured with 2000 rows a pixel and the curve solved for each. The bottom radii do not
+        // fit, so all are scaled by 10 / 11, and the top right corner is square as its `rx` is 0.
+        let shape = RoundRect { rx: [5.0, 0.0, 3.0, 8.0], ry: [5.0, 4.0, 3.0, 2.0], ..rect(0.0, 0.0, 10.0, 8.0) };
+        let full = 255;
+        let rows = [
+            [0, 9, 128, 222, 253, full, full, full, full, full],
+            [9, 197, full, full, full, full, full, full, full, full],
+            [128, full, full, full, full, full, full, full, full, full],
+            [222, full, full, full, full, full, full, full, full, full],
+            [253, full, full, full, full, full, full, full, full, full],
+            [full, full, full, full, full, full, full, full, full, 249],
+            [202, full, full, full, full, full, full, full, full, 175],
+            [3, 72, 140, 187, 220, 241, 252, 249, 175, 20],
+        ];
+        let m = mask(&shape);
+        for (i, (got, exact)) in m.coverage.iter().zip(rows.as_flattened()).enumerate() {
+            // One off where the area is all but half way: the lines are a bit inside of the curve.
+            assert!(got.abs_diff(*exact) <= 1, "pixel {i}: {got}, not {exact}");
+        }
+    }
+
+    #[test]
+    fn rounded_rect_corner_is_transparent_through() {
+        // A red rounded fill on white: the extreme corner stays white, the center is red.
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        pm.fill([255; 4]);
+        pm.fill_mask(&mask(&round(0.0, 0.0, 100.0, 100.0, 40.0)), [255, 0, 0, 255]);
+        assert_eq!(pm.pixel(1, 1), Some([255; 4]));
+        assert_eq!(pm.pixel(50, 50), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn radii_that_do_not_fit_are_scaled_down_alike() {
+        // 80 + 80 on 40 px: all by a quarter, the corner that had room too.
+        let big = RoundRect { rx: [80.0, 80.0, 80.0, 8.0], ry: [80.0, 80.0, 80.0, 8.0], ..rect(5.0, 5.0, 40.0, 90.0) };
+        let fits = RoundRect { rx: [20.0, 20.0, 20.0, 2.0], ry: [20.0, 20.0, 20.0, 2.0], ..big };
+        assert_eq!(mask(&big), mask(&fits));
+        // Down the side as well: 60 + 60 on 40 px.
+        assert_eq!(mask(&round(5.0, 5.0, 90.0, 40.0, 60.0)), mask(&round(5.0, 5.0, 90.0, 40.0, 20.0)));
+        assert_eq!(mask(&round(5.0, 5.0, 9.0, 9.0, -3.0)), mask(&rect(5.0, 5.0, 9.0, 9.0)));
+    }
+
+    #[test]
+    fn a_ring_is_the_shape_less_the_hole() {
+        let (outer, inner) = (round(10.0, 10.0, 60.0, 40.0, 12.0), round(13.0, 12.5, 54.0, 35.0, 9.0));
+        let ring = Mask::new(&outer, Some(&inner), 0, PAGE).unwrap();
+        let (whole, hole) = (area_of(&mask(&outer)), area_of(&mask(&inner)));
+        assert!((area_of(&ring) - (whole - hole)).abs() < 0.2);
+        // The four corners of a quarter circle take (1 - pi / 4) r^2 each.
+        assert!((whole - (2400.0 - 0.8584 * 144.0)).abs() < 0.2, "{whole}");
+        assert_eq!(ring.coverage[20 * 60 + 2], 255);
+        assert_eq!(ring.coverage[20 * 60 + 3], 0);
+
+        // An empty hole is none, and one that sticks out takes nothing from what is outside.
+        assert_eq!(Mask::new(&outer, Some(&rect(20.0, 20.0, 0.0, 9.0)), 0, PAGE), Some(mask(&outer)));
+        let half = Mask::new(&rect(0.0, 0.0, 4.0, 1.0), Some(&rect(2.0, -5.0, 9.0, 9.0)), 2, [0, 0, 8, 2]).unwrap();
+        assert_eq!(half.coverage, [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_mask_is_no_larger_than_the_clip() {
+        let m = Mask::new(&rect(10.0, 20.0, 5.0, 5.0), None, 3, PAGE).unwrap();
+        assert_eq!((m.x, m.y, m.width, m.height), (7, 17, 11, 11));
+        assert_eq!(area_of(&m), 25.0);
+        for margin in [100, u32::MAX] {
+            let m = Mask::new(&rect(10.0, 20.0, 5.0, 5.0), None, margin, [2, 3, 50, 40]).unwrap();
+            assert_eq!((m.x, m.y, m.width, m.height), (2, 3, 48, 37));
+        }
+        // What is cut off does not change the rest.
+        let shape = round(-7.5, -9.25, 60.5, 70.0, 30.0);
+        let (part, all) = (Mask::new(&shape, None, 0, [20, 5, 60, 30]).unwrap(), mask(&shape));
+        for y in 5..30 {
+            for x in 20..53 {
+                assert_eq!(part.at(x, y), all.at(x, y), "{x} {y}");
+            }
+        }
+        assert_eq!(Mask::new(&rect(200.0, 0.0, 5.0, 5.0), None, 0, PAGE), None);
+        assert_eq!(Mask::new(&rect(-5.0, 0.0, 5.0, 5.0), None, 0, PAGE), None);
+        assert_eq!(Mask::new(&rect(0.0, 0.0, 5.0, 5.0), None, 0, [3, 3, 3, 9]), None);
+    }
+
+    #[test]
+    fn huge_shapes_are_cut_to_the_page() {
+        // The page is in the middle of a side, and the ends of the arcs are far off.
+        for size in [1e9, 1e30, 3e38] {
+            let m = mask(&round(50.25, -size / 2.0, size, size, size));
+            assert_eq!((m.x, m.width, m.height), (50, 50, 100));
+            for row in m.coverage.chunks_exact(50) {
+                assert_eq!((row[0], row[1], row[49]), (191, 255, 255), "{size}");
+            }
+        }
+        // 99.5 px along, the curve of a radius of 50,000 is 0.097 px off the side (a circle 0.099).
+        let m = mask(&round(50.25, -50000.0, 1e5, 1e5, 1e5));
+        assert_eq!((m.coverage[99 * 50], m.coverage[99 * 50 + 1]), (167, 255));
+    }
+
+    #[test]
+    fn empty_and_non_finite_shapes_have_no_mask() {
+        for (w, h) in [(0.0, 5.0), (5.0, 0.0), (-1.0, 5.0), (5.0, -1.0)] {
+            assert_eq!(Mask::new(&rect(1.0, 1.0, w, h), None, 9, PAGE), None);
+        }
+        let good = round(1.0, 1.0, 9.0, 9.0, 2.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut shapes = [good; 6];
+            shapes[0].x = bad;
+            shapes[1].y = bad;
+            shapes[2].width = bad;
+            shapes[3].height = bad;
+            shapes[4].rx[3] = bad;
+            shapes[5].ry[0] = bad;
+            for shape in &shapes {
+                assert_eq!(Mask::new(shape, None, 0, PAGE), None);
+                assert_eq!(Mask::new(&good, Some(shape), 0, PAGE), None);
+                let mut m = mask(&good);
+                m.cut(shape);
+                assert_eq!(m, mask(&good));
+            }
+        }
+    }
+
+    #[test]
+    fn box_blur_spreads_alpha() {
+        // A crisp 255-block in the middle, blurred: edge values become partial.
+        let mut m = Mask::new(&rect(8.0, 8.0, 4.0, 4.0), None, 8, PAGE).unwrap();
+        m.blur(3);
+        // A pixel just outside the original block is now non-zero (spread).
+        assert!(m.at(6, 10) > 0, "blur should spread coverage outward");
+    }
+
+    #[test]
+    fn blur_is_three_box_means_each_way() {
+        let naive = |m: &Mask, radius: i64| {
+            let (w, h) = (m.width as i64, m.height as i64);
+            let mut data = m.coverage.clone();
+            for step in 0..6 {
+                let (dx, dy) = if step % 2 == 0 { (1, 0) } else { (0, 1) };
+                let old = data.clone();
+                let at = |x: i64, y: i64| old[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize] as i64;
+                for (i, v) in data.iter_mut().enumerate() {
+                    let (x, y) = (i as i64 % w, i as i64 / w);
+                    let sum = (-radius..=radius).map(|d| at(x + d * dx, y + d * dy)).sum::<i64>();
+                    *v = (sum / (2 * radius + 1)) as u8;
+                }
+            }
+            data
+        };
+        // The edges of the clip cut it, and some radii are longer than its sides.
+        let m = Mask::new(&round(-3.0, 4.0, 12.0, 9.5, 4.0), None, 5, [0, 0, 11, 16]).unwrap();
+        for radius in [0, 1, 2, 5, 10, 11, 40] {
+            let mut blurred = m.clone();
+            blurred.blur(radius);
+            assert_eq!(blurred.coverage, naive(&m, radius as i64), "radius {radius}");
+        }
+    }
+
+    #[test]
+    fn blur_takes_any_radius() {
+        let full = Mask { x: 0, y: 0, width: 7, height: 3, coverage: vec![255; 21] };
+        for radius in [1, 6, 7, 1 << 20, u32::MAX] {
+            let mut m = full.clone();
+            m.blur(radius);
+            assert_eq!(m, full);
+        }
+        let mut m = Mask { coverage: (0..21).collect(), ..full };
+        m.blur(u32::MAX);
+        // The mean of the ends across, then down.
+        assert_eq!(m.coverage.iter().max(), m.coverage.iter().min());
+    }
+
+    #[test]
+    fn cut_clears_the_pixels_that_are_covered_whole() {
+        let full = Mask { x: 2, y: 3, width: 6, height: 5, coverage: vec![200; 30] };
+        let mut m = full.clone();
+        // It covers x 4.5 to 6 and y 1 to 5.
+        m.cut(&rect(4.5, 1.0, 1.5, 4.0));
+        for y in 3..8 {
+            for x in 2..8 {
+                assert_eq!(m.at(x, y), if x == 5 && y < 5 { 0 } else { 200 }, "{x} {y}");
+            }
+        }
+        for (shape, left) in [(rect(20.0, 3.0, 5.0, 5.0), 30), (rect(-50.0, -50.0, 100.0, 100.0), 0)] {
+            let mut m = full.clone();
+            m.cut(&shape);
+            assert_eq!(m.coverage.iter().filter(|&&c| c != 0).count(), left);
+        }
+        // The pixels at a round corner stay.
+        let mut m = full.clone();
+        m.cut(&round(2.0, 3.0, 6.0, 5.0, 2.0));
+        assert_eq!((m.at(2, 3), m.at(3, 3), m.at(4, 3), m.at(3, 4)), (200, 200, 0, 0));
+    }
+
+    #[test]
+    fn a_mask_without_its_coverage_does_nothing() {
+        let mut pm = Pixmap::new(5, 5).unwrap();
+        for (width, height, len) in [(3, 3, 8), (3, 3, 10), (0, 3, 0), (3, 0, 0), (usize::MAX, 2, 4)] {
+            let m = Mask { x: 0, y: 0, width, height, coverage: vec![9; len] };
+            let mut changed = m.clone();
+            changed.blur(2);
+            changed.cut(&rect(0.0, 0.0, 9.0, 9.0));
+            assert_eq!(m, changed);
+            pm.fill_mask(&m, [255; 4]);
+        }
+        assert_eq!(pm.data(), [0; 100]);
+        // Its right edge is past the last `i32`.
+        let mut m = Mask { x: i32::MAX, y: i32::MAX - 1, width: 2, height: 2, coverage: vec![9; 4] };
+        m.cut(&rect(3e9, 3e9, 5.0, 5.0));
+        pm.fill_mask(&m, [255; 4]);
+        assert_eq!(pm.data(), [0; 100]);
+    }
+}

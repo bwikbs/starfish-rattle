@@ -1,22 +1,40 @@
 // Ported from starfish-rs crates/paint/src/raster.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-// The edge rule of `fill_rect` is from the same file @ 8866dd1.
+// The layers, and the edge rule of `fill_rect` but for its narrow rects, are from the same file @ 8866dd1.
+
+mod gradient;
+mod image;
+mod mask;
+
+pub use gradient::Stop;
+pub use image::Image;
+pub use mask::{Mask, RoundRect};
 
 /// A buffer of premultiplied RGBA8 pixels, row by row: `data.len() == width * height * 4`.
+/// What paints takes places on the page, and leaves what is outside `clip()` as it is.
+/// `pixel` and `data` count from the buffer's own corner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pixmap {
+    x: i32,
+    y: i32,
     width: u32,
     height: u32,
     data: Vec<u8>,
 }
 
 impl Pixmap {
-    /// A transparent black buffer. `None` if a side is 0 or `width * height * 4` overflows `usize`.
+    /// A transparent black buffer at the page's top left.
+    /// `None` if a side is 0 or `width * height * 4` overflows `usize`.
     pub fn new(width: u32, height: u32) -> Option<Pixmap> {
+        Pixmap::new_at(0, 0, width, height)
+    }
+
+    /// As `new`, with its top left at `(x, y)` on the page.
+    pub fn new_at(x: i32, y: i32, width: u32, height: u32) -> Option<Pixmap> {
         if width == 0 || height == 0 {
             return None;
         }
         let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-        Some(Pixmap { width, height, data: vec![0; len] })
+        Some(Pixmap { x, y, width, height, data: vec![0; len] })
     }
 
     pub fn width(&self) -> u32 {
@@ -25,6 +43,12 @@ impl Pixmap {
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// What can be painted, on the page: left, top, right, bottom.
+    pub fn clip(&self) -> [i32; 4] {
+        let (right, bottom) = (self.x.saturating_add_unsigned(self.width), self.y.saturating_add_unsigned(self.height));
+        [self.x, self.y, right, bottom]
     }
 
     pub fn data(&self) -> &[u8] {
@@ -52,35 +76,37 @@ impl Pixmap {
         }
     }
 
-    /// Paints a rect src-over, without anti-aliasing. Each edge goes to the pixel it is nearest to,
-    /// at least one apart, and is then cut to the buffer.
-    /// Nothing is painted if `w <= 0`, `h <= 0` or an argument is NaN or infinite.
-    pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
-        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+    /// Calls `paint` with the page x and y of each pixel of `area` that is in `clip()`, and its bytes.
+    fn paint_area(&mut self, area: [i64; 4], mut paint: impl FnMut(i64, i64, &mut [u8])) {
+        let clip = self.clip().map(i64::from);
+        let (left, right) = (area[0].max(clip[0]), area[2].min(clip[2]));
+        if left >= right {
             return;
         }
-        let (left, top) = (x.round(), y.round());
-        let right = (x + w).round().max(left + 1.0);
-        let bottom = (y + h).round().max(top + 1.0);
-        // The casts take what is below 0 to 0.
-        let (left, right) = (left as usize, (right as usize).min(self.width as usize));
-        let (top, bottom) = (top as usize, (bottom as usize).min(self.height as usize));
-        let src = premultiply(color);
-        let inv = 255 - color[3] as u32;
-        for py in top..bottom {
-            for px in left..right {
-                let idx = (py * self.width as usize + px) * 4;
-                // Not `src_over_pixel`: starfish-rs paints rects with tiny-skia, which rounds this way.
-                for i in 0..4 {
-                    let dst = self.data[idx + i] as u32;
-                    self.data[idx + i] = (src[i] as u32 + (dst * inv + 255) / 256) as u8;
-                }
+        let (x0, y0, stride) = (self.x as i64, self.y as i64, self.width as i64);
+        for y in area[1].max(clip[1])..area[3].min(clip[3]) {
+            let row = (y - y0) * stride - x0;
+            let pixels = &mut self.data[(row + left) as usize * 4..(row + right) as usize * 4];
+            for (x, pixel) in (left..right).zip(pixels.chunks_exact_mut(4)) {
+                paint(x, y, pixel);
             }
         }
     }
 
+    /// Paints a rect src-over, without anti-aliasing. Each edge goes to the pixel it is nearest to,
+    /// at least one apart. Nothing is painted if `w <= 0`, `h <= 0`, the rect ends before the page
+    /// starts, or an argument is NaN or infinite.
+    pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
+        let (Some((left, right)), Some((top, bottom))) = (snap(x, w), snap(y, h)) else {
+            return;
+        };
+        let src = premultiply(color);
+        let area = [left as i64, top as i64, right as i64, bottom as i64];
+        self.paint_area(area, |_, _, pixel| src_over_whole(pixel, src));
+    }
+
     /// Paints `color` src-over, weighted by an 8-bit coverage mask of `cov_width * cov_height`
-    /// (row by row) whose top left is at `(gx, gy)`, cut to the buffer.
+    /// (row by row) whose top left is at `(gx, gy)`.
     /// Nothing is painted if `coverage` is shorter than that.
     pub fn blit_coverage(
         &mut self,
@@ -95,27 +121,45 @@ impl Pixmap {
             Some(len) if len > 0 && len <= coverage.len() => {}
             _ => return,
         }
-        // `i64`, since `gx + col` may not fit in an `i32`.
-        let (pw, ph) = (self.width as i64, self.height as i64);
-        for row in 0..cov_height {
-            let py = gy as i64 + row as i64;
-            if py < 0 || py >= ph {
-                continue;
-            }
-            for col in 0..cov_width {
-                let px = gx as i64 + col as i64;
-                if px < 0 || px >= pw {
-                    continue;
-                }
-                let cov = coverage[row * cov_width + col];
-                let a = (cov as u32 * color[3] as u32 / 255) as u8;
-                if a == 0 {
-                    continue;
-                }
-                let idx = ((py * pw + px) as usize) * 4;
-                src_over_pixel(&mut self.data, idx, color, a);
-            }
+        // `i64`, since `gx + cov_width` may not fit in an `i32`.
+        let (left, top) = (gx as i64, gy as i64);
+        let area = [left, top, left + cov_width as i64, top + cov_height as i64];
+        self.paint_area(area, |x, y, pixel| {
+            src_over_covered(pixel, color, coverage[(y - top) as usize * cov_width + (x - left) as usize]);
+        });
+    }
+
+    /// Paints `color` src-over through `mask`: as `fill_rect` where it is 255, as `blit_coverage` elsewhere.
+    /// Nothing is painted if the mask's `coverage` does not have its size.
+    pub fn fill_mask(&mut self, mask: &Mask, color: [u8; 4]) {
+        let Some(area) = mask.area() else {
+            return;
+        };
+        let src = premultiply(color);
+        self.paint_area(area, |x, y, pixel| match mask.at(x, y) {
+            255 => src_over_whole(pixel, src),
+            cov => src_over_covered(pixel, color, cov),
+        });
+    }
+
+    /// Paints `layer` src-over at its place on the page, its alpha scaled by `opacity` (0 to 1).
+    pub fn composite(&mut self, layer: &Pixmap, opacity: f32) {
+        if opacity.is_nan() || opacity <= 0.0 {
+            return;
         }
+        let opacity = opacity.min(1.0);
+        let (x0, y0, stride) = (layer.x as i64, layer.y as i64, layer.width as i64);
+        self.paint_area(layer.clip().map(i64::from), |x, y, pixel| {
+            let at = ((y - y0) * stride + x - x0) as usize * 4;
+            let src = &layer.data[at..at + 4];
+            if src[3] == 0 {
+                return;
+            }
+            let left = 1.0 - src[3] as f32 * opacity / 255.0;
+            for (d, s) in pixel.iter_mut().zip(src) {
+                *d = (*s as f32 * opacity + *d as f32 * left + 0.5) as u8;
+            }
+        });
     }
 
     /// A straight RGBA8 copy, for PNG. Pixels whose alpha is 255 or 0 stay as they are.
@@ -135,11 +179,42 @@ impl Pixmap {
     }
 }
 
+/// The first pixel of a box along one axis and the one after its last, which are whole numbers.
+/// `None` for a box that is empty, not finite or before the page.
+/// Half a pixel goes up below 0 too, as in Chrome: `round` would lose a box at -0.5 that is 0.9 wide.
+fn snap(start: f32, size: f32) -> Option<(f32, f32)> {
+    let end = start + size;
+    if !(start.is_finite() && size.is_finite()) || size <= 0.0 || end <= 0.0 {
+        return None;
+    }
+    let first = (start + 0.5).floor();
+    let end = (end + 0.5).floor().max(first + 1.0);
+    // Past 2^24 one more can be the same number.
+    (first < end).then_some((first, end))
+}
+
 /// Rounds to nearest, as tiny-skia does.
 fn premultiply(color: [u8; 4]) -> [u8; 4] {
     let a = color[3] as u32;
     let scale = |c: u8| ((c as u32 * a + 127) / 255) as u8;
     [scale(color[0]), scale(color[1]), scale(color[2]), color[3]]
+}
+
+/// Composites the premultiplied `src` over `pixel`.
+/// Not `src_over_pixel`: starfish-rs paints rects with tiny-skia, which rounds this way.
+fn src_over_whole(pixel: &mut [u8], src: [u8; 4]) {
+    let inv = 255 - src[3] as u32;
+    for (d, s) in pixel.iter_mut().zip(src) {
+        *d = (s as u32 + (*d as u32 * inv + 255) / 256) as u8;
+    }
+}
+
+/// Composites the straight `color` over `pixel`, its alpha scaled by the coverage `cov`.
+fn src_over_covered(pixel: &mut [u8], color: [u8; 4], cov: u8) {
+    let a = (cov as u32 * color[3] as u32 / 255) as u8;
+    if a != 0 {
+        src_over_pixel(pixel, 0, color, a);
+    }
 }
 
 /// Composites a straight color, premultiplied by `a`, over the premultiplied pixel at `idx`:
@@ -297,6 +372,8 @@ mod tests {
         assert_eq!(rect(-1.0, 0.0, 0.2, 5.0), None);
         assert_eq!(rect(6.0, 0.0, 5.0, 5.0), None);
         assert_eq!(rect(1e30, 1e30, 5.0, 5.0), None);
+        assert_eq!(rect(-3e38, -3e38, f32::MAX, f32::MAX), Some((0, 0, 6, 6)));
+        assert_eq!(rect(3e38, 0.0, f32::MAX, 5.0), None);
     }
 
     #[test]
@@ -308,6 +385,36 @@ mod tests {
             assert_eq!(rect(1.0, bad, 2.0, 2.0), None);
             assert_eq!(rect(1.0, 1.0, bad, 2.0), None);
             assert_eq!(rect(1.0, 1.0, 2.0, bad), None);
+        }
+    }
+
+    #[test]
+    fn narrow_rects_are_those_of_chrome() {
+        // The pixels Chrome 159 paints of a box from `x` on that is 0.1, 0.3, 0.9 and 1.6 wide, and
+        // the same down a page. `round` gives another one for -0.4 and 0.3 and for -0.5 and 0.9.
+        let none = (0, 0);
+        let table = [
+            (-1.5, [none, none, none, none]),
+            (-1.0, [none, none, none, (0, 1)]),
+            (-0.75, [none, none, none, (0, 1)]),
+            (-0.5, [none, none, (0, 1), (0, 1)]),
+            (-0.4, [none, none, (0, 1), (0, 1)]),
+            (-0.25, [none, (0, 1), (0, 1), (0, 1)]),
+            (0.0, [(0, 1), (0, 1), (0, 1), (0, 2)]),
+            (0.3, [(0, 1), (0, 1), (0, 1), (0, 2)]),
+            (0.5, [(1, 2), (1, 2), (1, 2), (1, 2)]),
+            (0.6, [(1, 2), (1, 2), (1, 2), (1, 2)]),
+            (1.5, [(2, 3), (2, 3), (2, 3), (2, 3)]),
+        ];
+        for (start, ends) in table {
+            for (size, (first, end)) in [0.1, 0.3, 0.9, 1.6].into_iter().zip(ends) {
+                let (across, down) = match (first, end) {
+                    (0, 0) => (None, None),
+                    _ => (Some((first, 0, end, 6)), Some((0, first, 6, end))),
+                };
+                assert_eq!(rect(start, 0.0, size, 6.0), across, "x {start} {size}");
+                assert_eq!(rect(0.0, start, 6.0, size), down, "y {start} {size}");
+            }
         }
     }
 
@@ -342,6 +449,100 @@ mod tests {
         assert_eq!(painted(|pm| pm.blit_coverage(&[], 0, usize::MAX, 1, 1, RED)), None);
         assert_eq!(painted(|pm| pm.blit_coverage(&[255; 3], 2, 2, 1, 1, RED)), None);
         assert_eq!(painted(|pm| pm.blit_coverage(&[255; 3], usize::MAX, 2, 1, 1, RED)), None);
+    }
+
+    #[test]
+    fn clip_is_the_buffer_on_the_page() {
+        assert_eq!(Pixmap::new(3, 2).unwrap().clip(), [0, 0, 3, 2]);
+        assert_eq!(Pixmap::new_at(-7, 9, 3, 2).unwrap().clip(), [-7, 9, -4, 11]);
+        let far = Pixmap::new_at(i32::MAX - 1, i32::MIN, 3, 2).unwrap();
+        assert_eq!(far.clip(), [i32::MAX - 1, i32::MIN, i32::MAX, i32::MIN + 2]);
+        assert_eq!(Pixmap::new_at(1, 1, 0, 2), None);
+    }
+
+    /// Something of every method that paints, over the edges of all tiles below.
+    fn paint_scene(pm: &mut Pixmap) {
+        pm.fill_rect(2.4, 1.5, 30.0, 25.0, [200, 99, 7, 100]);
+        let coverage: Vec<u8> = (0..180).collect();
+        pm.blit_coverage(&coverage, 15, 12, 5, 6, [10, 20, 200, 220]);
+        let round = RoundRect { x: 3.5, y: 2.25, width: 28.0, height: 22.0, rx: [9.0; 4], ry: [7.0; 4] };
+        // The mask is that of the page, not of the buffer: a blur looks past the edge of a buffer.
+        let mut mask = Mask::new(&round, None, 6, [0, 0, 40, 30]).unwrap();
+        mask.blur(2);
+        pm.fill_mask(&mask, [0, 120, 40, 180]);
+        let stops = [Stop { at: 0.0, color: [255, 0, 0, 90] }, Stop { at: 1.0, color: [0, 0, 255, 255] }];
+        pm.fill_gradient(&Mask::new(&round, None, 0, pm.clip()).unwrap(), (4.0, 3.0), (30.0, 20.0), &stops);
+        let image = Image::new(5, 4, (0..80).map(|v| v * 3).collect()).unwrap();
+        pm.draw_image(&image, (9.0, 7.0, 21.0, 17.0));
+        pm.draw_image(&image, (18.0, 13.0, 5.0, 4.0));
+        let mut layer = Pixmap::new_at(11, 9, 14, 13).unwrap();
+        layer.fill([90, 200, 30, 140]);
+        pm.composite(&layer, 0.6);
+    }
+
+    #[test]
+    fn tiles_together_are_the_page() {
+        let mut page = Pixmap::new(40, 30).unwrap();
+        page.fill(WHITE);
+        paint_scene(&mut page);
+        let tiles = [(0, 0, 17, 12), (17, 0, 23, 12), (0, 12, 17, 18), (17, 12, 23, 18), (-3, -2, 46, 40)];
+        for (x0, y0, width, height) in tiles {
+            let mut tile = Pixmap::new_at(x0, y0, width, height).unwrap();
+            tile.fill(WHITE);
+            paint_scene(&mut tile);
+            for y in 0..height {
+                for x in 0..width {
+                    let (px, py) = (x0 + x as i32, y0 + y as i32);
+                    // The last tile is larger than the page.
+                    if px >= 0 && py >= 0 && px < 40 && py < 30 {
+                        assert_eq!(tile.pixel(x, y), page.pixel(px as u32, py as u32), "{px} {py}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mask_paints_as_a_rect_where_it_is_full_and_as_a_glyph_elsewhere() {
+        let color = [200, 99, 7, 100];
+        let mut pm = Pixmap::new_at(4, 5, 4, 1).unwrap();
+        pm.fill([10, 200, 90, 255]);
+        let mut other = pm.clone();
+        pm.fill_mask(&Mask { x: 4, y: 5, width: 4, height: 1, coverage: vec![0, 90, 254, 255] }, color);
+        other.blit_coverage(&[0, 90, 254], 3, 1, 4, 5, color);
+        other.fill_rect(7.0, 5.0, 1.0, 1.0, color);
+        assert_eq!(pm, other);
+        assert_eq!(pm.pixel(0, 0), Some([10, 200, 90, 255]));
+        assert_eq!(pm.pixel(3, 0), Some([85, 161, 58, 255]));
+    }
+
+    #[test]
+    fn layers_composite_like_tiny_skia() {
+        // (pixel, layer's pixel, opacity, result), from `draw_pixmap` of tiny-skia 0.11.4.
+        let cases = [
+            ([255, 255, 255, 255], [128, 0, 0, 128], 1.0, [255, 127, 127, 255]),
+            ([255, 255, 255, 255], [255, 0, 0, 255], 0.5, [255, 128, 128, 255]),
+            ([10, 200, 90, 255], [60, 30, 10, 77], 0.3, [27, 191, 85, 255]),
+            ([40, 20, 60, 77], [100, 3, 79, 201], 0.7, [88, 11, 82, 175]),
+            ([0, 0, 0, 0], [100, 50, 3, 128], 0.25, [25, 13, 1, 32]),
+            ([10, 20, 30, 40], [0, 0, 0, 0], 0.9, [10, 20, 30, 40]),
+            // Opacity is cut to 0..=1, and NaN is 0.
+            ([10, 20, 30, 40], [200, 100, 50, 255], 7.0, [200, 100, 50, 255]),
+            ([10, 20, 30, 40], [200, 100, 50, 255], 0.0, [10, 20, 30, 40]),
+            ([10, 20, 30, 40], [200, 100, 50, 255], -1.0, [10, 20, 30, 40]),
+            ([10, 20, 30, 40], [200, 100, 50, 255], f32::NAN, [10, 20, 30, 40]),
+        ];
+        for (before, over, opacity, after) in cases {
+            let mut pm = Pixmap::new_at(3, 4, 1, 1).unwrap();
+            pm.data_mut().copy_from_slice(&before);
+            let mut layer = Pixmap::new_at(2, 3, 2, 2).unwrap();
+            layer.data_mut()[12..].copy_from_slice(&over);
+            pm.composite(&layer, opacity);
+            assert_eq!(pm.data(), after, "{over:?} at {opacity}");
+        }
+        let mut pm = Pixmap::new(2, 2).unwrap();
+        pm.composite(&Pixmap::new_at(i32::MIN, i32::MAX, 5, 5).unwrap(), 1.0);
+        assert_eq!(pm.data(), [0; 16]);
     }
 
     #[test]
