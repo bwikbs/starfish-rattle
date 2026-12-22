@@ -17,7 +17,8 @@ pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
 
 use cascade::{Origin, cascade};
-use properties::EmContext;
+use matching::Subject;
+use properties::{EmContext, FontFamilies};
 
 /// The computed style of each element, indexed by `NodeId::index()`.
 #[derive(Debug, Default)]
@@ -50,6 +51,12 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
     let initial = ComputedStyle::initial();
     let mut root_font_size = initial.font_size;
 
+    let mut families = FontFamilies::new();
+    let selectors = sheets.iter().flat_map(|(_, s)| &s.rules).flat_map(|r| &r.selectors);
+    let no_marks = vec![0; selectors.map(|s| s.parts.len()).sum()];
+    // The previous element and its ancestors, each with its selector marks.
+    let mut path: Vec<(NodeId, Vec<u8>)> = Vec::new();
+
     // Pre-order, so a parent's style is there before its children need it. A loop, because `Document`
     // itself puts no limit on nesting.
     let mut next = doc.first_child(doc.root());
@@ -58,7 +65,13 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
             let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
             let mut style = parent.inherit_from();
             let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
-            cascade(doc, node, &sheets, ctx, &mut style);
+            while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
+                path.pop();
+            }
+            let parent_marks = path.last().map_or(&no_marks, |(_, marks)| marks);
+            let subject = Subject::new(doc, node);
+            let marks = cascade(&subject, &sheets, parent_marks, ctx, &mut families, &mut style);
+            path.push((node, marks));
             if doc.tag_name(node) == Some("html") {
                 root_font_size = style.font_size;
             }
@@ -89,6 +102,7 @@ mod tests {
     use starfish_css::parse_stylesheet;
     use starfish_dom::NodeKind;
     use starfish_html::parse;
+    use std::rc::Rc;
 
     /// Find the first element with the given tag in document order.
     fn find(doc: &Document, tag: &str) -> NodeId {
@@ -433,7 +447,7 @@ mod tests {
             "p { font-family: \"Helvetica Neue\", Arial, sans-serif }",
         );
         assert_eq!(
-            t.computed(find(&doc, "p")).font_family,
+            *t.computed(find(&doc, "p")).font_family,
             vec!["Helvetica Neue", "Arial", "sans-serif"]
         );
     }
@@ -536,7 +550,7 @@ mod tests {
         let p = t.computed(find(&doc, "p"));
         assert_eq!(p.color, green());
         assert_eq!(p.display, Display::Block);
-        assert_eq!(p.font_family, vec!["Arial"]); // inherited from body
+        assert_eq!(*p.font_family, vec!["Arial"]); // inherited from body
 
         let box_el = find_class(&doc, "box");
         let b = t.computed(box_el);
@@ -632,7 +646,7 @@ mod tests {
         assert_eq!(tag.color, rgb(0x2e, 0x8b, 0x57));
         assert_eq!(tag.font_weight, FontWeight(700));
         assert_eq!(tag.font_size, 16.0);
-        assert_eq!(tag.font_family, vec!["sans"]);
+        assert_eq!(*tag.font_family, vec!["sans"]);
 
         let p = t.computed(find(&doc, "p"));
         assert_eq!(p.margin_top, Length::Px(16.0));
@@ -657,11 +671,232 @@ mod tests {
         want.font_weight = FontWeight(700);
         want.line_height = LineHeight::Number(2.0);
         want.text_align = TextAlign::Center;
-        want.font_family = vec!["A".to_string(), "B".to_string()];
+        want.font_family = Rc::new(vec!["A".to_string(), "B".to_string()]);
         assert_eq!(*t.computed(find(&doc, "span")), want);
     }
 
+    // --- values ---
+
+    /// The style of a <p> in a <div>, where `css` is the declarations of the <p>.
+    fn p_style(css: &str) -> ComputedStyle {
+        let (doc, t) = style("<div><p>x</p></div>", &format!("p {{ {css} }}"));
+        t.computed(find(&doc, "p")).clone()
+    }
+
+    fn margins(s: &ComputedStyle) -> [Length; 4] {
+        [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left]
+    }
+
+    fn paddings(s: &ComputedStyle) -> [Length; 4] {
+        [s.padding_top, s.padding_right, s.padding_bottom, s.padding_left]
+    }
+
+    fn border_widths(s: &ComputedStyle) -> [f32; 4] {
+        [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width]
+    }
+
+    #[test]
+    fn each_side_has_its_own_property() {
+        let s = p_style(
+            "margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: auto; \
+             padding-top: 5px; padding-right: 6px; padding-bottom: 7px; padding-left: 8%; \
+             border-style: solid; border-top-width: 9px; border-right-width: 10px; \
+             border-bottom-width: 11px; border-left-width: 12px",
+        );
+        assert_eq!(margins(&s), [Length::Px(1.0), Length::Px(2.0), Length::Px(3.0), Length::Auto]);
+        assert_eq!(paddings(&s), [Length::Px(5.0), Length::Px(6.0), Length::Px(7.0), Length::Percent(8.0)]);
+        assert_eq!(border_widths(&s), [9.0, 10.0, 11.0, 12.0]);
+    }
+
+    #[test]
+    fn shorthands_of_four_sides() {
+        let px = |v: [f32; 4]| v.map(Length::Px);
+        for (value, want) in [
+            ("1px", [1.0, 1.0, 1.0, 1.0]),
+            ("1px 2px", [1.0, 2.0, 1.0, 2.0]),
+            ("1px 2px 3px", [1.0, 2.0, 3.0, 2.0]),
+            ("1px 2px 3px 4px", [1.0, 2.0, 3.0, 4.0]),
+            // Invalid, so the declaration before it stays.
+            ("1px 2px 3px 4px 5px", [7.0, 7.0, 7.0, 7.0]),
+            ("1px, 2px", [7.0, 7.0, 7.0, 7.0]),
+            ("1px 2", [7.0, 7.0, 7.0, 7.0]),
+        ] {
+            let s = p_style(&format!(
+                "border-style: solid; margin: 7px; padding: 7px; border-width: 7px; \
+                 margin: {value}; padding: {value}; border-width: {value}"
+            ));
+            assert_eq!(margins(&s), px(want), "{value}");
+            assert_eq!(paddings(&s), px(want), "{value}");
+            assert_eq!(border_widths(&s), want, "{value}");
+        }
+    }
+
+    #[test]
+    fn keywords() {
+        for (value, want) in [
+            ("left", TextAlign::Left),
+            ("right", TextAlign::Right),
+            ("CENTER", TextAlign::Center),
+            ("justify", TextAlign::Justify),
+        ] {
+            assert_eq!(p_style(&format!("text-align: {value}")).text_align, want);
+        }
+        for (value, want) in [
+            ("block", Display::Block),
+            ("inline", Display::Inline),
+            ("inline-block", Display::InlineBlock),
+            ("none", Display::None),
+        ] {
+            assert_eq!(p_style(&format!("display: {value}")).display, want);
+        }
+    }
+
+    #[test]
+    fn border_width_values() {
+        for (value, want) in [
+            ("thin", 1.0),
+            ("medium", 3.0),
+            ("thick", 5.0),
+            ("0", 0.0),
+            ("0.2px", 1.0),
+            ("1.9px", 1.0),
+            ("2.5em", 40.0),
+            // Invalid, so the width stays the initial one.
+            ("-1px", 3.0),
+            ("5", 3.0),
+            ("50%", 3.0),
+        ] {
+            let s = p_style(&format!("border-style: solid; border-width: {value}"));
+            assert_eq!(border_widths(&s), [want; 4], "{value}");
+            let s = p_style(&format!("border-style: solid; border-top-width: {value}"));
+            assert_eq!(border_widths(&s), [want, 3.0, 3.0, 3.0], "{value}");
+        }
+    }
+
+    #[test]
+    fn border_without_a_style_has_no_width() {
+        for css in ["border-width: 4px", "border: 4px red", "border: 4px none", "border: 4px hidden red"] {
+            let s = p_style(css);
+            assert_eq!(border_widths(&s), [0.0; 4], "{css}");
+            assert_eq!(s.border_style, BorderStyle::None, "{css}");
+        }
+        let s = p_style("border: 4px solid; border-style: hidden");
+        assert_eq!(border_widths(&s), [0.0; 4]);
+        let s = p_style("border: 4px solid; border-style: bogus");
+        assert_eq!(border_widths(&s), [4.0; 4]);
+    }
+
+    #[test]
+    fn border_shorthand_resets_what_it_omits() {
+        let border = |css: &str| {
+            let s = p_style(&format!("color: green; {css}"));
+            (border_widths(&s)[3], s.border_style, s.border_color)
+        };
+        let solid = BorderStyle::Solid;
+        assert_eq!(border("border: 2px solid red; border: 1px solid"), (1.0, solid, green()));
+        assert_eq!(border("border: 5px solid red; border: solid blue"), (3.0, solid, blue()));
+        assert_eq!(border("border: 5px solid red; border: blue 2px"), (0.0, BorderStyle::None, blue()));
+        assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
+        assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
+        // A color name the engine doesn't know must not cost the border.
+        assert_eq!(border("border: 1px solid papayawhip"), (1.0, solid, green()));
+        // Invalid, so the declaration before it stays.
+        for bad in ["-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue"] {
+            assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn negative_sizes_are_invalid() {
+        for bad in ["-1px", "-1%", "-1em", "-1rem", "-1", "5"] {
+            let s = p_style(&format!(
+                "width: 7px; height: 7px; padding: 7px; padding-left: 7px; font-size: 20px; \
+                 width: {bad}; height: {bad}; padding: {bad}; padding-left: {bad}; font-size: {bad}"
+            ));
+            assert_eq!([s.width, s.height], [Length::Px(7.0); 2], "{bad}");
+            assert_eq!(paddings(&s), [Length::Px(7.0); 4], "{bad}");
+            assert_eq!(s.font_size, 20.0, "{bad}");
+        }
+        assert_eq!(p_style("line-height: 2; line-height: -1").line_height, LineHeight::Number(2.0));
+        assert_eq!(p_style("line-height: 2; line-height: -1px").line_height, LineHeight::Number(2.0));
+        assert_eq!(margins(&p_style("margin: -1px")), [Length::Px(-1.0); 4]);
+        assert_eq!(margins(&p_style("margin: 7px; margin: 5")), [Length::Px(7.0); 4]);
+        // An `em` is 0 here, but the declaration is still invalid.
+        assert_eq!(p_style("font-size: 0; width: 7px; width: -1em").width, Length::Px(7.0));
+    }
+
+    #[test]
+    fn padding_auto_is_invalid() {
+        assert_eq!(paddings(&p_style("padding: 7px; padding: auto")), [Length::Px(7.0); 4]);
+    }
+
+    #[test]
+    fn line_height_percent_inherits_as_a_length() {
+        let (doc, t) = style(
+            "<div><p>x</p></div>",
+            "div { font-size: 20px; line-height: 150% } p { font-size: 10px }",
+        );
+        assert_eq!(t.computed(find(&doc, "div")).line_height, LineHeight::Px(30.0));
+        assert_eq!(t.computed(find(&doc, "p")).line_height, LineHeight::Px(30.0));
+    }
+
+    #[test]
+    fn font_family_names() {
+        for (value, want) in [
+            ("Red Hat Display, serif", vec!["Red Hat Display", "serif"]),
+            ("Arial   Black,'Blue, Green'", vec!["Arial Black", "Blue, Green"]),
+            // Invalid, so the declaration before it stays.
+            ("Arial,", vec!["before"]),
+            ("Arial, , serif", vec!["before"]),
+            ("'Arial' Black", vec!["before"]),
+            ("Arial 2", vec!["before"]),
+        ] {
+            let s = p_style(&format!("font-family: before; font-family: {value}"));
+            assert_eq!(*s.font_family, want, "{value}");
+        }
+    }
+
+    #[test]
+    fn elements_share_font_family_lists() {
+        let (doc, t) = style("<p><b>x</b></p><i>y</i>", "p, i { font-family: A, B }");
+        let list = |tag: &str| &t.computed(find(&doc, tag)).font_family;
+        assert!(Rc::ptr_eq(list("p"), list("b")));
+        assert!(Rc::ptr_eq(list("p"), list("i")));
+    }
+
     // --- documents and selectors built to be expensive ---
+
+    #[test]
+    fn matches_agrees_with_the_cascade() {
+        let html = "<x><div class='b'><div class='wrap'><div class='b'><div class='c'>z</div></div></div></div></x>\
+                    <p class='b'><i class='c b'>y</i></p>";
+        let doc = parse(html);
+        for selector in ["x > .b .c", "x > .b > .c", ".b .b", ".wrap > .b > *", "p > i.b.c", "body .b > .c", "* * .c"] {
+            let sheet = parse_stylesheet(&format!("{selector} {{ width: 7px }}"));
+            let t = style_tree(&doc, &[parse_stylesheet(&format!("{selector} {{ width: 7px }}"))]);
+            for i in 0..doc.len() {
+                let id = NodeId::from_index(i);
+                if let Some(s) = t.get(id) {
+                    let hit = matches(&doc, id, &sheet.rules[0].selectors[0]);
+                    assert_eq!(hit, s.width == Length::Px(7.0), "{selector} on node {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_classes_and_long_chains() {
+        let classes: Vec<String> = (0..2000).map(|i| format!("c{i}")).collect();
+        let mut html = format!("<div class='{}'>", classes.join(" "));
+        html.push_str(&"<b></b>".repeat(2000));
+        let (doc, t) = style(&html, &format!(".{} b {{ color: red }}", classes.join(".")));
+        assert_eq!(t.computed(find(&doc, "b")).color, red());
+
+        let html = format!("{}{}", "<b>".repeat(400), "<i></i>".repeat(2000));
+        let rule = format!("q>{}b i {{ color: red }}", "b>".repeat(240));
+        let (doc, t) = style(&html, &rule.repeat(20));
+        assert_eq!(t.computed(find(&doc, "i")).color, black());
+    }
 
     #[test]
     fn huge_numbers_stay_finite() {
