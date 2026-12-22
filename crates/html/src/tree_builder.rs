@@ -1,4 +1,4 @@
-// Ported from starfish-rs crates/html/src/tree_builder.rs @ 31d09d3, script in head and late head elements @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
+// Ported from starfish-rs crates/html/src/tree_builder.rs @ 31d09d3, later fixes @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Simplified HTML tree builder: a stack of open elements driven by a small
 //! set of insertion modes. Synthesizes the `html`/`head`/`body` skeleton,
 //! handles void elements, minimal `p`/`li`/`dt`/`dd`/`option` auto-closing, and
@@ -6,8 +6,8 @@
 //! parenting are out of scope (see the M1 design note).
 
 use crate::MAX_DEPTH;
-use crate::tokenizer::{Token, Tokenizer};
-use starfish_dom::{Attr, Document, NodeId};
+use crate::tokenizer::{Token, Tokenizer, keep_first_of_each_name};
+use starfish_dom::{Attr, Document, NodeId, NodeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -21,8 +21,8 @@ enum Mode {
 }
 
 const VOID_ELEMENTS: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
 ];
 
 fn is_void(name: &str) -> bool {
@@ -34,6 +34,80 @@ fn is_head_element(name: &str) -> bool {
     matches!(
         name,
         "base" | "basefont" | "bgsound" | "link" | "meta" | "title" | "style" | "script"
+    )
+}
+
+/// Whether `name` is in the spec's "special" category (HTML 13.2.4.2). Void
+/// elements are left out, as they are never open.
+fn is_special(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "applet"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "button"
+            | "caption"
+            | "center"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "frame"
+            | "frameset"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hgroup"
+            | "html"
+            | "iframe"
+            | "li"
+            | "listing"
+            | "main"
+            | "marquee"
+            | "menu"
+            | "nav"
+            | "noembed"
+            | "noframes"
+            | "noscript"
+            | "object"
+            | "ol"
+            | "p"
+            | "plaintext"
+            | "pre"
+            | "script"
+            | "search"
+            | "section"
+            | "select"
+            | "style"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "template"
+            | "textarea"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "title"
+            | "tr"
+            | "ul"
+            | "xmp"
     )
 }
 
@@ -73,9 +147,7 @@ impl TreeBuilder {
             self.open.pop();
         }
         let el = self.doc.create_element(name);
-        if let starfish_dom::NodeKind::Element(e) = &mut self.doc.node_mut(el).kind {
-            e.attrs = attrs;
-        }
+        self.add_attrs(el, attrs);
         let parent = self.current();
         self.doc.append_child(parent, el);
         el
@@ -94,6 +166,14 @@ impl TreeBuilder {
     fn insert_comment_under(&mut self, parent: NodeId, data: &str) {
         let c = self.doc.create_comment(data);
         self.doc.append_child(parent, c);
+    }
+
+    /// Give `el` more attributes. A later `<html>` or `<body>` tag only adds the
+    /// names that are new; `build` drops the others at the end, all at once.
+    fn add_attrs(&mut self, el: NodeId, attrs: Vec<Attr>) {
+        if let NodeKind::Element(e) = &mut self.doc.node_mut(el).kind {
+            e.attrs.extend(attrs);
+        }
     }
 
     /// Synthesize `<html>` under the document, push it, → BeforeHead.
@@ -125,17 +205,30 @@ impl TreeBuilder {
         loop {
             let token = tok.next_token();
             if matches!(token, Token::Eof) {
-                self.process(Token::Eof);
                 break;
             }
             self.process(token);
         }
+        // <html> and <body>, the only ones that later tags add to.
+        for el in self.open.iter().take(2) {
+            if let NodeKind::Element(e) = &mut self.doc.node_mut(*el).kind {
+                keep_first_of_each_name(&mut e.attrs);
+            }
+        }
+        self.process(Token::Eof);
         self.doc
     }
 
     /// Process one token in the current mode. Some branches re-enter `process`
     /// to "reprocess" the token after switching modes (the spec's reprocess).
     fn process(&mut self, token: Token) {
+        // Once there is an <html>, another one only adds attributes, in every mode.
+        let token = match token {
+            Token::StartTag { name, attrs, .. } if name == "html" && !self.open.is_empty() => {
+                return self.add_attrs(self.open[0], attrs);
+            }
+            other => other,
+        };
         match self.mode {
             Mode::Initial => self.in_initial(token),
             Mode::BeforeHtml => self.in_before_html(token),
@@ -174,12 +267,9 @@ impl TreeBuilder {
                 self.insert_comment_under(root, &data);
             }
             Token::Character(c) if c.is_ascii_whitespace() => {}
-            Token::StartTag { ref name, .. } if name == "html" => {
-                let root = self.doc.root();
-                let html = self.doc.create_element("html");
-                self.doc.append_child(root, html);
-                self.open.push(html);
-                self.mode = Mode::BeforeHead;
+            Token::StartTag { name, attrs, .. } if name == "html" => {
+                self.synthesize_html();
+                self.add_attrs(self.current(), attrs);
             }
             Token::EndTag { ref name } if !matches!(name.as_str(), "html" | "head" | "body") => {
                 // stray end tag before html: ignore
@@ -198,11 +288,9 @@ impl TreeBuilder {
                 self.insert_comment_under(parent, &data);
             }
             Token::Character(c) if c.is_ascii_whitespace() => {}
-            Token::StartTag { ref name, .. } if name == "head" => {
-                let head = self.insert_element("head", Vec::new());
-                self.head = Some(head);
-                self.open.push(head);
-                self.mode = Mode::InHead;
+            Token::StartTag { name, attrs, .. } if name == "head" => {
+                self.synthesize_head();
+                self.add_attrs(self.current(), attrs);
             }
             other => {
                 self.synthesize_head();
@@ -223,6 +311,7 @@ impl TreeBuilder {
                 self.insert_comment_under(parent, &data);
             }
             Token::Character(c) if c.is_ascii_whitespace() => {}
+            Token::StartTag { ref name, .. } if name == "head" => {} // there is one
             Token::StartTag { name, attrs, .. } if is_head_element(&name) => {
                 if is_void(&name) {
                     self.insert_element(&name, attrs);
@@ -231,10 +320,7 @@ impl TreeBuilder {
                     self.open.push(el);
                 }
             }
-            Token::EndTag { ref name } if name == "head" => {
-                self.open.pop();
-                self.mode = Mode::AfterHead;
-            }
+            Token::EndTag { ref name } if name == "head" => self.leave_head(),
             Token::EndTag { ref name } if is_head_element(name) => {
                 // pop non-void head element if it is current
                 if self.doc.tag_name(self.current()) == Some(name.as_str()) {
@@ -244,9 +330,7 @@ impl TreeBuilder {
             }
             other => {
                 // anything not belonging in head: pop head, → AfterHead, reprocess
-                self.open.pop();
-                self.mode = Mode::AfterHead;
-                self.leave_reopened_head();
+                self.leave_head();
                 self.process(other);
             }
         }
@@ -259,6 +343,7 @@ impl TreeBuilder {
                 self.insert_comment_under(parent, &data);
             }
             Token::Character(c) if c.is_ascii_whitespace() => {}
+            Token::StartTag { ref name, .. } if name == "head" => {} // there is one
             Token::StartTag { ref name, .. } if name == "body" => {
                 let attrs = match token {
                     Token::StartTag { attrs, .. } => attrs,
@@ -286,13 +371,18 @@ impl TreeBuilder {
         }
     }
 
-    /// Once a re-opened head has no open child left, pop it and go back to
-    /// AfterHead (HTML 13.2.6.4.6).
+    /// Pop the head, with a child that is still open at EOF, → AfterHead.
+    fn leave_head(&mut self) {
+        self.close_element("head");
+        self.mode = Mode::AfterHead;
+        self.head_reopened = false;
+    }
+
+    /// Once a re-opened head has no open child left, go back to AfterHead
+    /// (HTML 13.2.6.4.6).
     fn leave_reopened_head(&mut self) {
         if self.head_reopened && self.head == Some(self.current()) {
-            self.open.pop();
-            self.mode = Mode::AfterHead;
-            self.head_reopened = false;
+            self.leave_head();
         }
     }
 
@@ -304,6 +394,11 @@ impl TreeBuilder {
                 self.insert_comment_under(parent, &data);
             }
             Token::Doctype { .. } => {} // stray doctype in body: ignore
+            Token::StartTag { ref name, .. } if name == "head" => {} // there is one
+            // Under <html>, the body is what is open.
+            Token::StartTag { name, attrs, .. } if name == "body" => {
+                self.add_attrs(self.open[1], attrs);
+            }
             Token::StartTag { name, attrs, .. } => {
                 self.auto_close_for(&name);
                 if is_void(&name) {
@@ -351,7 +446,7 @@ impl TreeBuilder {
 
     /// Minimal auto-close: a new start tag closes a currently-open implied
     /// element. `<p>`-ish block tags close an open `<p>`; list/def items close
-    /// a same-kind open item; `<option>` closes an open `<option>`.
+    /// an open item of the same list; `<option>` closes an open `<option>`.
     fn auto_close_for(&mut self, name: &str) {
         // a <p> in scope is closed by p and common block tags
         const CLOSES_P: &[&str] = &[
@@ -360,8 +455,10 @@ impl TreeBuilder {
             "article",
             "aside",
             "blockquote",
+            "dd",
             "div",
             "dl",
+            "dt",
             "fieldset",
             "figure",
             "footer",
@@ -374,6 +471,7 @@ impl TreeBuilder {
             "h6",
             "header",
             "hr",
+            "li",
             "main",
             "nav",
             "ol",
@@ -382,26 +480,50 @@ impl TreeBuilder {
             "table",
             "ul",
         ];
-        if CLOSES_P.contains(&name) && self.open.iter().any(|&n| self.doc.tag_name(n) == Some("p"))
-        {
+        match name {
+            "li" => self.close_item(&["li"]),
+            "dt" | "dd" => self.close_item(&["dt", "dd"]),
+            _ => {}
+        }
+        if CLOSES_P.contains(&name) && self.p_in_button_scope() {
             self.close_element("p");
-        }
-        // a new <li> closes any open <li> on the stack, even across block
-        // elements (e.g. <li><div>a<li>b nests the second li under <ul>).
-        if name == "li" && self.open_has("li") {
-            self.close_element("li");
-        }
-        // a new <dt>/<dd> closes an open <dt> or <dd> anywhere on the stack.
-        if matches!(name, "dt" | "dd") {
-            if self.open_has("dt") {
-                self.close_element("dt");
-            } else if self.open_has("dd") {
-                self.close_element("dd");
-            }
         }
         if name == "option" && self.open_has("option") {
             self.close_element("option");
         }
+    }
+
+    /// End the open list item that a new one follows (HTML 13.2.6.4.7, "li" and
+    /// "dd", "dt"). A special element, such as a nested `<ul>` or a table cell,
+    /// hides the items outside it.
+    fn close_item(&mut self, names: &[&str]) {
+        for i in (0..self.open.len()).rev() {
+            let Some(tag) = self.doc.tag_name(self.open[i]) else {
+                return;
+            };
+            if names.contains(&tag) {
+                self.open.truncate(i);
+                return;
+            }
+            if is_special(tag) && !matches!(tag, "address" | "div" | "p") {
+                return;
+            }
+        }
+    }
+
+    /// Whether an open `<p>` is in button scope (HTML 13.2.4.2).
+    fn p_in_button_scope(&self) -> bool {
+        for &n in self.open.iter().rev() {
+            match self.doc.tag_name(n) {
+                Some("p") => return true,
+                Some(
+                    "applet" | "button" | "caption" | "html" | "marquee" | "object" | "table"
+                    | "td" | "template" | "th",
+                ) => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether an element named `name` is anywhere on the open stack.
@@ -428,5 +550,6 @@ impl TreeBuilder {
 /// Parse an HTML document string into a DOM `Document`. Infallible/lenient.
 /// Elements nested deeper than `MAX_DEPTH` become siblings.
 pub fn parse(html: &str) -> Document {
-    TreeBuilder::new().build(html)
+    // The BOM belongs to the encoding, not to the document (HTML 13.2.3.2).
+    TreeBuilder::new().build(html.strip_prefix('\u{feff}').unwrap_or(html))
 }

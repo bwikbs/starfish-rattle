@@ -6,6 +6,7 @@
 //! character (the tree builder coalesces runs into Text nodes).
 
 use starfish_dom::Attr;
+use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Token {
@@ -41,6 +42,15 @@ pub struct Tokenizer<'a> {
     mode: TokenizerMode,
     /// Lowercased name of the end tag that leaves `RawText`/`RcData`.
     mode_end_tag: String,
+    /// Between `<svg>` and `</svg>`, where `<style/>` has no content.
+    in_svg: bool,
+}
+
+/// Drop every attribute whose name an earlier one has.
+pub(crate) fn keep_first_of_each_name(attrs: &mut Vec<Attr>) {
+    // A set, as input can put any number of attributes on one element.
+    let mut seen = BTreeSet::new();
+    attrs.retain(|a| seen.insert(a.name.clone()));
 }
 
 impl<'a> Tokenizer<'a> {
@@ -50,6 +60,7 @@ impl<'a> Tokenizer<'a> {
             pos: 0,
             mode: TokenizerMode::Data,
             mode_end_tag: String::new(),
+            in_svg: false,
         }
     }
 
@@ -117,6 +128,8 @@ impl<'a> Tokenizer<'a> {
                 self.markup_declaration_open()
             }
             Some(c) if c.is_ascii_alphabetic() => self.tag_name(false),
+            // An XML declaration, for one. The comment starts with the `?`.
+            Some('?') => self.bogus_comment(),
             _ => Token::Character('<'),
         }
     }
@@ -165,18 +178,23 @@ impl<'a> Tokenizer<'a> {
                 }
                 Some(_) => {
                     let attr = self.attribute();
-                    // duplicate attributes: first wins
-                    if !attr.name.is_empty() && !attrs.iter().any(|a| a.name == attr.name) {
+                    if !attr.name.is_empty() {
                         attrs.push(attr);
                     }
                 }
             }
         }
 
+        keep_first_of_each_name(&mut attrs);
+
+        if name == "svg" {
+            self.in_svg = !end && !self_closing;
+        }
         if end {
             Token::EndTag { name }
         } else {
-            if !self_closing {
+            // HTML ignores the slash of `<script/>`, but SVG does not.
+            if !(self_closing && self.in_svg) {
                 match name.as_str() {
                     "script" | "style" => {
                         self.mode = TokenizerMode::RawText;
@@ -668,12 +686,62 @@ mod tests {
         assert_eq!(toks.last(), Some(&Token::Eof));
     }
 
+    // Differs from starfish-rs, where the slash ends the script. HTML ignores it
+    // (13.2.6.1: only void and foreign elements can be self-closing).
     #[test]
-    fn self_closing_script_stays_data_mode() {
-        // A self-closed <script/> does not enter RAWTEXT: the following `<b`
-        // tokenizes as a normal start tag.
-        let toks = tokens("<script/><b>x");
-        assert!(matches!(toks[1], Token::StartTag { ref name, .. } if name == "b"));
+    fn self_closing_slash_on_script_is_ignored() {
+        let toks = tokens("<script/><b>x</script><i>");
+        assert_eq!(rawtext_body(&toks), "<b>x");
+        assert!(matches!(toks[toks.len() - 2], Token::StartTag { ref name, .. } if name == "i"));
+    }
+
+    #[test]
+    fn self_closing_style_in_svg_has_no_content() {
+        let toks = tokens("<svg><style/><b></svg><style/><b>");
+        assert!(matches!(toks[2], Token::StartTag { ref name, .. } if name == "b"));
+        assert_eq!(rawtext_body(&toks), "<b>");
+    }
+
+    #[test]
+    fn duplicate_attr_first_wins() {
+        assert_eq!(
+            tokens("<a x=1 y=2 X=3 y>")[0],
+            Token::StartTag {
+                name: "a".into(),
+                attrs: vec![attr("x", "1"), attr("y", "2")],
+                self_closing: false,
+            }
+        );
+    }
+
+    // Comparing each attribute with all others would take minutes.
+    #[test]
+    fn many_attributes() {
+        let mut html = String::from("<a");
+        for i in 0..300_000 {
+            html.push_str(&format!(" a{i}"));
+        }
+        html.push_str(" a0=again>");
+        match &tokens(&html)[0] {
+            Token::StartTag { attrs, .. } => {
+                assert_eq!(attrs.len(), 300_000);
+                assert_eq!(attrs[0], attr("a0", ""));
+                assert_eq!(attrs[299_999], attr("a299999", ""));
+            }
+            other => panic!("expected a start tag, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn question_mark_starts_a_bogus_comment() {
+        assert_eq!(
+            tokens("<?xml version='1.0'?><?"),
+            vec![
+                Token::Comment("?xml version='1.0'?".into()),
+                Token::Comment("?".into()),
+                Token::Eof
+            ]
+        );
     }
 
     #[test]
