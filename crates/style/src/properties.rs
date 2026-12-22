@@ -5,12 +5,18 @@ use starfish_css::{Component, Declaration, Rgba};
 
 use crate::computed::{BorderStyle, ComputedStyle, Display, FontWeight, Length, LineHeight, TextAlign};
 
-const TRANSPARENT: Rgba = Rgba {
-    r: 0,
-    g: 0,
-    b: 0,
-    a: 0,
-};
+/// Computed numbers stay within ±this. CSS leaves the supported range to the UA, and `1e999px` arrives
+/// as infinity, which would become NaN in `0 * inf` here or `inf - inf` in layout.
+const LIMIT: f32 = 1e9;
+
+fn in_range(v: f32) -> f32 {
+    v.clamp(-LIMIT, LIMIT)
+}
+
+/// `value` in a unit of `unit_px` pixels.
+fn to_px(value: f32, unit_px: f32) -> f32 {
+    in_range(in_range(value) * unit_px)
+}
 
 /// Per-element resolution context for `em`/`rem`.
 #[derive(Clone, Copy)]
@@ -111,7 +117,7 @@ pub(crate) fn apply_declaration(
             if let Some(px) = as_px_with(comps, ctx.parent_font_size, rem) {
                 style.font_size = px;
             } else if let Some(pct) = single_percent(comps) {
-                style.font_size = ctx.parent_font_size * pct / 100.0;
+                style.font_size = in_range(ctx.parent_font_size * in_range(pct) / 100.0);
             }
         }
         "font-weight" => {
@@ -148,10 +154,10 @@ fn as_length(comps: &[Component], em_basis: f32, rem: f32) -> Option<Length> {
     }
     match &comps[0] {
         Component::Dimension { value, unit } => match unit.as_str() {
-            "px" => Some(Length::Px(*value)),
-            "%" => Some(Length::Percent(*value)),
-            "em" => Some(Length::Px(*value * em_basis)),
-            "rem" => Some(Length::Px(*value * rem)),
+            "px" => Some(Length::Px(in_range(*value))),
+            "%" => Some(Length::Percent(in_range(*value))),
+            "em" => Some(Length::Px(to_px(*value, em_basis))),
+            "rem" => Some(Length::Px(to_px(*value, rem))),
             _ => None,
         },
         Component::Number(n) if *n == 0.0 => Some(Length::Px(0.0)),
@@ -181,12 +187,12 @@ fn as_px_with(comps: &[Component], em_basis: f32, rem: f32) -> Option<f32> {
     }
     match &comps[0] {
         Component::Dimension { value, unit } => match unit.as_str() {
-            "px" => Some(*value),
-            "em" => Some(*value * em_basis),
-            "rem" => Some(*value * rem),
+            "px" => Some(in_range(*value)),
+            "em" => Some(to_px(*value, em_basis)),
+            "rem" => Some(to_px(*value, rem)),
             _ => None,
         },
-        Component::Number(n) => Some(*n),
+        Component::Number(n) => Some(in_range(*n)),
         _ => None,
     }
 }
@@ -221,23 +227,16 @@ fn border_width_keyword(comps: &[Component]) -> Option<f32> {
 fn as_color(comps: &[Component]) -> Option<Rgba> {
     match comps {
         [Component::Color(c)] => Some(*c),
-        [Component::Keyword(k)] if k.eq_ignore_ascii_case("transparent") => Some(TRANSPARENT),
         _ => None,
     }
 }
 
 /// First color in a list (for the `background` shorthand).
 fn first_color(comps: &[Component]) -> Option<Rgba> {
-    for c in comps {
-        match c {
-            Component::Color(rgba) => return Some(*rgba),
-            Component::Keyword(k) if k.eq_ignore_ascii_case("transparent") => {
-                return Some(TRANSPARENT)
-            }
-            _ => {}
-        }
-    }
-    None
+    comps.iter().find_map(|c| match c {
+        Component::Color(rgba) => Some(*rgba),
+        _ => None,
+    })
 }
 
 fn as_display(comps: &[Component]) -> Option<Display> {
@@ -289,13 +288,13 @@ fn font_weight_of(comps: &[Component]) -> Option<u16> {
 
 fn line_height_of(comps: &[Component], em_basis: f32, rem: f32) -> Option<LineHeight> {
     match comps {
-        [Component::Number(n)] => Some(LineHeight::Number(*n)),
+        [Component::Number(n)] => Some(LineHeight::Number(in_range(*n))),
         [Component::Keyword(k)] if k.eq_ignore_ascii_case("normal") => Some(LineHeight::Normal),
         [Component::Dimension { value, unit }] => match unit.as_str() {
-            "px" => Some(LineHeight::Px(*value)),
-            "em" => Some(LineHeight::Px(*value * em_basis)),
-            "rem" => Some(LineHeight::Px(*value * rem)),
-            "%" => Some(LineHeight::Number(*value / 100.0)),
+            "px" => Some(LineHeight::Px(in_range(*value))),
+            "em" => Some(LineHeight::Px(to_px(*value, em_basis))),
+            "rem" => Some(LineHeight::Px(to_px(*value, rem))),
+            "%" => Some(LineHeight::Number(in_range(*value) / 100.0)),
             _ => None,
         },
         _ => None,
@@ -401,10 +400,6 @@ fn apply_border_shorthand(
             }
             Component::Color(rgba) => {
                 style.border_color = *rgba;
-                color_set = true;
-            }
-            Component::Keyword(k) if k.eq_ignore_ascii_case("transparent") => {
-                style.border_color = TRANSPARENT;
                 color_set = true;
             }
             Component::Keyword(k) if is_style_keyword(k) => {

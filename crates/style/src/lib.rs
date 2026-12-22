@@ -663,6 +663,55 @@ mod tests {
 
     // --- documents and selectors built to be expensive ---
 
+    #[test]
+    fn huge_numbers_stay_finite() {
+        let sizes = ["0", "1px", "1e999px", "-1e999px", "1e999em", "1e999%", "1e30em"];
+        let values = ["0em", "0rem", "0%", "1e999px", "-1e999px", "1e999em", "-1e999rem", "1e999%", "1e999"];
+        for size in sizes {
+            for v in values {
+                let css = format!(
+                    "html, div, p {{ font-size: {size} }} \
+                     p {{ width: {v}; height: {v}; margin: {v}; padding: {v}; border-width: {v}; \
+                          border: {v} solid; line-height: {v}; font-weight: {v} }}"
+                );
+                let (doc, t) = style("<div><p>x</p></div>", &css);
+                let p = t.computed(find(&doc, "p"));
+                let len = |l: Length| match l {
+                    Length::Px(v) | Length::Percent(v) => v,
+                    Length::Auto => 0.0,
+                };
+                let line_height = match p.line_height {
+                    LineHeight::Number(v) | LineHeight::Px(v) => v,
+                    LineHeight::Normal => 0.0,
+                };
+                let numbers = [
+                    p.font_size,
+                    len(p.width),
+                    len(p.height),
+                    len(p.margin_top),
+                    len(p.padding_left),
+                    p.border_top_width,
+                    line_height,
+                ];
+                assert!(numbers.iter().all(|n| n.is_finite()), "{css}: {numbers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_borders_and_backgrounds() {
+        let (doc, t) = style(
+            "<p>x</p>",
+            "p { color: red; background: red; border: 1px solid blue } \
+             p { background: transparent; border: 2px solid transparent }",
+        );
+        let p = t.computed(find(&doc, "p"));
+        let transparent = Rgba { r: 0, g: 0, b: 0, a: 0 };
+        assert_eq!(p.background_color, transparent);
+        assert_eq!(p.border_color, transparent);
+        assert_eq!(p.border_top_width, 2.0);
+    }
+
     /// A chain of `depth` <div>s, and the innermost one.
     fn nested_divs(depth: usize) -> (Document, NodeId) {
         let mut doc = Document::new();
