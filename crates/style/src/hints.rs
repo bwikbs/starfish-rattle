@@ -5,12 +5,12 @@
 //! The value of a hint is read into a number, a color or a word of a list here, and only that becomes CSS.
 //! So a value such as `red;position:fixed` adds no declaration.
 
-use starfish_css::{Component, Declaration, Specificity, Value, color, parse_declarations};
+use starfish_css::{Declaration, Specificity, Value, color, parse_declarations};
 use starfish_dom::{Document, NodeId};
 
 use crate::cascade::{Origin, OwnDecls};
 use crate::matching::Subject;
-use crate::properties::{border_color_of, in_range};
+use crate::properties::in_range;
 
 /// The presentational attributes that `element` has. Only these reach [`hint`], because siblings share a
 /// style by comparing them.
@@ -170,11 +170,6 @@ fn legacy_color(value: &str) -> Option<String> {
     let short = value.strip_prefix('#').filter(|body| body.len() == 3).and_then(color::parse_hex);
     if let Some(c) = color::named(&name).or(short) {
         return Some(format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b));
-    }
-    // shortcut: a name that starfish_css doesn't know gives no color, as it does in a sheet; drop this when
-    // it knows them all.
-    if border_color_of(&Component::Keyword(name)).is_some() {
-        return None;
     }
     // The limit is 128 characters, with the `#`.
     let (rest, limit) = value.strip_prefix('#').map_or((value, 128), |rest| (rest, 127));

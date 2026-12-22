@@ -373,7 +373,7 @@ pub mod color {
     use crate::model::Rgba;
     /// `#` 뒤의 3/4/6/8자리 16진수.
     pub fn parse_hex(body: &str) -> Option<Rgba>;
-    /// CSS 기본 색 이름 16개(+`grey`, `transparent`). 소문자 입력.
+    /// CSS Color 4의 색 이름 148개(+`transparent`). 소문자 입력.
     pub fn named(name: &str) -> Option<Rgba>;
     /// `rgb()`/`rgba()`의 괄호 안 텍스트(쉼표 구분).
     pub fn parse_rgb(raw_args: &str) -> Option<Rgba>;

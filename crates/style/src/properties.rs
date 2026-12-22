@@ -590,30 +590,9 @@ pub(crate) fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component
     }
 }
 
-/// The color words of CSS Color 4 that `Component::Color` doesn't cover: names, system colors and
-/// deprecated system colors.
-// shortcut: only the words, so these draw in currentColor; drop each one that starfish_css learns.
-const OTHER_COLORS: &[&str] = &[
-    "aliceblue", "antiquewhite", "aquamarine", "azure", "beige", "bisque", "blanchedalmond",
-    "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
-    "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod",
-    "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange",
-    "darkorchid", "darkred", "darksalmon", "darkseagreen", "darkslateblue", "darkslategray",
-    "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey",
-    "dodgerblue", "firebrick", "floralwhite", "forestgreen", "gainsboro", "ghostwhite", "gold",
-    "goldenrod", "greenyellow", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki",
-    "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
-    "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
-    "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
-    "lightyellow", "limegreen", "linen", "magenta", "mediumaquamarine", "mediumblue", "mediumorchid",
-    "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise",
-    "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite", "oldlace",
-    "olivedrab", "orange", "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise",
-    "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "rebeccapurple",
-    "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna",
-    "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan",
-    "thistle", "tomato", "turquoise", "violet", "wheat", "whitesmoke", "yellowgreen",
-    // System colors.
+/// The system colors of CSS Color 4 and its deprecated ones.
+// shortcut: only the words, so these draw in currentColor; upgrade when starfish_css knows their values.
+const SYSTEM_COLORS: &[&str] = &[
     "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext",
     "canvas", "canvastext", "field", "fieldtext", "graytext", "highlight", "highlighttext", "linktext",
     "mark", "marktext", "selecteditem", "selecteditemtext", "visitedtext",
@@ -644,7 +623,7 @@ pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
         }
         Component::Keyword(k) => {
             let word = k.to_ascii_lowercase();
-            (word == "currentcolor" || OTHER_COLORS.contains(&word.as_str())).then_some(None)
+            (word == "currentcolor" || SYSTEM_COLORS.contains(&word.as_str())).then_some(None)
         }
         _ => None,
     }

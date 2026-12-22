@@ -159,10 +159,14 @@ fn image_border_and_align() {
 #[test]
 fn colors() {
     for (value, want) in [
-        ("red", 0xff0000), (" RED\n", 0xff0000), ("grey", 0x808080), ("#f0A", 0xff00aa), ("#0a10fF", 0x0a10ff),
+        ("red", 0xff0000), (" RED\n", 0xff0000), ("grey", 0x808080), ("Orange", 0xffa500),
+        (" beige ", 0xf5f5dc), ("RebeccaPurple", 0x663399), ("#f0A", 0xff00aa), ("#0a10fF", 0x0a10ff),
         ("0a10ff", 0x0a10ff), ("f00", 0x0f0000), ("#ff", 0x0f0f00), ("#1234", 0x123400), ("#12345", 0x123450),
         ("#1234567", 0x124570), ("#12345678", 0x124578), ("chucknorris", 0xc00000), ("rgb(1,2,3)", 0x001030),
-        ("red;position:fixed", 0xed00f0), ("inherit", 0x00e000), ("#", 0), ("#zzz", 0), ("12", 0x010200),
+        ("red;position:fixed", 0xed00f0), ("inherit", 0x00e000),
+        // System colors and `currentcolor` are no names here.
+        ("menu", 0x0e0000), ("canvas", 0xca00a0), ("window", 0x000d00), ("currentcolor", 0xc0e000),
+        ("#", 0), ("#zzz", 0), ("12", 0x010200),
         ("\u{1f600}bc", 0x00bc00), ("a\u{1f600}", 0x0a0000), ("0x123456", 0x002356),
     ] {
         assert_eq!(with("font", "color", value).color, rgb(want), "{value:?}");
@@ -175,8 +179,7 @@ fn colors() {
     assert_eq!(with("font", "color", &format!("#{}", "a".repeat(100_000))).color, rgb(0xaaaaaa));
     let astral = format!("{}\u{1f600}bb", "a".repeat(127));
     assert_eq!(with("font", "color", &astral).color, rgb(0xaaaaaa));
-    // No color. The last are names that starfish_css doesn't know.
-    for value in ["", "transparent", "Transparent ", "beige", "RebeccaPurple"] {
+    for value in ["", "transparent", "Transparent "] {
         assert_eq!(with("body", "bgcolor", value).background_color.a, 0, "{value:?}");
     }
     assert_eq!(with("div", "bgcolor", "red").background_color.a, 0);

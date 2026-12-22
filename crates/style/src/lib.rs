@@ -962,10 +962,11 @@ mod tests {
         assert_eq!(border("border: 5px solid red; border: blue 2px"), (0.0, BorderStyle::None, blue()));
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
+        assert_eq!(border("border: 1px solid PapayaWhip"), (1.0, solid, Rgba { r: 255, g: 239, b: 213, a: 255 }));
         // A color the engine doesn't know must not cost the border.
         for color in [
-            "papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)",
-            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
+            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");

@@ -33,7 +33,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 ### 1.2 넣지 않는 것
 
 - **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
-- **알면서 두는 차이:** 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87). `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다. 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
+- **알면서 두는 차이:** 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87). `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다. 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음). `<div align>`와 `<p align>`은 글자만 옮기고 그 안의 블록은 옮기지 않는다(`<center>`도 같다). `<img align>`은 `left`와 `right`만 듣는다. `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점). `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다). `<hr>`의 테두리는 입체가 아니라 실선이다. `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -265,7 +265,7 @@ pub list_style_type: ListStyleType,     // Disc
 - `flex: 1`처럼 basis를 적지 않은 줄임 속성의 `flex_basis`는 Chrome처럼 `Percent(0.0)`이다(`1a56606`은 `Px(0.0)`). `flex: 1 1 0`과 `flex: 1 0px`는 `Px(0.0)`이다. 백분율 basis는 기준 높이가 정해지지 않으면 `content`로 본다. 높이 없는 column에 한 줄 아이템과 `flex: 1; min-height: 0`인 두 줄 아이템이 있으면 Chrome은 컨테이너 60px, 아이템 40px이고, `0px`이면 20px과 0이다(줄 높이 20px, 측정).
 - `display`는 지정한 값 그대로다. float나 absolute의 블록화(CSS 2.1 §9.7)는 레이아웃이 `Level`로 한다. 정적 위치를 정할 때 원래 값이 필요하기 때문이다.
 - `Rc`는 여전히 `crates/style`에서만 이름을 쓴다(`check-dialect.sh`). 다른 크레이트는 `as_deref()`로 빌려 읽고 필요하면 `LinearGradient`를 복제한다.
-- 크기: `ComputedStyle`은 136바이트에서 약 330바이트가 된다(추정). 요소마다 하나이므로 1만 요소에 2 MB가 는다. 이 이상 늘면 그리기 필드를 `Option<Rc<…>>` 하나로 묶는다.
+- 크기: `ComputedStyle`은 136바이트에서 약 330바이트가 된다(추정). 서로 다른 스타일마다 하나이므로(같은 형제는 나눠 갖는다) 1만 요소에 많아야 2 MB가 는다. 이 이상 늘면 그리기 필드를 `Option<Rc<…>>` 하나로 묶는다.
 
 - `box-shadow`의 색을 안 적으면 `color`인데, `color`는 cascade가 끝나야 정해진다. 그래서 `effects.rs`에 갈고리가 둘 있다. STYLE이 둘 다 부르고 EFFECTS가 본문을 채운다.
 
@@ -281,8 +281,8 @@ pub(crate) fn finish(style: &mut ComputedStyle, pending: &Pending);
 `style=`와 표현 속성(ATTR 패키지, `crates/style/src/hints.rs`):
 
 - cascade에서의 자리: 표현 속성은 저자 origin, 특이도 (0, 0, 0), 모든 저자 규칙보다 앞. `style=`는 저자 origin, 특이도 `(u32::MAX, 0, 0)`. 새 `Origin`은 필요 없다. `a[href]`(파랑, 밑줄)는 속성 셀렉터가 생길 때까지 UA origin의 특이도 (0, 1, 1)로 같은 길을 쓴다.
-- 표현 속성은 값을 **숫자나 색으로 읽은 뒤** CSS 글자로 다시 적어 `parse_declarations`에 넣는다. 원문을 붙이지 않는다(`bgcolor="red;position:fixed"`).
-- 형제 공유(PR #12): `Subject`에 `style`과 그 요소에서 뜻이 있는 표현 속성의 `(이름, 값)` 목록을 넣어 비교한다. 공유를 끄지는 않는다.
+- 표현 속성은 값을 **숫자나 색으로 읽은 뒤** CSS 글자로 다시 적어 `parse_declarations`에 넣는다. 원문을 붙이지 않는다(`bgcolor="red;position:fixed"`). `<font face>`만은 글자로 적지 않고 `font-family` 선언 하나의 값으로 바로 넣는다: 그 값은 언제나 글꼴 목록으로만 읽힌다. 색은 HTML의 "legacy colour value" 규칙이라 이름이 아닌 것도 색이 된다(`chucknorris` → `#c00000`, 시스템 색과 `currentcolor`도).
+- 형제 공유(PR #12): `Subject`에 `style`과 그 요소에서 뜻이 있는 표현 속성의 `(이름, 값)` 목록을 넣어 비교한다. 공유를 끄지는 않는다. `href`는 있는지만 본다. 스타일은 `StyledTree` 안에서 `Rc`로 나눠 갖는다.
 - `FontFamilies`는 `source_order`로 캐시한다. `style=`와 표현 속성의 `font-family`에는 그 번호가 없으므로 캐시를 거치지 않는다.
 
 ### 3.3 `starfish_layout`: 공개 부분
@@ -874,7 +874,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 확인: `cargo test --workspace`(M1의 레이아웃 테스트는 호출만 바뀐다); 데모 골든 차이 0
 
 **ATTR** (약 800줄) — `style=`, 표현 속성, UA 여백, 형제 공유
-- 소유: `crates/style/src/{lib,cascade,matching,ua,hints}.rs`, `crates/style/tests/attributes.rs`, `crates/css/src/{lib,parser}.rs`
+- 소유: `crates/style/src/{lib,cascade,matching,ua,hints}.rs`, `crates/style/tests/attributes.rs`, `crates/css/src/{lib,parser,color}.rs`
 - 의존: STYLE, TOOL(게이트)
 - 내용: 3.1절과 3.2절 끝. 표현 속성: `img`의 `width`·`height`·`border`·`hspace`·`vspace`·`align`(left, right → float), `body`의 `bgcolor`·`text`, `div`·`p`·`h1`~`h6`의 `align`, `font`의 `color`·`size`·`face`, `ul`·`ol`·`li`의 `type`. `width`와 `height`는 HTML의 "치수 읽기"(`100`, `100px`, `50%`; `inf`와 음수는 무시). UA: `blockquote, figure { margin: 1em 40px }`, `dl, pre { margin: 1em 0 }`(+`listing`, `xmp`, `plaintext`), `dd { margin-left: 40px }`, `hr { margin: .5em auto; border: 1px solid gray }`, `u, ins`와 `s, strike, del`의 선, 목록 안 목록의 여백 0과 `circle`·`square`. `pre`의 공백 보존은 하지 않는다
 - 새 테스트: cascade 순서 여섯 단계, `!important`와 `style=`, 값 끼워 넣기 시도, 형제가 `style`이나 `width`만 다를 때 스타일이 섞이지 않음, 요소 1만 개에 서로 다른 `style=`를 0.5초 안에
