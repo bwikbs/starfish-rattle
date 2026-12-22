@@ -644,6 +644,37 @@ mod tests {
         assert_eq!(outline("p{a:b};"), ["p:a"]);
     }
 
+    /// As Chrome has it.
+    #[test]
+    fn html_comment_marks_count_only_inside_rules() {
+        for css in [
+            "<!-- p{a:b} -->",
+            "<!-- --> p{a:b}",
+            "<!---->p{a:b}",
+            "--><!--p{a:b}",
+            "-->@x{} p{a:b}",
+            "@x <!-- y; p{a:b}",
+            "p{a:b; --> c:d}",
+            // Part of the selector that follows them, or of a value.
+            "p{a:b} q <!-- {c:d}",
+            "p{a:b} <!--->q{c:d}",
+            "p{a:b} <!- - q{c:d}",
+            "@x{<!-- q{c:d} -->} p{a:b}",
+        ] {
+            let rules = outline(css);
+            assert_eq!(rules, ["p:a"], "{css}");
+        }
+        assert_eq!(outline("p{a:b}--> q{c:d}"), ["p:a", "q:c"]);
+        // The name `q--` before a `>`.
+        assert_eq!(outline("q--> r{c:d}").len(), 1);
+        let r = one_rule("p{x: a <!-- -->}");
+        let raw = |s: &str| Component::Raw(s.to_string());
+        assert_eq!(
+            r.declarations[0].value.components,
+            [Component::Keyword("a".to_string()), raw("<!--"), raw("-->")]
+        );
+    }
+
     #[test]
     fn brackets_hide_what_is_inside() {
         // During recovery.

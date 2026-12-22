@@ -67,7 +67,8 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Token::Eof => return rules,
                 Token::AtKeyword(_) => self.skip_at_rule(),
-                Token::Whitespace => self.bump(),
+                // `<!--` and `-->` are nothing here, but part of whatever they are in elsewhere.
+                Token::Whitespace | Token::Cdo | Token::Cdc => self.bump(),
                 // Also from a stray `}` or `;`, which costs the rule after it (CSS Syntax 3, 5.5.3).
                 _ => rules.extend(self.parse_qualified_rule()),
             }

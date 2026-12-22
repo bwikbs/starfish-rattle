@@ -28,6 +28,10 @@ pub enum Token {
     Colon,
     Semicolon,
     Comma,
+    /// `<!--`
+    Cdo,
+    /// `-->`
+    Cdc,
     LeftBrace,
     RightBrace,
     LeftParen,
@@ -82,6 +86,14 @@ impl<'a> Tokenizer<'a> {
             b'@' => self.consume_at(),
             b'+' | b'-' | b'.' if self.is_number_start() => self.consume_numeric(),
             b'0'..=b'9' => self.consume_numeric(),
+            b'<' if self.input[self.pos..].starts_with("<!--") => {
+                self.pos += 4;
+                Token::Cdo
+            }
+            b'-' if self.input[self.pos..].starts_with("-->") => {
+                self.pos += 3;
+                Token::Cdc
+            }
             _ if self.starts_ident() => self.consume_ident_like(),
             // ASCII, because every other byte starts an identifier.
             _ => self.single(Token::Delim(b as char)),

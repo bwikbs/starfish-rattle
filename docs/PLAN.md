@@ -323,11 +323,11 @@ pub const MAX_DEPTH: usize = 512;
 
 `31d09d3:crates/css/src/*`와 같다. 달라진 것은 `color`가 공개 모듈이 된 것과 `parse_color` 하나다.
 
-동작은 한 가지가 starfish-rs와 일부러 다르다. 규칙 사이에 남은 `}`나 `;`를 건너뛰지 않고 다음 규칙의 셀렉터 부분으로 읽어, 그 규칙이 무효가 되어 버려진다(`p{a:b}} q{c:d} r{e:f}`에서 `q`가 사라진다). CSS Syntax 3 §5.5.3과 Chrome 159가 그렇다.
+동작은 두 가지가 starfish-rs와 일부러 다르다(둘 다 CSS Syntax 3과 Chrome 159가 그렇다). 하나, 규칙 사이에 남은 `}`나 `;`를 건너뛰지 않고 다음 규칙의 셀렉터 부분으로 읽어, 그 규칙이 무효가 되어 버려진다(`p{a:b}} q{c:d} r{e:f}`에서 `q`가 사라진다, §5.5.3). 둘, 최상위에서 규칙 사이의 `<!--`와 `-->`는 건너뛴다. 규칙과 블록 안에서는 보통 토큰이라 셀렉터나 선언을 무효로 만든다.
 
 ```rust
 pub mod tokenizer {
-    /// CSS Syntax 3 토큰의 실용 부분집합(20종).
+    /// CSS Syntax 3 토큰의 실용 부분집합(22종).
     #[derive(Debug, Clone, PartialEq)]
     pub enum Token {
         Ident(String),
@@ -343,6 +343,10 @@ pub mod tokenizer {
         Colon,
         Semicolon,
         Comma,
+        /// `<!--`
+        Cdo,
+        /// `-->`
+        Cdc,
         LeftBrace,
         RightBrace,
         LeftParen,
