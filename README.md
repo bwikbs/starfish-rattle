@@ -16,3 +16,7 @@ Rattle builds are `--unproved` so far: the code is tested, and nothing in it is 
 Rattle runs on x86-64 Linux only.
 
 The road map and the interfaces are in [docs/PLAN.md](docs/PLAN.md).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Code taken from other projects is listed in [NOTICE](NOTICE).
