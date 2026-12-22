@@ -1,7 +1,8 @@
 // Ported from starfish-rs crates/css/src/color.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! The colors of CSS 2.1 with alpha: `#hex`, `rgb()`, `rgba()` and the basic names.
+//! `#hex`, `rgb()`, `rgba()` and the basic color names.
 
 use crate::model::Rgba;
+use crate::tokenizer::{Token, Tokenizer};
 
 /// The 3, 4, 6 or 8 hex digits after a `#`.
 pub fn parse_hex(body: &str) -> Option<Rgba> {
@@ -62,32 +63,44 @@ pub fn named(name: &str) -> Option<Rgba> {
     Some(Rgba { r, g, b, a: 255 })
 }
 
-/// The comma-separated text between the parentheses of `rgb()` or `rgba()`.
+/// The text between the parentheses of `rgb()` or `rgba()`: `1, 2, 3, 50%` or `1 2 3 / 50%`.
+// shortcut: no `calc()` and no `from <color>`, add them when a page needs one.
 pub fn parse_rgb(raw_args: &str) -> Option<Rgba> {
-    let parts: Vec<&str> = raw_args.split(',').map(str::trim).collect();
-    let (r, g, b, alpha) = match parts[..] {
-        [r, g, b] => (r, g, b, "1"),
-        [r, g, b, alpha] => (r, g, b, alpha),
+    let mut tokenizer = Tokenizer::new(raw_args);
+    let mut toks = Vec::new();
+    loop {
+        match tokenizer.next_token() {
+            Token::Eof => break,
+            Token::Whitespace => {}
+            tok => toks.push(tok),
+        }
+    }
+    let opaque = Token::Number(1.0);
+    let (r, g, b, alpha, legacy) = match toks.as_slice() {
+        [r, Token::Comma, g, Token::Comma, b] => (r, g, b, &opaque, true),
+        [r, Token::Comma, g, Token::Comma, b, Token::Comma, alpha] => (r, g, b, alpha, true),
+        [r, g, b] => (r, g, b, &opaque, false),
+        [r, g, b, Token::Delim('/'), alpha] => (r, g, b, alpha, false),
         _ => return None,
     };
-    // CSS 2.1 4.3.6: all numbers or all percentages.
-    let percent = r.ends_with('%');
-    if g.ends_with('%') != percent || b.ends_with('%') != percent {
+    // CSS Color 4, 5.1: with commas, all numbers or all percentages, and no `none`.
+    let percent = |t: &Token| matches!(t, Token::Percentage(_));
+    if legacy && (percent(g) != percent(r) || percent(b) != percent(r)) {
         return None;
     }
-    let channel = |s: &str| -> Option<u8> {
-        let v = match s.strip_suffix('%') {
-            Some(pct) => pct.trim().parse::<f32>().ok()? / 100.0 * 255.0,
-            None => s.parse::<f32>().ok()?,
-        };
-        Some(v.round().clamp(0.0, 255.0) as u8)
+    // `full` is what 100% stands for.
+    let value = |t: &Token, full: f32| match t {
+        Token::Number(n) => Some(*n),
+        Token::Percentage(p) => Some(p / 100.0 * full),
+        Token::Ident(name) if !legacy && name.eq_ignore_ascii_case("none") => Some(0.0),
+        _ => None,
     };
-    let a = alpha.parse::<f32>().ok()? * 255.0;
+    let byte = |v: f32| v.round().clamp(0.0, 255.0) as u8;
     Some(Rgba {
-        r: channel(r)?,
-        g: channel(g)?,
-        b: channel(b)?,
-        a: a.round().clamp(0.0, 255.0) as u8,
+        r: byte(value(r, 255.0)?),
+        g: byte(value(g, 255.0)?),
+        b: byte(value(b, 255.0)?),
+        a: byte(value(alpha, 1.0)? * 255.0),
     })
 }
 
@@ -98,7 +111,8 @@ pub fn parse_color(s: &str) -> Option<Rgba> {
         return parse_hex(body);
     }
     match s.strip_prefix("rgb(").or_else(|| s.strip_prefix("rgba(")) {
-        Some(args) => parse_rgb(args.strip_suffix(')')?),
+        // The end of the input closes a function.
+        Some(args) => parse_rgb(args.strip_suffix(')').unwrap_or(args)),
         None => named(&s),
     }
 }
@@ -128,19 +142,19 @@ mod tests {
 
     #[test]
     fn hex_lengths() {
-        assert_eq!(parse_hex("234"), rgba(0x22, 0x33, 0x44, 255));
-        assert_eq!(parse_hex("2348"), rgba(0x22, 0x33, 0x44, 0x88));
-        assert_eq!(parse_hex("FEDCBA"), rgba(254, 220, 186, 255));
-        assert_eq!(parse_hex("fedcba98"), rgba(254, 220, 186, 152));
+        assert_eq!(parse_hex("1a7"), rgba(0x11, 0xaa, 0x77, 255));
+        assert_eq!(parse_hex("1a7C"), rgba(0x11, 0xaa, 0x77, 0xcc));
+        assert_eq!(parse_hex("0B16c4"), rgba(11, 22, 196, 255));
+        assert_eq!(parse_hex("0b16c47f"), rgba(11, 22, 196, 127));
         for bad in [
             "",
-            "1",
-            "12",
-            "12345",
-            "1234567",
-            "123456789",
-            "fffffg",
-            "+12",
+            "a",
+            "ab",
+            "abcde",
+            "abcdef0",
+            "abcdef012",
+            "abcdeg",
+            "+ab",
             "é1",
             "é",
             "ééé",
@@ -150,50 +164,75 @@ mod tests {
     }
 
     #[test]
-    fn rgb_channels_and_alpha() {
+    fn rgb_with_commas() {
         assert_eq!(parse_rgb("1, 2, 3"), rgba(1, 2, 3, 255));
-        assert_eq!(parse_rgb("100%, 0%, 50%"), rgba(255, 0, 128, 255));
-        assert_eq!(parse_rgb("2, 3, 4, 0.5"), rgba(2, 3, 4, 128));
-        assert_eq!(parse_rgb("20, 10, 0, -10"), rgba(20, 10, 0, 0));
-        assert_eq!(parse_rgb("100, 200, 300"), rgba(100, 200, 255, 255));
-        assert_eq!(parse_rgb("10%, 20, 30%"), None);
+        assert_eq!(parse_rgb("100%,0%,50%"), rgba(255, 0, 128, 255));
+        assert_eq!(parse_rgb("7, 8, 9, 0.5"), rgba(7, 8, 9, 128));
+        assert_eq!(parse_rgb("7, 8, 9, 50%"), rgba(7, 8, 9, 128));
+        assert_eq!(parse_rgb("-7, 99.6, 1e9, -2"), rgba(0, 100, 255, 0));
+        assert_eq!(parse_rgb("7, 80%, 9"), None);
+        assert_eq!(parse_rgb("7, none, 9"), None);
+        assert_eq!(parse_rgb("7, 8, 9 / 0.5"), None);
+    }
+
+    #[test]
+    fn rgb_with_spaces() {
+        assert_eq!(parse_rgb("1 2 3"), rgba(1, 2, 3, 255));
+        assert_eq!(parse_rgb("1 2 3 / 50%"), rgba(1, 2, 3, 128));
+        assert_eq!(parse_rgb("1 2 3/.25"), rgba(1, 2, 3, 64));
+        assert_eq!(parse_rgb("100% 20 None / none"), rgba(255, 20, 0, 0));
+        for bad in [
+            "1 2",
+            "1 2 3 4",
+            "1 2 3 /",
+            "1 2 3 / 1 1",
+            "/ 1 2 3",
+            "1 2px 3",
+        ] {
+            assert_eq!(parse_rgb(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rgb_ignores_comments() {
+        assert_eq!(parse_rgb("1,/*c*/2,3/* , 4 */"), rgba(1, 2, 3, 255));
+        assert_eq!(parse_rgb("1/**/2/**/3"), rgba(1, 2, 3, 255));
     }
 
     #[test]
     fn parse_color_dispatches() {
         assert_eq!(parse_color("#f0f4f8"), rgba(240, 244, 248, 255));
         assert_eq!(parse_color("#FFF"), rgba(255, 255, 255, 255));
-        assert_eq!(parse_color("RED"), rgba(255, 0, 0, 255));
+        assert_eq!(parse_color("Red"), rgba(255, 0, 0, 255));
         assert_eq!(parse_color("rgb(1, 2, 3)"), rgba(1, 2, 3, 255));
-        assert_eq!(parse_color(" RGBA(1, 2, 3, 0) "), rgba(1, 2, 3, 0));
+        assert_eq!(parse_color(" RGBA(1 2 3 / 0) "), rgba(1, 2, 3, 0));
+        assert_eq!(parse_color("rgb(1, 2, 3"), rgba(1, 2, 3, 255));
     }
 
     #[test]
     fn invalid_colors_are_rejected() {
         for s in [
             "",
-            "4",
-            "top",
-            "current-Color",
-            "blac\u{212A}",
+            " ",
+            "12",
+            "reddish",
+            "red green",
             "#",
-            "#12",
-            "#fffffg",
+            "#ab",
+            "#12345z",
+            "# abc",
             "rgb",
             "rgb(",
             "rgb()",
-            "rgb(1)",
-            "rgb(1, 2, 3",
-            "rgb(none, none, none)",
-            "rgb(10%, 50%, 0)",
-            "rgb(0, 0 0)",
-            "rgb(0 0, 0)",
-            "rgb(,0, 0, 0)",
-            "rgb(0, 0, 0,)",
-            "rgb(0, 0, 0deg)",
-            "rgb(257, 0, 5 / 0)",
-            "srgb(0 0 0)",
-            "red blue",
+            "rgb (1, 2, 3)",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3))",
+            "rgb(1, 2, 3) x",
+            "rgb(1,, 2)",
+            "rgb(a, b, c)",
+            "rgb(inf, 0, 0)",
+            "hsl(1, 2%, 3%)",
+            "é",
         ] {
             assert_eq!(parse_color(s), None, "{s:?}");
         }
