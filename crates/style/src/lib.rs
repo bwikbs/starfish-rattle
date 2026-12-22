@@ -4,6 +4,7 @@
 
 mod cascade;
 mod computed;
+mod effects;
 mod matching;
 mod properties;
 mod ua;
@@ -11,7 +12,11 @@ mod ua;
 use starfish_css::Stylesheet;
 use starfish_dom::Document;
 
-pub use computed::{BorderStyle, ComputedStyle, Display, FontWeight, Length, LineHeight, TextAlign};
+pub use computed::{
+    AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Decoration, Display,
+    FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length, LineHeight,
+    LinearGradient, ListStyleType, Position, TextAlign, TextDecorationLine,
+};
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
@@ -84,7 +89,8 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                     let mut style = parent.inherit_from();
                     let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
-                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, &mut style);
+                    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
+                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, in_flex, &mut style);
                     (matcher.marks(&hits), style)
                 }
             };
@@ -806,7 +812,12 @@ mod tests {
             "div { display: block; width: 1px; height: 2px; margin: 3px; padding: 4px; \
              border: 5px solid red; background: blue; \
              color: green; font-size: 20px; font-weight: bold; line-height: 2; \
-             text-align: center; font-family: A, B }",
+             text-align: center; font-family: A, B; \
+             box-sizing: border-box; min-width: 1px; min-height: 1px; max-width: 1px; max-height: 1px; \
+             position: relative; clear: both; top: 1px; right: 1px; bottom: 1px; left: 1px; \
+             flex-direction: column; flex-wrap: wrap; justify-content: center; align-items: center; \
+             align-self: center; flex: 2 3 4px; gap: 5px; opacity: .5; list-style: square; \
+             text-decoration: underline }",
         );
         let mut want = ComputedStyle::initial();
         want.color = green();
@@ -816,6 +827,10 @@ mod tests {
         want.line_height = LineHeight::Number(2.0);
         want.text_align = TextAlign::Center;
         want.font_family = Rc::new(vec!["A".to_string(), "B".to_string()]);
+        want.list_style_type = ListStyleType::Square;
+        // Not inherited, but it propagates.
+        let line = TextDecorationLine::UNDERLINE;
+        want.decorations = Some(Rc::new(vec![Decoration { line, color: green(), font_size: 20.0 }]));
         assert_eq!(*t.computed(find(&doc, "span")), want);
     }
 

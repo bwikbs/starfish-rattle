@@ -25,7 +25,8 @@ compare() {
       return 0
     fi
     [ "$stage" = png ] || mv "$out/$side/stdout" "$out/$side/$page.$stage"
-    if [ ! -s "$out/$side/$page.$stage" ]; then
+    # A page can have nothing to draw.
+    if [ "$stage" != display ] && [ ! -s "$out/$side/$page.$stage" ]; then
       echo "FAIL $stage $page: $binary gave nothing"
       failed=1
       return 0
@@ -41,11 +42,12 @@ compare() {
 }
 
 mkdir -p "$out/a" "$out/b"
-for html in docs/examples/demo.html tests/fixtures/*.html; do
-  page=${html//\//_}
+while read -r html width; do
+  page=${html//\//_}-$width
   for stage in dom style layout display; do
-    compare "$stage" "$page" dump "$stage" "$html" --width 800
+    compare "$stage" "$page" dump "$stage" "$html" --width "$width"
   done
-  compare png "$page" render "$html" --width 800 -o "$out/@/$page.png"
-done
+  compare png "$page" render "$html" --width "$width" -o "$out/@/$page.png"
+done < <(printf '%s 800\n' docs/examples/demo.html tests/fixtures/*.html
+  awk '!/^#/ && $1 != "demo" { print $2, $3 }' tool/m2-pages.txt)
 exit $failed

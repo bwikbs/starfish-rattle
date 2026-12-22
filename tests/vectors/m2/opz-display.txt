@@ -1,0 +1,10 @@
+# canvas 400 60
+# F x y width height color
+# T x y font_size weight ascent color text
+# L opacity, for all until its P
+F 00000000 00000000 43c80000 42700000 cccc00ff
+F 00000000 41200000 42a00000 41a00000 0000ccff
+L 3f000000
+F 00000000 00000000 42700000 41f00000 cc0000ff
+F 41f00000 41200000 42700000 41f00000 00aa00ff
+P

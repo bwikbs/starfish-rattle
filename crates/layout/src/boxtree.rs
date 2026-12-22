@@ -194,8 +194,8 @@ fn build_node(
         NodeKind::Element(_) => {
             let kind = match styled.get(id).map_or(Display::Inline, |s| s.display) {
                 Display::None => return None,
-                Display::Block => BoxKind::BlockContainer,
-                Display::Inline | Display::InlineBlock => BoxKind::InlineBox,
+                Display::Block | Display::Flex => BoxKind::BlockContainer,
+                Display::Inline | Display::InlineBlock | Display::InlineFlex => BoxKind::InlineBox,
             };
             let b = tree.push(LayoutBox::new(kind, BoxStyleRef::Node(id)));
             let mut children = build_children(tree, doc, styled, id);
@@ -330,6 +330,19 @@ mod tests {
         let listed: usize = tree.boxes.iter().map(|b| b.children.len()).sum();
         assert!(tree.preorder().len() > 400);
         assert!(listed < tree.len(), "{listed} of {}", tree.len());
+    }
+
+    #[test]
+    fn a_flex_container_is_a_block_and_an_inline_one_is_not() {
+        for (display, inline) in [("flex", false), ("inline-flex", true), ("inline-block", true)] {
+            let doc = starfish_html::parse("<b>x</b>");
+            let css = starfish_css::parse_stylesheet(&format!("b {{ display: {display} }}"));
+            let tree = build_box_tree(&doc, &starfish_style::style_tree(&doc, &[css]), doc.children(doc.root())[0]);
+            let is_b = |b: &&LayoutBox| b.kind != BoxKind::TextRun && doc.tag_name(b.style.node()) == Some("b");
+            let b = tree.boxes.iter().find(is_b).unwrap();
+            assert_eq!(b.is_inline_level(), inline, "{display}");
+            assert_eq!(b.kind == BoxKind::BlockContainer, !inline, "{display}");
+        }
     }
 
     #[test]
