@@ -47,7 +47,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
-  - `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: hsl(…) }`인 링크는 UA의 파랑이다.
+  - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
   - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
 

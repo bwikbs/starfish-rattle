@@ -961,9 +961,10 @@ mod tests {
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
         assert_eq!(border("border: 1px solid PapayaWhip"), (1.0, solid, Rgba { r: 255, g: 239, b: 213, a: 255 }));
+        assert_eq!(border("border: 1px solid hsl(240 100% 50%)"), (1.0, solid, blue()));
         // A color the engine doesn't know must not cost the border.
         for color in [
-            "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
+            "CanvasText", "ThreeDShadow", "hsl(calc(1) 2% 3%)", "hsla(from red h s l)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
             "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
@@ -984,7 +985,7 @@ mod tests {
             "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
             "solid currentcolor red", "initial solid",
             "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
-            "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
+            "1px solid rgba(foo)", "1px solid hsl(x)", "1px solid hsla(1, 2, 3)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
             "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
             "attr( ) solid", "env() solid", "if() solid", "--() solid", "1px solid alpha(red)",
             "-webkit-min(1px, 2px) solid",

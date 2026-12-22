@@ -557,14 +557,32 @@ mod tests {
             ("-\\61", "-a"),
             ("\\-1", "-1"),
             ("\\é", "é"),
-            ("\\0 \\000000\\d800\\DFFF\\110000\\ffffff", "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"),
+            (
+                "\\0 \\000000\\d800\\DFFF\\110000\\ffffff",
+                "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            ),
             ("a\\", "a\u{fffd}"),
         ] {
             assert_eq!(lex(css), [Token::Ident(want.into()), Token::Eof], "{css:?}");
-            assert_eq!(lex(&format!("#{css}"))[0], Token::Hash(want.into()), "{css:?}");
-            assert_eq!(lex(&format!("@{css}"))[0], Token::AtKeyword(want.into()), "{css:?}");
-            assert_eq!(lex(&format!("url({css}"))[1], Token::Str(want.into()), "{css:?}");
-            let unit = Token::Dimension { value: 1.0, unit: want.to_lowercase() };
+            assert_eq!(
+                lex(&format!("#{css}"))[0],
+                Token::Hash(want.into()),
+                "{css:?}"
+            );
+            assert_eq!(
+                lex(&format!("@{css}"))[0],
+                Token::AtKeyword(want.into()),
+                "{css:?}"
+            );
+            assert_eq!(
+                lex(&format!("url({css}"))[1],
+                Token::Str(want.into()),
+                "{css:?}"
+            );
+            let unit = Token::Dimension {
+                value: 1.0,
+                unit: want.to_lowercase(),
+            };
             assert_eq!(lex(&format!("1{css}"))[0], unit, "{css:?}");
         }
         assert_eq!(lex("\\72 gb(")[0], Token::Function("rgb".into()));
@@ -573,9 +591,21 @@ mod tests {
         assert_eq!(lex("\\61  b")[1], Token::Whitespace);
         assert_eq!(lex("\\g b")[1], Token::Whitespace);
         for newline in ["\n", "\r", "\u{c}"] {
-            assert_eq!(lex(&format!("\\{newline}a"))[0], Token::Delim('\\'), "{newline:?}");
-            assert_eq!(lex(&format!("#\\{newline}a"))[0], Token::Delim('#'), "{newline:?}");
-            assert_eq!(lex(&format!("1-\\{newline}a"))[1], Token::Delim('-'), "{newline:?}");
+            assert_eq!(
+                lex(&format!("\\{newline}a"))[0],
+                Token::Delim('\\'),
+                "{newline:?}"
+            );
+            assert_eq!(
+                lex(&format!("#\\{newline}a"))[0],
+                Token::Delim('#'),
+                "{newline:?}"
+            );
+            assert_eq!(
+                lex(&format!("1-\\{newline}a"))[1],
+                Token::Delim('-'),
+                "{newline:?}"
+            );
         }
     }
 
@@ -593,7 +623,12 @@ mod tests {
         for newline in ["\n", "\r\n", "\u{c}"] {
             assert_eq!(
                 lex(&format!("'a{newline}b")),
-                [Token::Delim('\''), Token::Whitespace, Token::Ident("b".into()), Token::Eof]
+                [
+                    Token::Delim('\''),
+                    Token::Whitespace,
+                    Token::Ident("b".into()),
+                    Token::Eof
+                ]
             );
         }
     }

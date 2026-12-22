@@ -283,12 +283,10 @@ impl<'a> Parser<'a> {
 
     fn function(&self, name: String, args: &[Spanned]) -> Component {
         let raw_args = self.raw(args);
-        if (name == "rgb" || name == "rgba")
-            && let Some(rgba) = color::parse_rgb(&raw_args)
-        {
-            return Component::Color(rgba);
+        match color::function(&name, &raw_args) {
+            Some(rgba) => Component::Color(rgba),
+            None => Component::Function { name, raw_args },
         }
-        Component::Function { name, raw_args }
     }
 }
 

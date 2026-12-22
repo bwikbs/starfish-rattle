@@ -379,9 +379,11 @@ pub mod color {
     pub fn parse_hex(body: &str) -> Option<Rgba>;
     /// CSS Color 4의 색 이름 148개(+`transparent`). 소문자 입력.
     pub fn named(name: &str) -> Option<Rgba>;
-    /// `rgb()`/`rgba()`의 괄호 안 텍스트(쉼표 구분).
+    /// `rgb()`/`rgba()`의 괄호 안 텍스트. 쉼표로 나눈 것과 공백으로 나눈 것.
     pub fn parse_rgb(raw_args: &str) -> Option<Rgba>;
-    /// 위 셋을 묶은 진입점: `"#f0f4f8"`, `"red"`, `"rgb(1, 2, 3)"`.
+    /// `hsl()`/`hsla()`의 괄호 안 텍스트. 쉼표로 나눈 것과 공백으로 나눈 것(`/ 알파`), `deg`·`grad`·`rad`·`turn`, `none`.
+    pub fn parse_hsl(raw_args: &str) -> Option<Rgba>;
+    /// 위 넷을 묶은 진입점: `"#f0f4f8"`, `"red"`, `"rgb(1, 2, 3)"`.
     pub fn parse_color(s: &str) -> Option<Rgba>;
 }
 
