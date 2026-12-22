@@ -4,11 +4,11 @@
 use starfish_style::{BoxSizing, ComputedStyle, Length};
 
 use crate::Cx;
-use crate::absolute::{move_relative, set_static_position};
+use crate::absolute::move_relative;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of, translate};
 use crate::dimensions::Dimensions;
 use crate::flex::layout_flex;
-use crate::float::{FloatContext, place_float};
+use crate::float::{FloatContext, place_out_of_flow};
 use crate::inline::layout_inline;
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
@@ -265,26 +265,9 @@ fn layout_blocks<M: TextMeasurer>(
     let mut empty = true;
     for i in 0..tree.get(id).children.len() {
         let child = tree.get(id).children[i];
-        let here = y + pending.sum();
-        match tree.get(child).level {
-            Level::Positioned => {
-                if pass == Pass::Place {
-                    set_static_position(tree, child, d.content.x, d.content.y + here);
-                }
-                continue;
-            }
-            Level::Float => {
-                let mut cb = d;
-                cb.content.height = here;
-                layout_fitted(tree, child, cb, d.content.width, given, cx);
-                place_float(tree, child, cx.styled, d, d.content.y + here, floats);
-                if pass == Pass::Place {
-                    move_relative(tree, child, d.content.width, cb_height, cx.styled);
-                }
-                continue;
-            }
-            // `wrap_anonymous_blocks` leaves no inline box among blocks.
-            Level::Block | Level::Inline => {}
+        if matches!(tree.get(child).level, Level::Float | Level::Positioned) {
+            place_out_of_flow(tree, child, d, y + pending.sum(), given, floats, cx);
+            continue;
         }
         let lead = leading(tree, child, d.content.width, cx.styled);
         // The top border edge, below the margins that meet there.
@@ -354,17 +337,17 @@ pub(crate) fn layout_fitted<M: TextMeasurer>(
         &mut FloatContext::default(),
         cx,
     );
-    // The width of the box was no more than a specified one, so its margins took what it left.
-    let margin = edges(
-        &style_of(cx.styled, tree.get(id).style),
-        containing.content.width,
-    )
-    .margin;
+    fit_margins(tree, id, containing.content.width, cx);
+    laid
+}
+
+/// Take back what `share_margins` gave the horizontal margins of `id`.
+fn fit_margins<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb_width: f32, cx: &Cx<M>) {
+    let margin = edges(&style_of(cx.styled, tree.get(id).style), cb_width).margin;
     let d = &mut tree.get_mut(id).dimensions;
     let dx = margin.left - d.margin.left;
     (d.margin.left, d.margin.right) = (margin.left, margin.right);
     translate(tree, id, dx, 0.0);
-    laid
 }
 
 /// The content width of a box with `width: auto` whose width follows its content.

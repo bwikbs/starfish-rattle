@@ -3,8 +3,12 @@
 
 use starfish_style::{Clear, Float, StyledTree};
 
-use crate::boxtree::{BoxId, BoxTree, style_of, translate};
+use crate::Cx;
+use crate::absolute::{move_relative, set_static_position};
+use crate::block::{Given, Pass, layout_fitted};
+use crate::boxtree::{BoxId, BoxTree, Level, style_of, translate};
 use crate::dimensions::{Dimensions, Rect};
+use crate::measure::TextMeasurer;
 
 /// How far too wide a float may be: parts of a whole (3 × 33.3333%) can add up to a bit more.
 const FITS: f32 = 0.01;
@@ -105,4 +109,220 @@ pub(crate) fn place_float(
     let x = if is_left { l } else { r - margin_box.width };
     translate(tree, id, x - margin_box.x, y - margin_box.y);
     floats.add(is_left, tree.get(id).dimensions.margin_box());
+}
+
+/// Lay out a float and give it its place, or leave a `Positioned` box at its static position: `y`
+/// below the top of `cb`, the content box of its containing block, at the left edge.
+pub(crate) fn place_out_of_flow<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    cb: Dimensions,
+    y: f32,
+    given: Given,
+    floats: &mut FloatContext,
+    cx: &Cx<M>,
+) {
+    let place = given.pass == Pass::Place;
+    if tree.get(id).level == Level::Positioned {
+        if place {
+            set_static_position(tree, id, cb.content.x, cb.content.y + y);
+        }
+        return;
+    }
+    let mut at = cb;
+    at.content.height = y;
+    layout_fitted(tree, id, at, cb.content.width, given, cx);
+    place_float(tree, id, cx.styled, cb, cb.content.y + y, floats);
+    if place {
+        move_relative(tree, id, cb.content.width, given.cb_height, cx.styled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DefaultMeasurer, ImageSizes, Viewport, layout};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// A left float 30 x 20 at (10, 10), and right ones at (80, 15) and (90, 5) up to 100, down to
+    /// 25 and 45.
+    fn three() -> FloatContext {
+        let mut floats = FloatContext::default();
+        floats.add(true, rect(10.0, 10.0, 30.0, 20.0));
+        floats.add(false, rect(80.0, 15.0, 20.0, 10.0));
+        floats.add(false, rect(90.0, 5.0, 10.0, 40.0));
+        floats
+    }
+
+    #[test]
+    fn a_band_is_what_floats_leave() {
+        let floats = three();
+        for (y, height, want) in [
+            (0.0, 5.0, (10.0, 100.0)),
+            (0.0, 6.0, (10.0, 90.0)),
+            (0.0, 11.0, (40.0, 90.0)),
+            (15.0, 1.0, (40.0, 80.0)),
+            (25.0, 100.0, (40.0, 90.0)),
+            (30.0, 10.0, (10.0, 90.0)),
+            (45.0, 10.0, (10.0, 100.0)),
+            // A point is in a float from its top on, and no longer at its bottom.
+            (10.0, 0.0, (40.0, 90.0)),
+            (30.0, 0.0, (10.0, 90.0)),
+        ] {
+            assert_eq!(floats.band(y, height, 10.0, 100.0), want, "{y} {height}");
+        }
+        // Of a narrower box: floats beside it do not count, and nothing may be left.
+        assert_eq!(floats.band(15.0, 1.0, 50.0, 70.0), (50.0, 70.0));
+        assert_eq!(floats.band(15.0, 1.0, 20.0, 30.0), (40.0, 30.0));
+        assert_eq!(FloatContext::default().band(0.0, 9.0, 1.0, 2.0), (1.0, 2.0));
+    }
+
+    #[test]
+    fn edges_of_floats() {
+        let floats = three();
+        let of = |y: f32| {
+            [Clear::None, Clear::Left, Clear::Right, Clear::Both].map(|c| floats.clearance(c, y))
+        };
+        assert_eq!(of(0.0), [0.0, 30.0, 45.0, 45.0]);
+        assert_eq!(of(40.0), [40.0, 40.0, 45.0, 45.0]);
+        assert_eq!(
+            [0.0, 25.0, 30.0, 45.0].map(|y| floats.next_bottom(y)),
+            [Some(25.0), Some(30.0), Some(45.0), None]
+        );
+        assert_eq!([0.0, 20.0].map(|y| floats.lowest_top(y)), [15.0, 20.0]);
+    }
+
+    /// The border boxes of the children of `<body>`, which is 100 px wide with 10 px lines.
+    fn boxes(html: &str) -> Vec<Rect> {
+        let doc = starfish_html::parse(html);
+        let css = "body{margin:0;font-size:10px;line-height:10px} p{margin:0}
+            .l{float:left} .r{float:right} .cl{clear:left} .cr{clear:right} .cb{clear:both}
+            .w30{width:30px} .w60{width:60px} .w80{width:80px} .w150{width:150px}
+            .h10{height:10px} .h20{height:20px} .third{width:33.3333%} .m{margin:3px 4px 5px 6px}
+            .auto{margin:0 auto} .up{margin-top:-20px} .rel{position:relative;left:7px;top:9px}";
+        let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
+        let tree = layout(
+            &doc,
+            &styled,
+            Viewport::from_width(100.0),
+            &ImageSizes::new(),
+            &DefaultMeasurer,
+        );
+        let body = tree
+            .preorder()
+            .into_iter()
+            .find(|b| doc.tag_name(tree.get(*b).style.node()) == Some("body"));
+        tree.get(body.unwrap())
+            .children
+            .iter()
+            .map(|c| tree.get(*c).dimensions.border_box())
+            .collect()
+    }
+
+    #[test]
+    fn floats_go_to_the_first_place_with_room() {
+        for (html, want) in [
+            // Beside each other, on both sides.
+            (
+                "<p class='l w30 h20'></p><p class='l w30 h10'></p><p class='r w30 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 30.0, 20.0),
+                    rect(30.0, 0.0, 30.0, 10.0),
+                    rect(70.0, 0.0, 30.0, 10.0),
+                ],
+            ),
+            // Down until there is room, which may still be beside the first.
+            (
+                "<p class='l w30 h20'></p><p class='l w60 h10'></p><p class='l w60 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 30.0, 20.0),
+                    rect(30.0, 0.0, 60.0, 10.0),
+                    rect(30.0, 10.0, 60.0, 10.0),
+                ],
+            ),
+            (
+                "<p class='l w30 h20'></p><p class='r w80 h10'></p>",
+                vec![rect(0.0, 0.0, 30.0, 20.0), rect(20.0, 20.0, 80.0, 10.0)],
+            ),
+            // Never above an earlier one, though there is room.
+            (
+                "<p class='l w80 h10'></p><p class='l w30 h10'></p><p class='r w30 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 80.0, 10.0),
+                    rect(0.0, 10.0, 30.0, 10.0),
+                    rect(70.0, 10.0, 30.0, 10.0),
+                ],
+            ),
+            // Too wide for all: below the others, over the edge away from its side.
+            (
+                "<p class='l w30 h10'></p><p class='l w150 h10'></p><p class='r w150 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 30.0, 10.0),
+                    rect(0.0, 10.0, 150.0, 10.0),
+                    rect(-50.0, 20.0, 150.0, 10.0),
+                ],
+            ),
+            // By the margin box, with `auto` as 0.
+            (
+                "<p class='l w30 h10 m'></p><p class='l w30 h10 auto'></p><p class='r w30 h10 m'></p>",
+                vec![
+                    rect(6.0, 3.0, 30.0, 10.0),
+                    rect(40.0, 0.0, 30.0, 10.0),
+                    rect(66.0, 13.0, 30.0, 10.0),
+                ],
+            ),
+            // `clear` on a float, below those of that side.
+            (
+                "<p class='l w30 h20'></p><p class='r w30 h10'></p><p class='r cr w30 h10'></p><p class='l cl w30 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 30.0, 20.0),
+                    rect(70.0, 0.0, 30.0, 10.0),
+                    rect(70.0, 10.0, 30.0, 10.0),
+                    rect(0.0, 20.0, 30.0, 10.0),
+                ],
+            ),
+            // The next one goes by where a relative one was.
+            (
+                "<p class='l w30 h20 rel'></p><p class='l w30 h10'></p>",
+                vec![rect(7.0, 9.0, 30.0, 20.0), rect(30.0, 0.0, 30.0, 10.0)],
+            ),
+            // One with nothing left of its height takes no room.
+            (
+                "<p class='l w80 h20 up'></p><p class='l w30 h10'></p>",
+                vec![rect(0.0, -20.0, 80.0, 20.0), rect(0.0, 0.0, 30.0, 10.0)],
+            ),
+        ] {
+            assert_eq!(boxes(html), want, "{html}");
+        }
+        let thirds = boxes(&"<p class='l third h10'></p>".repeat(3));
+        assert!(thirds.iter().all(|r| r.y == 0.0), "{thirds:?}");
+    }
+
+    #[test]
+    fn a_float_is_beside_the_flow() {
+        // It starts below the margin of the block before it, and the next block does not see it.
+        let got = boxes("<p class='h10 m'></p><p class='l w30 h20'></p><p class='h10 w60'></p>");
+        let want = [
+            rect(6.0, 3.0, 90.0, 10.0),
+            rect(0.0, 18.0, 30.0, 20.0),
+            rect(0.0, 18.0, 60.0, 10.0),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn two_thousand_floats() {
+        // Each finds its place by those before it, but never looks above the last one.
+        let got = boxes(&"<p class='l w60 h10'></p><p class='r w60 h20'></p>".repeat(1_000));
+        assert_eq!(got.len(), 2_000);
+        assert_eq!(got[1_999], rect(40.0, 29_980.0, 60.0, 20.0));
+    }
 }

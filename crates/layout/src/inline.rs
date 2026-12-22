@@ -7,11 +7,11 @@ use starfish_dom::NodeId;
 use starfish_style::{ComputedStyle, LineHeight, TextAlign};
 
 use crate::Cx;
-use crate::absolute::{move_relative, set_static_position};
+use crate::absolute::move_relative;
 use crate::block::{Content, Given, Pass, layout_fitted};
 use crate::boxtree::{BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, style_of, translate};
-use crate::dimensions::{Dimensions, Rect};
-use crate::float::{FloatContext, place_float};
+use crate::dimensions::Rect;
+use crate::float::{FloatContext, place_out_of_flow};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 
 /// How far over the end of a line counts as rounding.
@@ -79,6 +79,8 @@ struct PlacedWord {
 
 struct Line {
     words: Vec<PlacedWord>,
+    /// The index of `words[0]` in the `Run`.
+    first_word: usize,
     /// From the top of the container's content box.
     top: f32,
     baseline: f32,
@@ -133,6 +135,7 @@ fn collect(tree: &BoxTree, id: BoxId, run: &mut Run) {
 // shortcut: no line makes room for a float, each of which goes to the line it is met on, atomic
 // boxes have their bottom on the baseline, `<br>` breaks no line and markers are not moved to the
 // left; the package INLINE does all that.
+// This nests, through the boxes in the lines, so what takes a lot of stack is in other functions.
 pub(crate) fn layout_inline<M: TextMeasurer>(
     tree: &mut BoxTree,
     container: BoxId,
@@ -148,7 +151,6 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     );
     let mut cb = tree.get(container).dimensions;
     cb.content.height = 0.0;
-    let avail = cb.content.width;
     let given = Given {
         pass,
         cb_height,
@@ -156,72 +158,85 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     };
     let mut run = Run::default();
     collect(tree, container, &mut run);
-
-    let mut sizes: Vec<PlacedWord> = Vec::with_capacity(run.words.len());
-    let mut spaces: Vec<Option<f32>> = Vec::with_capacity(run.words.len());
-    for word in run.words {
-        spaces.push(word.space_before.map(|run| space_width(run, cx)));
+    for word in &run.words {
         if let Piece::Atom(id) = word.piece {
-            layout_fitted(tree, id, cb, avail, given, cx);
+            layout_fitted(tree, id, cb, cb.content.width, given, cx);
         }
-        sizes.push(size_word(tree, word, cx));
+    }
+    let element = tree.get(container).style.node();
+    let lines = break_lines(tree, &mut run, element, cb.content.width, cx);
+
+    let height = lines.last().map_or(0.0, |l| l.top + l.height);
+    let mut met_on = 0;
+    for (word, id) in &run.out_of_flow {
+        while lines.get(met_on + 1).is_some_and(|l| l.first_word < *word) {
+            met_on += 1;
+        }
+        let y = lines.get(met_on).map_or(0.0, |l| l.top);
+        place_out_of_flow(tree, *id, cb, y, given, floats, cx);
+    }
+    let baseline = |l: Option<&Line>| l.map(|l| l.top + l.baseline);
+    let content = Content {
+        height,
+        first: baseline(lines.first()),
+        last: baseline(lines.last()),
+    };
+    if pass == Pass::Place {
+        place_lines(tree, container, lines, &run, cb_height, cx);
+    }
+    content
+}
+
+/// Greedy line breaking of the words of `run`, whose atomic boxes are laid out, into lines `avail`
+/// wide.
+fn break_lines<M: TextMeasurer>(
+    tree: &BoxTree,
+    run: &mut Run,
+    element: NodeId,
+    avail: f32,
+    cx: &Cx<M>,
+) -> Vec<Line> {
+    let mut words: Vec<PlacedWord> = Vec::with_capacity(run.words.len());
+    let mut spaces: Vec<Option<f32>> = Vec::with_capacity(run.words.len());
+    for word in run.words.drain(..) {
+        spaces.push(word.space_before.map(|run| space_width(run, cx)));
+        words.push(size_word(tree, word, cx));
     }
     // A line breaks only at a space or an atomic box, so what has to fit is a word together with
     // all that are joined to it.
     let is_text = |w: &PlacedWord| matches!(w.piece, Piece::Text(_));
-    let glued = |i: usize| spaces[i].is_none() && is_text(&sizes[i]) && is_text(&sizes[i - 1]);
-    let glued: Vec<bool> = (0..sizes.len()).map(|i| i > 0 && glued(i)).collect();
-    let mut joined: Vec<f32> = sizes.iter().map(|w| w.width).collect();
+    let glued = |i: usize| spaces[i].is_none() && is_text(&words[i]) && is_text(&words[i - 1]);
+    let glued: Vec<bool> = (0..words.len()).map(|i| i > 0 && glued(i)).collect();
+    let mut joined: Vec<f32> = words.iter().map(|w| w.width).collect();
     for i in (1..joined.len()).rev() {
         if glued[i] {
             joined[i - 1] += joined[i];
         }
     }
 
-    // Greedy line breaking.
-    let element = tree.get(container).style.node();
     let strut = strut(element, cx);
     let mut lines: Vec<Line> = Vec::new();
     let mut cur: Vec<PlacedWord> = Vec::new();
-    let (mut cursor_x, mut y) = (0.0f32, 0.0f32);
-    let mut out_of_flow = run.out_of_flow.iter().peekable();
-    for (i, mut word) in sizes.into_iter().enumerate() {
-        while let Some((_, id)) = out_of_flow.next_if(|o| o.0 == i) {
-            place_out_of_flow(tree, *id, cb, y, given, floats, cx);
-        }
+    let mut cursor_x = 0.0f32;
+    for (i, mut word) in words.into_iter().enumerate() {
         let space = spaces[i].unwrap_or(0.0);
         let x = if cur.is_empty() {
             0.0
         } else if glued[i] || cursor_x + space + joined[i] <= avail + FITS {
             cursor_x + space
         } else {
-            y += end_line(&mut lines, &mut cur, y, strut);
+            end_line(&mut lines, &mut cur, strut);
             0.0
         };
         cursor_x = x + word.width;
         word.x = x;
         cur.push(word);
     }
-    for (_, id) in out_of_flow {
-        place_out_of_flow(tree, *id, cb, y, given, floats, cx);
-    }
     // A marker makes a line, too.
     if !cur.is_empty() || lines.is_empty() && run.marker.is_some() {
-        y += end_line(&mut lines, &mut cur, y, strut);
+        end_line(&mut lines, &mut cur, strut);
     }
-
-    let baseline = |l: Option<&Line>| l.map(|l| l.top + l.baseline);
-    let content = Content {
-        height: y,
-        first: baseline(lines.first()),
-        last: baseline(lines.last()),
-    };
-    if pass == Pass::Place {
-        let mut children = place_lines(tree, container, lines, run.marker, cb_height, cx);
-        children.extend(run.out_of_flow.iter().map(|o| o.1));
-        tree.get_mut(container).children = children;
-    }
-    content
+    lines
 }
 
 /// The space the text of `run` has between words.
@@ -271,58 +286,33 @@ fn size_word<M: TextMeasurer>(tree: &BoxTree, word: Word, cx: &Cx<M>) -> PlacedW
     }
 }
 
-/// Close the line `words` at `top`. Returns its height.
-fn end_line(
-    lines: &mut Vec<Line>,
-    words: &mut Vec<PlacedWord>,
-    top: f32,
-    strut: (f32, f32),
-) -> f32 {
+/// Put the line `words` below the others.
+fn end_line(lines: &mut Vec<Line>, words: &mut Vec<PlacedWord>, strut: (f32, f32)) {
     let words = std::mem::take(words);
+    let (first_word, top) = lines.last().map_or((0, 0.0), |l| {
+        (l.first_word + l.words.len(), l.top + l.height)
+    });
     let baseline = words.iter().map(|w| w.above).fold(strut.0, f32::max);
     let below = words.iter().map(|w| w.below).fold(strut.1, f32::max);
-    let height = baseline + below;
     lines.push(Line {
         words,
+        first_word,
         top,
         baseline,
-        height,
+        height: baseline + below,
     });
-    height
 }
 
-/// Lay out a float and give it its place, or leave a positioned box at its static position, where
-/// the line at `y` is. `cb` is the content box of the container.
-fn place_out_of_flow<M: TextMeasurer>(
-    tree: &mut BoxTree,
-    id: BoxId,
-    cb: Dimensions,
-    y: f32,
-    given: Given,
-    floats: &mut FloatContext,
-    cx: &Cx<M>,
-) {
-    let place = given.pass == Pass::Place;
-    if tree.get(id).level == Level::Float {
-        layout_fitted(tree, id, cb, cb.content.width, given, cx);
-        place_float(tree, id, cx.styled, cb, cb.content.y + y, floats);
-        if place {
-            move_relative(tree, id, cb.content.width, given.cb_height, cx.styled);
-        }
-    } else if place {
-        set_static_position(tree, id, cb.content.x, cb.content.y + y);
-    }
-}
-
-/// Make the `LineBox`es with absolute geometry, and move the atomic boxes to their places.
+/// Make the `LineBox`es with absolute geometry, move the atomic boxes to their places, and make them
+/// the children of `container`, with what is out of the flow after them.
 fn place_lines<M: TextMeasurer>(
     tree: &mut BoxTree,
     container: BoxId,
     lines: Vec<Line>,
-    mut marker: Option<BoxId>,
+    run: &Run,
     cb_height: Option<f32>,
     cx: &Cx<M>,
-) -> Vec<BoxId> {
+) {
     let element = tree.get(container).style.node();
     let origin = tree.get(container).dimensions.content;
     let avail = origin.width;
@@ -350,7 +340,7 @@ fn place_lines<M: TextMeasurer>(
             width: avail,
             height: line.height,
         };
-        if let Some(id) = marker.take() {
+        if let Some(id) = run.marker.filter(|_| line_boxes.is_empty()) {
             let style = style_of(cx.styled, tree.get(id).style);
             let m = cx.m.line_metrics(&FontQuery::of(&style));
             let y = top + (line.baseline - m.ascent);
@@ -388,7 +378,8 @@ fn place_lines<M: TextMeasurer>(
         }
         line_boxes.push(tree.push(line_box));
     }
-    line_boxes
+    line_boxes.extend(run.out_of_flow.iter().map(|o| o.1));
+    tree.get_mut(container).children = line_boxes;
 }
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
