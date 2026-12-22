@@ -14,6 +14,21 @@ struct Spanned {
 }
 
 pub(crate) fn parse(css: &str) -> Stylesheet {
+    Stylesheet {
+        rules: Parser::new(css, true).parse_rule_list(),
+    }
+}
+
+pub(crate) fn parse_declarations(css: &str) -> Vec<Declaration> {
+    Parser::new(css, false).parse_declaration_list()
+}
+
+pub(crate) fn parse_components(css: &str) -> Vec<Component> {
+    let parser = Parser::new(css, false);
+    parser.classify_components(&parser.toks[..parser.toks.len() - 1])
+}
+
+fn tokenize(css: &str) -> Vec<Spanned> {
     let mut tokenizer = Tokenizer::new(css);
     let mut toks: Vec<Spanned> = Vec::new();
     loop {
@@ -27,12 +42,8 @@ pub(crate) fn parse(css: &str) -> Stylesheet {
             end: tokenizer.pos(),
         });
         if eof {
-            break;
+            return toks;
         }
-    }
-    let mut parser = Parser { css, toks, pos: 0 };
-    Stylesheet {
-        rules: parser.parse_rule_list(),
     }
 }
 
@@ -41,9 +52,15 @@ struct Parser<'a> {
     /// Ends with `Token::Eof`.
     toks: Vec<Spanned>,
     pos: usize,
+    /// Whether declarations are in a `{}` block, which a `}` ends. In a list without one a `}` is only an error.
+    in_block: bool,
 }
 
 impl<'a> Parser<'a> {
+    fn new(css: &'a str, in_block: bool) -> Parser<'a> {
+        Parser { css, toks: tokenize(css), pos: 0, in_block }
+    }
+
     fn peek(&self) -> &Token {
         &self.toks[self.pos].tok
     }
@@ -102,7 +119,8 @@ impl<'a> Parser<'a> {
         }
         let end = self.pos;
         // Even with a bad prelude, so that the next rule starts after the block.
-        let declarations = self.parse_declaration_block();
+        self.bump();
+        let declarations = self.parse_declaration_list();
         // One bad selector drops the whole rule.
         let selectors = self.toks[start..end]
             .split(|t: &Spanned| t.tok == Token::Comma)
@@ -114,14 +132,13 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The cursor starts on the `{` and ends after the matching `}`.
-    fn parse_declaration_block(&mut self) -> Vec<Declaration> {
-        self.bump();
+    /// The cursor starts after the `{` of a block and ends after the matching `}`.
+    fn parse_declaration_list(&mut self) -> Vec<Declaration> {
         let mut declarations = Vec::new();
         loop {
             match self.peek() {
                 Token::Eof => return declarations,
-                Token::RightBrace => {
+                Token::RightBrace if self.in_block => {
                     self.bump();
                     return declarations;
                 }
@@ -151,7 +168,8 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         loop {
             match self.peek() {
-                Token::Eof | Token::RightBrace | Token::Semicolon => break,
+                Token::Eof | Token::Semicolon => break,
+                Token::RightBrace if self.in_block => break,
                 // A nested rule, as in `a:hover { .. }`.
                 Token::LeftBrace => {
                     self.recover_declaration();
@@ -175,7 +193,8 @@ impl<'a> Parser<'a> {
     fn recover_declaration(&mut self) {
         loop {
             match self.peek() {
-                Token::Eof | Token::Semicolon | Token::RightBrace => return,
+                Token::Eof | Token::Semicolon => return,
+                Token::RightBrace if self.in_block => return,
                 Token::LeftBrace => return self.skip_component(),
                 _ => self.skip_component(),
             }
