@@ -1,4 +1,4 @@
-// Ported from starfish-rs crates/html/src/tree_builder.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
+// Ported from starfish-rs crates/html/src/tree_builder.rs @ 31d09d3, script in head and late head elements @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Simplified HTML tree builder: a stack of open elements driven by a small
 //! set of insertion modes. Synthesizes the `html`/`head`/`body` skeleton,
 //! handles void elements, minimal `p`/`li`/`dt`/`dd`/`option` auto-closing, and
@@ -42,6 +42,9 @@ struct TreeBuilder {
     open: Vec<NodeId>,
     mode: Mode,
     head: Option<NodeId>,
+    /// The head was re-opened for a late head element (`</head><style>`) whose
+    /// content is still being read; closing it returns to AfterHead.
+    head_reopened: bool,
 }
 
 impl TreeBuilder {
@@ -51,6 +54,7 @@ impl TreeBuilder {
             open: Vec::new(),
             mode: Mode::Initial,
             head: None,
+            head_reopened: false,
         }
     }
 
@@ -231,18 +235,18 @@ impl TreeBuilder {
                 self.open.pop();
                 self.mode = Mode::AfterHead;
             }
-            Token::EndTag { ref name }
-                if matches!(name.as_str(), "base" | "link" | "meta" | "title" | "style") =>
-            {
+            Token::EndTag { ref name } if is_head_element(name) => {
                 // pop non-void head element if it is current
                 if self.doc.tag_name(self.current()) == Some(name.as_str()) {
                     self.open.pop();
                 }
+                self.leave_reopened_head();
             }
             other => {
                 // anything not belonging in head: pop head, → AfterHead, reprocess
                 self.open.pop();
                 self.mode = Mode::AfterHead;
+                self.leave_reopened_head();
                 self.process(other);
             }
         }
@@ -265,23 +269,30 @@ impl TreeBuilder {
                 self.mode = Mode::InBody;
             }
             Token::StartTag { ref name, .. } if is_head_element(name) => {
-                // late head element: process in head temporarily
+                // late head element: goes into the head, which stays open until
+                // a non-void one's end tag, so that its text lands in it
                 if let Some(head) = self.head {
                     self.open.push(head);
                     self.mode = Mode::InHead;
                     self.process(token);
-                    // pop head back off; if in_head left it pushed, drop it
-                    while self.current() != head {
-                        self.open.pop();
-                    }
-                    self.open.pop();
-                    self.mode = Mode::AfterHead;
+                    self.head_reopened = true;
+                    self.leave_reopened_head();
                 }
             }
             other => {
                 self.synthesize_body();
                 self.process(other);
             }
+        }
+    }
+
+    /// Once a re-opened head has no open child left, pop it and go back to
+    /// AfterHead (HTML 13.2.6.4.6).
+    fn leave_reopened_head(&mut self) {
+        if self.head_reopened && self.head == Some(self.current()) {
+            self.open.pop();
+            self.mode = Mode::AfterHead;
+            self.head_reopened = false;
         }
     }
 
