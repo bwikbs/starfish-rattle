@@ -5,7 +5,7 @@
 - 원본 표기: `31d09d3:<경로>`는 starfish-rs의 Epic 1 완료 커밋, "오늘 `<경로>`"는 `8866dd1`이다. 둘 다 `refs/starfish-rs`에서 `git show <커밋>:<경로>`로 본다.
 - **(추정)**·**(미확인)** 은 분석 문서가 확인하지 못했다고 밝힌 것이다. 그 가정에 기대는 단계 옆에 그대로 옮겼고, 각각을 일찍 깨뜨려 볼 시험을 §6.3에 모았다.
 - **컴파일러는 있다.** 부트스트랩이 끝나 `/home/bwikbs/workspace/work_lwe/work3/refs/rattle/rattle/build/rattle`이 생겼다(4단계와 5단계 산출물이 바이트 단위로 같다. 컴파일러 자체를 덮는 정리는 없다). 그래서 모든 패키지의 완료 기준은 둘이다: `cargo test` 통과, **그리고** 진짜 컴파일러로 `--unproved` 컴파일.
-- 컴파일러를 부르는 길은 `tool/rattle.sh` 하나다. 이 스크립트와 측정 문서 `docs/analysis/toolchain.md`는 도구 체인 에이전트가 따로 쓰고 있고, 이 계획을 쓸 때는 둘 다 아직 없었다. 그래서 Rattle 쪽 사실은 rattle.md(소스를 읽어 쓴 것)에 기대고 있다. **`toolchain.md`의 측정이 rattle.md나 이 문서와 다르면 측정이 이긴다.** 오케스트레이터가 해당 절(주로 §2.3, §6.5)을 고친다.
+- 컴파일러를 부르는 길은 `tool/rattle.sh` 하나다. 명령은 `check [크레이트]`, `build [-O3]`, `test [크레이트]`이고 `#[test]`도 Bazel 없이 돈다(완료 기준 (c)는 유효하다). Rattle은 §3의 시그니처 14개 크레이트를 모두 받았다. **`toolchain.md`의 측정이 rattle.md나 이 문서와 다르면 측정이 이긴다.** 오케스트레이터가 해당 절(주로 §2.3, §6.5)을 고친다.
 - 3절의 시그니처는 본문을 `todo!()`로 채운 상태로 rustc 1.95.0 `cargo check`를 통과한 것이다(계획 작성 시 임시 폴더에서 확인). Rattle 컴파일러로는 돌려 보지 않았다(계획 단계에서는 컴파일러를 실행하지 않기로 했다). 웨이브 1의 스켈레톤 컴파일이 그 첫 확인이다(§4.1-3).
 
 ## 0. 고정된 전제
@@ -166,12 +166,12 @@ starfish-rattle/
 - [ ] ⚙ `mul_add`와 초등함수(`sin`, `cos`, `tan`, `powf`, `exp`, `ln` …): 마지막 비트가 Rust와 다를 수 있다. M1에서 쓰는 float 연산은 `+ - * /`, `abs sqrt floor ceil round trunc min max clamp copysign to_bits from_bits is_nan is_finite is_sign_negative`뿐이다.
 - [ ] 반복자 `impl`에서 `next` 말고 다른 메서드를 override 하지 않는다. `impl Iterator`를 반환해 함수 경계 너머로 어댑터 체인을 넘기지 않는다(`Vec`로 모은다).
 - [ ] 제네릭 매개변수에 기대는 상수, 상수를 가진 트레이트, `impl Trait for dyn ..`, `impl PartialEq<str> for ..`, `clone_from` 호출, 이름이 `gen`인 식별자, `let`에 담는 `format_args!`.
-- [ ] 포맷 문자열은 리터럴만. 테스트가 `{:?}` 출력 문자열을 비교하지 않는다(값을 비교한다). 엔진 코드에서 `f32`를 `{}`로 찍은 결과에 기대지 않는다(`dump`는 `to_bits()`를 16진으로 찍는다).
+- [ ] 포맷 문자열은 리터럴만. `{:?}`와 `f32` 출력은 rustc와 같다고 측정됐다(toolchain §2). `dump`는 그래도 `to_bits()`를 16진으로 찍는다(참조 벡터 형식).
 - [ ] `fn main() -> std::process::ExitCode` (`u8` 반환은 rustc가 거부). `ExitCode::SUCCESS`/`FAILURE`만 쓴다.
 
 **조용히 다른 것이 잡히는 곳 (경고가 없다 — rattle §1.7 "메서드 조회 함정")**
 
-- [ ] `String`은 `Deref`가 아니다. `&str`이 필요한 자리에 `String`을 넘길 때 `s.as_str()`을 쓴다(`&s` 강제 변환에 기대지 않는다).
+- [ ] `s.deref()`와 `T: Deref<Target = str>`은 쓰지 않는다. `&String`을 `&str` 자리에 넘기는 것은 된다(toolchain §2, 측정).
 - [ ] 라이브러리 타입에 내 트레이트를 구현하지 않는다. 내 트레이트 메서드 이름이 라이브러리 메서드와 겹칠 수 있으면(`to_string`, `read`, `write`, `close`, `is`, `get`, `index`, `at`, `try_push`) `Trait::method(&x)`로 부른다. M1의 트레이트는 `TextMeasurer` 하나이고 내 타입에만 구현한다.
 - [ ] `Clone`이 없는 라이브러리 타입의 참조에 `.clone()`/`.to_owned()`를 부르지 않는다(참조가 복사된다). `Box`의 `as_ref`/`as_mut`를 쓰지 않는다.
 - [ ] 텍스트·슬라이스를 받는 클로저 매개변수에는 타입을 적는다: `|w: &str|`.
@@ -180,7 +180,7 @@ starfish-rattle/
 **런타임 차이 (rustc 릴리스 빌드와 다르다)**
 
 - [ ] 정수 overflow·0 나눗셈·범위 밖 shift·잘못된 색인은 릴리스에서도 abort 한다. 입력에서 온 값의 산술은 `checked_*`/`saturating_*`/`wrapping_*`로 뜻을 적는다. `usize` 뺄셈 앞에는 크기 비교, 나눗셈 앞에는 0 검사. 글꼴·HTML·CSS 바이트에서 읽은 오프셋으로 자를 때는 `get(a..b)`.
-- [ ] `const`·`static` 초기식에는 리터럴만 쓴다(상수식의 연산자·캐스트는 방언에서도 증명 의무로 남는다). 표는 `static` 배열이나 `match`로. 원소 65,536개를 넘는 표는 만들지 않는다.
+- [ ] `const`·`static` 안의 산술과 캐스트는 된다(toolchain §2, 측정). 원소 65,536개를 넘는 표는 만들지 않는다(미측정).
 - [ ] `f32 as i32`/`as u8`/`as usize`는 0 쪽 버림 + 포화, NaN → 0이라는 Rust의 뜻에 기대도 된다(방언이 같다). 정수끼리의 `as`는 잘라낸다.
 - [ ] 깊은 재귀는 메시지 없는 SIGTRAP이다. 입력 깊이에 비례하는 재귀에는 한도를 둔다(HTML 중첩 512, 합성 글리프 32, 마진 상쇄 64).
 - [ ] panic은 abort이고 소멸자가 돌지 않는다. 라이브러리 함수는 입력 때문에 panic 하지 않는다(`unwrap`은 불변식이 보장할 때만).
