@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
 
-use crate::computed::{BorderStyle, ComputedStyle};
+use crate::computed::{BorderStyle, ComputedStyle, Decoration, Display, Float, Position};
+use crate::effects::{self, Pending};
 use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,8 +89,9 @@ pub(crate) fn cascade(
     // Apply font-size first so `em` on other lengths resolves against this
     // element's own computed font-size.
     let mut border_color: Option<Rgba> = None;
+    let mut pending = Pending::default();
     for m in matched.iter().filter(|m| m.declaration.name == "font-size") {
-        apply_declaration(style, m.declaration, ctx, &mut border_color);
+        apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
     }
     // The initial width, which counts only once a side has a style.
     style.border_top_width = MEDIUM;
@@ -104,10 +106,36 @@ pub(crate) fn cascade(
                 style.font_family = Rc::clone(list);
             }
         } else {
-            apply_declaration(style, m.declaration, ctx, &mut border_color);
+            apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
         }
     }
     finish_borders(style, border_color);
+    effects::finish(style, &pending);
+    finish_decorations(style);
+}
+
+/// The most boxes whose lines one text can have.
+// shortcut: the lines of an element within more are not drawn. Each element with a line of its own has
+// a list, so without a limit a page of n elements could take n * depth of them; raise it if a page needs it.
+const MAX_DECORATIONS: usize = 32;
+
+/// `style.decorations` starts as the parent's. They do not go into a float, an absolutely positioned
+/// box or an atomic inline (CSS Text Decoration 3 §2.1).
+fn finish_decorations(style: &mut ComputedStyle) {
+    if style.float != Float::None
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+        || matches!(style.display, Display::InlineBlock | Display::InlineFlex)
+    {
+        style.decorations = None;
+    }
+    let around = style.decorations.as_ref().map_or(&[][..], |d| &d[..]);
+    if style.text_decoration_line.is_none() || around.len() >= MAX_DECORATIONS {
+        return;
+    }
+    let mut all = Vec::with_capacity(around.len() + 1);
+    all.extend_from_slice(around);
+    all.push(Decoration { line: style.text_decoration_line, color: style.color, font_size: style.font_size });
+    style.decorations = Some(Rc::new(all));
 }
 
 /// Whole pixels, at least one (CSS Values 4, "snap as a border width").

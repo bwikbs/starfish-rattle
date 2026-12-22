@@ -194,8 +194,8 @@ fn build_node(
         NodeKind::Element(_) => {
             let kind = match styled.get(id).map_or(Display::Inline, |s| s.display) {
                 Display::None => return None,
-                Display::Block => BoxKind::BlockContainer,
-                Display::Inline | Display::InlineBlock => BoxKind::InlineBox,
+                Display::Block | Display::Flex => BoxKind::BlockContainer,
+                Display::Inline | Display::InlineBlock | Display::InlineFlex => BoxKind::InlineBox,
             };
             let b = tree.push(LayoutBox::new(kind, BoxStyleRef::Node(id)));
             let mut children = build_children(tree, doc, styled, id);

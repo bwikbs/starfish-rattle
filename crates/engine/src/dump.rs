@@ -4,7 +4,7 @@
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, layout};
 use starfish_paint::{FontMeasurer, PaintCmd, build_display_list};
-use starfish_style::{ComputedStyle, Length, LineHeight, Rgba, StyledTree};
+use starfish_style::{ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree};
 
 use crate::{FontDb, image_size, style_page};
 
@@ -46,9 +46,25 @@ fn style_fields(s: &ComputedStyle) -> String {
         LineHeight::Number(n) => format!("{}em", bits(n)),
         LineHeight::Px(px) => format!("{}px", bits(px)),
     };
+    let shadow = s.box_shadow.map(|b| {
+        let sizes = [b.offset_x, b.offset_y, b.blur, b.spread].map(bits).join(",");
+        format!("{sizes},{}", color(b.color))
+    });
+    let decorations: Option<Vec<String>> = s.decorations.as_deref().map(|all| {
+        all.iter().map(|d| format!("{:?}/{}/{}", d.line, color(d.color), bits(d.font_size))).collect()
+    });
     [
         format!("display={:?}", s.display),
         format!("width={} height={}", length(s.width), length(s.height)),
+        format!("box-sizing={:?} min={},{}", s.box_sizing, length(s.min_width), length(s.min_height)),
+        format!("max={},{}", length(s.max_width), length(s.max_height)),
+        format!("position={:?} float={:?} clear={:?}", s.position, s.float, s.clear),
+        format!("inset={}", sides([s.top, s.right, s.bottom, s.left].map(length))),
+        format!("flex-direction={:?} flex-wrap={:?}", s.flex_direction, s.flex_wrap),
+        format!("justify-content={:?} align-items={:?}", s.justify_content, s.align_items),
+        format!("align-self={:?}", s.align_self),
+        format!("flex={},{},{}", bits(s.flex_grow), bits(s.flex_shrink), length(s.flex_basis)),
+        format!("gap={},{}", length(s.row_gap), length(s.column_gap)),
         format!("margin={}", sides([s.margin_top, s.margin_right, s.margin_bottom, s.margin_left].map(length))),
         format!("padding={}", sides([s.padding_top, s.padding_right, s.padding_bottom, s.padding_left].map(length))),
         format!(
@@ -57,8 +73,14 @@ fn style_fields(s: &ComputedStyle) -> String {
         ),
         format!("border-style={:?} border-color={}", s.border_style, color(s.border_color)),
         format!("color={} background-color={}", color(s.color), color(s.background_color)),
+        format!("background-image={}", s.background_image.as_deref().map_or("none".to_string(), gradient)),
+        format!("border-radius={}", sides(s.border_radius.map(length))),
+        format!("box-shadow={} opacity={}", shadow.unwrap_or("none".to_string()), bits(s.opacity)),
         format!("font-size={} font-weight={} line-height={line_height}", bits(s.font_size), s.font_weight.0),
         format!("text-align={:?} font-family={}", s.text_align, families.join(",")),
+        format!("text-decoration-line={:?}", s.text_decoration_line),
+        format!("decorations={}", decorations.map_or("none".to_string(), |all| all.join(","))),
+        format!("list-style-type={:?}", s.list_style_type),
     ]
     .join(" ")
 }
@@ -113,7 +135,21 @@ fn length(l: Length) -> String {
     }
 }
 
-/// Top, right, bottom, left.
+/// `<angle or corner>,<color>/<position>..`.
+fn gradient(g: &LinearGradient) -> String {
+    let mut out = match g.line {
+        GradientLine::Angle(degrees) => bits(degrees),
+        GradientLine::Corner { right, bottom } => {
+            format!("corner-{}{}", if bottom { "b" } else { "t" }, if right { "r" } else { "l" })
+        }
+    };
+    for stop in &g.stops {
+        out.push_str(&format!(",{}/{}", color(stop.color), stop.pos.map_or("-".to_string(), length)));
+    }
+    out
+}
+
+/// Top, right, bottom, left, or the corners from the top left on.
 fn sides(values: [String; 4]) -> String {
     values.join(",")
 }
@@ -157,6 +193,32 @@ mod tests {
         assert!(styles.contains(" body display=Block "), "{styles}");
         assert!(styles.contains(" background-color=010203ff "), "{styles}");
         assert!(dump_page(DumpStage::Dom, html).ends_with(")\n"));
+    }
+
+    #[test]
+    fn a_style_has_all_its_fields() {
+        let css = "p { box-sizing: border-box; min-width: 1px; max-height: 50%; position: fixed; top: 2px; \
+                   clear: both; flex: 2 3 auto; gap: 1px 2px; opacity: .5; list-style: square; font-size: 1px; \
+                   justify-content: center; align-self: end; text-decoration: underline overline }";
+        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
+        let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, &fonts);
+        let p = styles.lines().find(|l| l.contains(" p ")).unwrap();
+        for field in [
+            "box-sizing=BorderBox min=3f800000px,auto max=auto,42480000%",
+            "position=Fixed float=None clear=Both inset=40000000px,auto,auto,auto",
+            "flex-direction=Row flex-wrap=Nowrap justify-content=Center align-items=Stretch align-self=FlexEnd",
+            "flex=40000000,40400000,auto gap=3f800000px,40000000px",
+            "background-image=none border-radius=00000000px,00000000px,00000000px,00000000px",
+            "box-shadow=none opacity=3f000000",
+            "text-decoration-line=TextDecorationLine(3) decorations=TextDecorationLine(3)/000000ff/3f800000",
+            "list-style-type=Square",
+        ] {
+            assert!(p.contains(field), "{field}: {p}");
+        }
+        let stop = |pos| starfish_style::GradientStop { color: Rgba { r: 1, g: 2, b: 3, a: 4 }, pos };
+        let line = GradientLine::Corner { right: true, bottom: false };
+        let g = LinearGradient { line, stops: vec![stop(None), stop(Some(Length::Px(1.0)))] };
+        assert_eq!(gradient(&g), "corner-tr,01020304/-,01020304/3f800000px");
     }
 
     #[test]
