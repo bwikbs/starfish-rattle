@@ -27,6 +27,10 @@ const FLATTEN_ERROR: f32 = 3.0;
 /// shortcut: a larger glyph is not drawn; tile it if text above 4096 px has to be.
 const MAX_SIDE: usize = 16384;
 
+/// The most lines of an outline that is drawn: a broken font can ask for a thousand per curve.
+/// A glyph has at most 65535 points, and those of real fonts flatten to some 3000 lines.
+const MAX_LINES: usize = 1 << 17;
+
 /// `v` less its whole part; unlike `f32::fract`, `-0.0` stays `-0.0`, which
 /// `rasterize` (as `fontdue`) tells from `0.0`.
 fn fract(v: f32) -> f32 {
@@ -88,9 +92,13 @@ impl Outline {
         }
     }
 
+    fn has_too_many_lines(&self) -> bool {
+        self.lines.len() > MAX_LINES
+    }
+
     fn push(&mut self, a: Point, b: Point) {
         // Horizontal lines cover nothing; only exactly equal counts.
-        if a.y.to_bits() == b.y.to_bits() {
+        if a.y.to_bits() == b.y.to_bits() || self.has_too_many_lines() {
             return;
         }
         self.area += (b.y - a.y) * (b.x + a.x);
@@ -105,6 +113,9 @@ impl Outline {
     fn flatten(&mut self, end: Point, curve: impl Fn(f32) -> Point) {
         let mut stack = vec![(self.at, 0.0, end, 1.0)];
         while let Some((a, at, c, ct)) = stack.pop() {
+            if self.has_too_many_lines() {
+                break;
+            }
             let bt = (at + ct) * 0.5;
             let b = curve(bt);
             // Twice the area of the triangle a-b-c.
@@ -263,6 +274,9 @@ pub fn rasterize(mut outline: Outline, px: f32, advance_units: u16) -> GlyphBitm
     }
     let scale = px / outline.units_per_em;
     let advance = scale * advance_units as f32;
+    if outline.has_too_many_lines() {
+        return GlyphBitmap { advance, ..empty };
+    }
     outline.place();
 
     let (min, max) = (outline.min, outline.max);
@@ -354,6 +368,31 @@ mod tests {
             let g = rasterize(polygon(16, &[(0.0, 0.0), (v, 1.0), (1.0, v)]), 16.0, 5);
             assert_eq!(g.width * g.height, g.coverage.len());
         }
+    }
+
+    #[test]
+    fn an_outline_with_too_many_lines_draws_nothing() {
+        let comb = |teeth: usize| {
+            let mut o = Outline::new(16);
+            for i in 0..teeth {
+                o.line_to(if i % 2 == 0 { 16.0 } else { 0.0 }, i as f32 / 8192.0);
+            }
+            o.close();
+            rasterize(o, 13.0, 16)
+        };
+        // As many as a valid glyph can have.
+        assert!(comb(65535).width > 0);
+        let g = comb(MAX_LINES + 1);
+        assert_eq!((g.width, g.height, g.advance, g.coverage.len()), (0, 0, 13.0, 0));
+
+        // Few curves, each of which flattens to a thousand lines.
+        let mut o = Outline::new(16);
+        for i in 0..1024 {
+            let side = if i % 2 == 0 { 32767.0 } else { -32767.0 };
+            o.quad_to(side, side, side, -side);
+        }
+        assert_eq!(o.lines.len(), MAX_LINES + 1);
+        assert_eq!(rasterize(o, 13.0, 16).width, 0);
     }
 
     fn triangle() -> Outline {
