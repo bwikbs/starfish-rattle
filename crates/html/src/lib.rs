@@ -501,6 +501,93 @@ mod tests {
     }
 
     #[test]
+    fn a_list_in_a_paragraph_ends_it_and_keeps_its_items() {
+        assert_body(
+            "<p>Pick:<menu><li>A<li>B</menu>z",
+            "(element body
+      (element p
+        \"Pick:\")
+      (element menu
+        (element li
+          \"A\")
+        (element li
+          \"B\"))
+      \"z\")",
+        );
+    }
+
+    #[test]
+    fn what_closes_a_paragraph() {
+        // HTML 13.2.6.4.7, every start tag that says "close a p element".
+        for tag in [
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "center",
+            "dd",
+            "details",
+            "dialog",
+            "dir",
+            "div",
+            "dl",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "form",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "header",
+            "hgroup",
+            "hr",
+            "li",
+            "listing",
+            "main",
+            "menu",
+            "nav",
+            "ol",
+            "p",
+            "plaintext",
+            "pre",
+            "search",
+            "section",
+            "summary",
+            "table",
+            "ul",
+            "xmp",
+        ] {
+            assert_body(
+                &format!("<p><{tag}>"),
+                &format!("(element body\n      (element p)\n      (element {tag}))"),
+            );
+        }
+        for tag in ["span", "button", "select", "svg", "img", "optgroup"] {
+            assert_body(
+                &format!("<p><{tag}>"),
+                &format!("(element body\n      (element p\n        (element {tag})))"),
+            );
+        }
+    }
+
+    #[test]
+    fn text_after_an_empty_style_in_nested_svg() {
+        assert_body(
+            "<svg><svg></svg><style/></svg>text",
+            "(element body
+      (element svg
+        (element svg)
+        (element style))
+      \"text\")",
+        );
+    }
+
+    #[test]
     fn html_head_and_body_attributes() {
         // The first of each name wins, also over a later tag, wherever it is.
         assert_eq!(

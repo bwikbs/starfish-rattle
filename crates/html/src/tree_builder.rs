@@ -448,18 +448,22 @@ impl TreeBuilder {
     /// element. `<p>`-ish block tags close an open `<p>`; list/def items close
     /// an open item of the same list; `<option>` closes an open `<option>`.
     fn auto_close_for(&mut self, name: &str) {
-        // a <p> in scope is closed by p and common block tags
+        // The start tags that close a <p> in button scope (HTML 13.2.6.4.7).
         const CLOSES_P: &[&str] = &[
-            "p",
             "address",
             "article",
             "aside",
             "blockquote",
+            "center",
             "dd",
+            "details",
+            "dialog",
+            "dir",
             "div",
             "dl",
             "dt",
             "fieldset",
+            "figcaption",
             "figure",
             "footer",
             "form",
@@ -470,15 +474,23 @@ impl TreeBuilder {
             "h5",
             "h6",
             "header",
+            "hgroup",
             "hr",
             "li",
+            "listing",
             "main",
+            "menu",
             "nav",
             "ol",
+            "p",
+            "plaintext",
             "pre",
+            "search",
             "section",
+            "summary",
             "table",
             "ul",
+            "xmp",
         ];
         match name {
             "li" => self.close_item(&["li"]),
