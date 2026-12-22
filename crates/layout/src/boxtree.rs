@@ -485,7 +485,8 @@ fn integer(doc: &Document, id: NodeId, name: &str) -> Option<i32> {
 }
 
 /// Put the marker of the list item `li` where its first line is going to be: before its children
-/// when none is a block, else into the first block, as long as that is a plain one.
+/// when none is a block, else into the first block with a line, as long as that is a plain one. If
+/// none has a line, the first block gets one.
 // shortcut: a first block that is not (flex, or a list item) gets no marker; hang it beside that
 // box when pages need it.
 fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: BoxId, number: i32) {
@@ -504,10 +505,9 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         if !children.iter().any(is_block) {
             break;
         }
-        let Some(first) = children
-            .iter()
-            .find(|c| is_block(c) && !is_blank(tree, **c))
-        else {
+        let mut blocks = children.iter().filter(|c| is_block(c));
+        let with_line = blocks.clone().find(|c| !is_blank(tree, **c));
+        let Some(first) = with_line.or(blocks.next()) else {
             return;
         };
         let b = tree.get(*first);
@@ -528,14 +528,16 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
     tree.get_mut(at).children.insert(0, marker);
 }
 
-/// An anonymous block of nothing but whitespace and empty inline boxes.
+/// A box with no line in it: of nothing but whitespace, empty inline boxes and blocks, and boxes out
+/// of the flow.
 fn is_blank(tree: &BoxTree, id: BoxId) -> bool {
     let b = tree.get(id);
-    match b.kind {
-        BoxKind::AnonymousBlock | BoxKind::InlineBox => {
+    match (b.level, b.kind) {
+        (Level::Float | Level::Positioned, _) => true,
+        (_, BoxKind::BlockContainer | BoxKind::AnonymousBlock | BoxKind::InlineBox) => {
             b.children.iter().all(|c| is_blank(tree, *c))
         }
-        BoxKind::TextRun => b.text.as_deref() == Some(" "),
+        (_, BoxKind::TextRun) => b.text.as_deref() == Some(" "),
         _ => false,
     }
 }
@@ -821,6 +823,20 @@ mod tests {
             ("<li><div><p>a", "", "B(B(B(B('•''a'))))"),
             ("<li><b></b> <p>a", "", "B(B(A(i' ')B('•''a')))"),
             ("<li><u></u><p>a", "", "B(B(FB('•''a')))"),
+            // Not in an empty one before it, unless there is no other.
+            ("<li><div></div>a", "", "B(B(BA('•''a')))"),
+            ("<li><p></p><p>a", "", "B(B(BB('•''a')))"),
+            (
+                "<li><ul><li></ul>a",
+                "li li{list-style:none}",
+                "B(B(B(B)A('•''a')))",
+            ),
+            (
+                "<li><ul></ul><p><u>b</u></p>a",
+                "",
+                "B(B(BB(F('b'))A('•''a')))",
+            ),
+            ("<li><p></p><p></p>", "", "B(B(B('•')B))"),
             ("<li><p>a", "p{display:flex}", "B(B(B(A('a'))))"),
             ("<li><ul><li>a", "", "B(B(B(B('•''a'))))"),
         ] {

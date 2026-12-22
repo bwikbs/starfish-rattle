@@ -163,7 +163,8 @@ fn size_box<M: TextMeasurer>(
     let mut height = given.height.or(heights.size.map(|h| heights.clamp(h)));
     if b.kind == BoxKind::Image {
         let natural = cx.images.get(b.style.node());
-        let (w, h) = image_size(&style, natural, cb.width, pb_h, given);
+        let style = image_style(&style, pb_h, given);
+        let (w, h) = replaced_size(&style, natural, Some(cb.width), given.cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
     }
     if height.is_some() {
@@ -212,14 +213,9 @@ fn share_margins(d: &mut Dimensions, style: &ComputedStyle, cb_width: f32) {
     }
 }
 
-/// `replaced_size` with a width that is given in place of the style's, which the height follows.
-fn image_size(
-    style: &ComputedStyle,
-    natural: Option<(f32, f32)>,
-    cb_width: f32,
-    pb_h: f32,
-    given: Given,
-) -> (f32, f32) {
+/// The style of an image for `replaced_size`: with a width that is given in place of its own, which
+/// the height follows, and without a height while its content is measured.
+fn image_style(style: &ComputedStyle, pb_h: f32, given: Given) -> ComputedStyle {
     let mut style = style.clone();
     if let Some(w) = given.width {
         let outside = if style.box_sizing == BoxSizing::BorderBox {
@@ -234,7 +230,7 @@ fn image_size(
         style.height = Length::Auto;
         (style.min_height, style.max_height) = (Length::Auto, Length::Auto);
     }
-    replaced_size(&style, natural, Some(cb_width), given.cb_height)
+    style
 }
 
 /// Lay out children that are blocks, floats and positioned boxes. Returns the margins that are open
@@ -418,4 +414,46 @@ pub(crate) fn measure<M: TextMeasurer>(
     };
     tree.memo[id.index()].measured = Some((key, measured));
     measured
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_sized_by_what_is_given() {
+        let mut style = ComputedStyle::initial();
+        [style.width, style.min_width, style.max_width] = [Length::Px(9.0); 3];
+        [style.height, style.min_height, style.max_height] = [Length::Px(8.0); 3];
+        let of = |style: &ComputedStyle, given: Given| {
+            let s = image_style(style, 6.0, given);
+            (
+                [s.width, s.min_width, s.max_width],
+                [s.height, s.min_height, s.max_height],
+            )
+        };
+        let auto = [Length::Auto; 3];
+        let (own_w, own_h) = ([Length::Px(9.0); 3], [Length::Px(8.0); 3]);
+        assert_eq!(of(&style, Given::default()), (own_w, own_h));
+        // Its content does not know its height.
+        let content = Given {
+            pass: Pass::MeasureContent,
+            ..Given::default()
+        };
+        assert_eq!(of(&style, content), (own_w, auto));
+        let measure = Given {
+            pass: Pass::Measure,
+            ..Given::default()
+        };
+        assert_eq!(of(&style, measure), (own_w, own_h));
+        // A width that is given is that of the content.
+        let wide = Given {
+            width: Some(50.0),
+            ..Given::default()
+        };
+        let width = |w: f32| [Length::Px(w), Length::Auto, Length::Auto];
+        assert_eq!(of(&style, wide), (width(50.0), own_h));
+        style.box_sizing = BoxSizing::BorderBox;
+        assert_eq!(of(&style, wide), (width(56.0), own_h));
+    }
 }

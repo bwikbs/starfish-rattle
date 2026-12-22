@@ -924,6 +924,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 의존: BASE, ATTR(`width=`)
 - 내용
   - 원자 상자(`InlineBlock`, `Image`), float를 피하는 띠, 줄 중간의 float(먼저 배치하고, 지금 줄의 남은 폭에 들어가면 이 줄, 아니면 다음 줄), 마커의 위치, `trail`, 인라인 `relative`. `Pass::Measure`에서는 상자를 만들지 않는다
+  - **약속 11을 지킨다.** `layout_inline`은 inline-block과 float를 거쳐 재귀한다. 낱말의 스타일을 읽고 줄을 나누는 일은 `layout_fitted`를 부르지 않는 함수에 둔다. `deep_boxes_of_each_kind`(rustc 디버그)가 잡는다
   - `<br>`은 줄을 끝낸다. 줄에 `<br>`만 있어도 한 줄이다. `inline_widths`도 거기서 끊는다
   - **줄 높이에는 낱말의 인라인 조상이 모두 들어간다**(약속 7). 내용 없는 인라인도 줄에 다른 것이 있으면 들어간다: 수집할 때 `InlineBox`마다 폭 0의 여는 항목을 넣어 다음 낱말(없으면 지금 줄)에 붙인다. 여는 항목뿐이면 줄이 아니다. 여는 항목은 접힌 공백의 앞인지 뒤인지를 기억한다: `a <b> b</b>`의 공백은 `<b>` 앞에, `a<b> b</b>`의 공백은 안에 있다. 지금은 공백에 걸리는 장식(`trail_decorations`)이 이것으로 정해지고, 나중에 패딩의 자리도 그렇다. Chrome이 그렇고 starfish-rs는 빼먹는다(측정, `emptyinl`)
   - 기준선: inline-block은 `Laid::last`, inline-flex는 `Laid::first`, 없으면 아래 마진 변. 이미지는 아래 마진 변
@@ -979,6 +980,8 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 소유: `crates/layout/src/flex.rs`, `crates/layout/tests/flex.rs`
 - 의존: FIT, INLINE, ORDER(게이트)
 - 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 재고 놓는 순서는 원본이 아니라 3.4절의 약속 2를 따른다. 자동 최소 크기는 row에서 `content_widths`의 최소, column에서 `measure`의 높이이고 어느 쪽도 지정한 크기를 넘지 않는다(`min-*`이 `auto`일 때만). 절대 위치 자식의 `static_align`. 기준 높이가 정해지지 않은 column에서 백분율 `flex_basis`(`flex: 1`의 `0%`도)는 `content`로 본다(3.2절)
+- **약속 11을 지킨다.** 컨테이너나 아이템의 스타일을 `Cow`로 든 채 `measure`나 `layout_block`을 부른 시험 본문은 `deep_boxes_of_each_kind`에서 스택이 넘쳤다(rustc 디버그, 측정). 필요한 값만 꺼내 두고 스타일은 놓는다
+- 알려진 한계: 늘어나는 아이템의 첫 기준선이 자기 높이에 달려 있으면(예: 이미지로 시작하는 flex) 잰 기준선과 놓은 기준선이 다르다. 늘어난 높이는 재고 나서야 알고, 다시 재면 겹칠 때마다 비용이 두 배가 된다. 그래서 `random_pages_measure_as_they_are_placed`는 아이템을 늘리지 않는다
 - 테스트 22: `flex_three_items_split_equally`, `flex_three_items_split_with_gap`, `flex_grow_1_vs_2`, `flex_shrink_proportional`, `flex_shrink_zero_keeps_size`, `justify_content_center`, `justify_content_space_between`, `justify_content_space_around`, `justify_content_space_evenly`, `align_items_center_cross`, `align_items_stretch_default`, `align_self_override`, `flex_direction_column_stacks`, `flex_direction_row_reverse`, `flex_direction_column_reverse_auto_height`, `flex_direction_column_reverse_explicit_height`, `flex_direction_row_reverse_unaffected`, `flex_wrap_second_line`, `nested_flex`, `flex_basis_explicit_vs_auto`, `inline_flex_lays_out_children`, `flex_no_regression_normal_block`. 새로: 3.4절의 네 경우(`min-height: 100%`와 가운데 맞춤, 높이가 정해진 flex 옆의 기준선, 재는 중의 `inline-flex`, 내용 높이까지 준 column 아이템), flex 아이템인 이미지, 자동 최소 크기(높이 100px 안의 `height: 200px` 둘이 50px씩), auto 마진, 한도에 걸린 아이템, 6.4절의 깊은 페이지(두 빌드)
 - 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 

@@ -6,8 +6,8 @@ use starfish_dom::Document;
 use starfish_html::parse;
 use starfish_layout::inline::used_line_height;
 use starfish_layout::{
-    BoxKind, BoxStyleRef, BoxTree, DefaultMeasurer, FontQuery, ImageSizes, LayoutBox, LineMetrics,
-    TextMeasurer, Viewport,
+    BoxKind, BoxStyleRef, BoxTree, DefaultMeasurer, FontQuery, ImageSizes, LayoutBox, Level,
+    LineMetrics, TextMeasurer, Viewport,
 };
 use starfish_style::{ComputedStyle, LineHeight, StyledTree, style_tree};
 
@@ -444,6 +444,30 @@ fn anonymous_block_inherits_text_align() {
     assert_eq!(anon.kind, BoxKind::AnonymousBlock);
     let line = kids(&tree, anon)[0];
     assert_eq!(kids(&tree, line)[0].dimensions.content.x, 70.0);
+}
+
+#[test]
+// For now they come after the lines and are at their top, and no line makes room for them.
+fn what_is_out_of_the_flow_starts_at_the_line_it_is_met_on() {
+    let html = "<u id=a></u>aaaa <u id=b></u><s id=c></s>bbbb <u id=d></u>cccc";
+    let css = "body{margin:0;font-size:10px;line-height:10px} s{position:absolute}
+        u{float:right;width:5px;height:3px}";
+    let (doc, t) = build(
+        &format!("<p id=p>{html}</p>"),
+        &format!("p{{margin:0}} {css}"),
+    );
+    let tree = layout(&doc, &t, 25.0, &DefaultMeasurer);
+    let y = ["a", "b", "c", "d"].map(|id| by_id(&tree, &doc, id).dimensions.content.y);
+    assert_eq!(y, [0.0, 0.0, 0.0, 10.0]);
+    // The lines are as high as without them.
+    let p = by_id(&tree, &doc, "p");
+    let levels: Vec<Level> = kids(&tree, p).iter().map(|b| b.level).collect();
+    use Level::{Float, Inline, Positioned};
+    assert_eq!(
+        levels,
+        [Inline, Inline, Inline, Float, Float, Positioned, Float]
+    );
+    assert_eq!(p.dimensions.content.height, 30.0);
 }
 
 #[test]

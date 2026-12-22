@@ -819,7 +819,9 @@ mod tests {
 
     #[test]
     fn random_pages_measure_as_they_are_placed() {
-        let css = "div{font-size:10px;line-height:12px} .b{display:flex} .c{display:inline-block}
+        // Items do not stretch: the baseline of one can depend on its height, which is not known yet
+        // when it is measured.
+        let css = "div{font-size:10px;line-height:12px;align-items:flex-start} .b{display:flex} .c{display:inline-block}
             .d{float:left} .e{display:inline-flex;margin:3px} .f{position:absolute} .g{display:inline}
             .h{height:40px} .i{height:50%} .j{min-height:30px;padding:2%} .k{max-height:20px;margin:9px 0}
             .l{width:70px} .m{max-width:50px;box-sizing:border-box} .n{position:relative;top:5px}";
@@ -976,24 +978,25 @@ mod tests {
         });
     }
 
-    /// Each box of `tree` with a layout of its own was placed once.
+    /// Each box of `tree` with a layout of its own was placed exactly once, and measured at most once
+    /// for each box around it (PLAN-M2 3.4, promises 1 and 3).
     fn assert_placed_once(tree: &BoxTree) {
         let mut placed = 0;
-        for id in tree
-            .preorder()
-            .into_iter()
-            .filter(|b| b.index() < tree.memo.len())
-        {
-            let once = match tree.get(id).kind {
+        let mut stack = vec![(tree.root(), 0)];
+        while let Some((id, depth)) = stack.pop() {
+            let b = tree.get(id);
+            stack.extend(b.children.iter().map(|c| (*c, depth + 1)));
+            // A line, or a word in it.
+            let Some(memo) = tree.memo.get(id.index()) else {
+                continue;
+            };
+            let once = match b.kind {
                 BoxKind::TextRun | BoxKind::InlineBox | BoxKind::Marker | BoxKind::LineBox => 0,
                 _ => 1,
             };
-            assert_eq!(
-                tree.memo[id.index()].visits,
-                (once, 0),
-                "{:?}",
-                tree.get(id)
-            );
+            let (places, measures) = memo.visits;
+            assert_eq!(places, once, "{b:?}");
+            assert!(measures <= depth, "{measures} at depth {depth}: {b:?}");
             placed += once;
         }
         assert!(placed > 1);
@@ -1024,8 +1027,8 @@ mod tests {
         assert_eq!(kept(&tree), kept(&made));
     }
 
-    /// As deep as the HTML parser lets elements be. Each box is placed once and none measured, which
-    /// makes it linear.
+    /// As deep as the HTML parser lets elements be. What nests must keep its frames small: a style
+    /// takes a lot of stack (promise 11).
     #[test]
     fn deep_boxes_of_each_kind() {
         for css in [
@@ -1072,15 +1075,13 @@ mod tests {
 
     #[test]
     fn a_relative_box_takes_what_is_in_it_along() {
-        // A float, an inline-block and the static position of an absolute box, each moved too.
-        let html = "<div id=a><p id=b></p><p id=c></p>x <b id=d></b></div>";
-        let css =
-            "body{margin:0} p{margin:0} div,p,b{position:relative;left:10px;height:9px;width:9px}
+        // An inline-block, the static position of an absolute box and a float; two move on their own.
+        let html = "<div id=a><p><b id=d></b></p><p id=c></p><p id=b></p></div>";
+        let css = "body,p{margin:0} p,b{height:9px;width:9px} #a,#b,#d{position:relative;left:10px}
                    #b{float:left} #c{position:absolute} b{display:inline-block}";
         let (doc, t) = build(html, css);
         let tree = layout(&doc, &t, 300.0, &DefaultMeasurer);
         let x = ["a", "b", "c", "d"].map(|id| by_id(&tree, &doc, id).dimensions.content.x);
-        // `x` and a space are 16 px, which is too wide for the inline-block to be beside them.
         assert_eq!(x, [10.0, 20.0, 10.0, 20.0]);
     }
 
@@ -1170,6 +1171,34 @@ mod tests {
     }
 
     #[test]
+    fn the_content_of_an_image_is_its_picture() {
+        let css = "img{display:block;height:50px;min-height:60px}";
+        let (doc, styled, mut tree) = built("<img src=x>", css);
+        let img = tree.box_for(find(&doc, "img")).unwrap();
+        let mut images = ImageSizes::new();
+        images.set(find(&doc, "img"), 40.0, 20.0);
+        let cx = Cx {
+            doc: &doc,
+            styled: &styled,
+            images: &images,
+            viewport: VIEWPORT,
+            m: &DefaultMeasurer,
+        };
+        // Whatever its height, which only `Measure` heeds.
+        let key = MeasureKey {
+            pass: Pass::MeasureContent,
+            width: 40.0,
+            cb_width: 400.0,
+            cb_height: None,
+        };
+        let want = Measured {
+            height: 20.0,
+            first: None,
+        };
+        assert_eq!(measure(&mut tree, img, key, &cx), want);
+    }
+
+    #[test]
     fn a_block_image_has_its_size_and_auto_margins() {
         let (doc, t) = build(
             "<img id=a src=x><p id=b>x</p><img id=c src=broken>",
@@ -1226,7 +1255,7 @@ mod tests {
 
     #[test]
     fn an_atomic_box_makes_a_line() {
-        // Margins do not go through it, and its bottom is on the baseline for now.
+        // Margins do not go through it. Without a line in it, its bottom is on the baseline.
         let html = "<div id=a><b id=b></b></div><p id=c>x</p>";
         let css = "#b{display:inline-block;height:20px;width:30px;margin:1px} #a{margin:9px 0}";
         assert_eq!(tops(css, html), [(9.0, 24.0), (10.0, 20.0), (49.0, 10.0)]);
@@ -1331,23 +1360,41 @@ mod tests {
     }
 
     #[test]
-    fn what_is_out_of_the_flow_starts_at_the_line_it_is_met_on() {
-        let html = "<u id=a></u>aaaa <u id=b></u><s id=c></s>bbbb <u id=d></u>cccc";
-        let css = "body{margin:0;font-size:10px;line-height:10px} s{position:absolute}
-            u{float:right;width:5px;height:3px}";
-        let (doc, t) = build(&format!("<p>{html}</p>"), &format!("p{{margin:0}} {css}"));
-        let tree = layout(&doc, &t, 25.0, &DefaultMeasurer);
-        let y = ["a", "b", "c", "d"].map(|id| by_id(&tree, &doc, id).dimensions.content.y);
-        assert_eq!(y, [0.0, 0.0, 0.0, 10.0]);
-        // They come after the lines, whose height they do not change.
-        let p = tree.get(tree.box_for(find(&doc, "p")).unwrap());
-        let levels: Vec<Level> = kids(&tree, p).iter().map(|b| b.level).collect();
-        use Level::{Float, Inline, Positioned};
+    fn a_static_position_can_be_any_point_of_the_box() {
+        let css = "b{position:absolute;width:20px;height:10px;margin:1px 2px 3px 4px}";
+        // The margin box is 26 px wide and 14 px high.
+        for (align, x, y) in [([0.0, 0.0], 50.0, 60.0), ([0.5, 1.0], 37.0, 46.0)] {
+            let (content, _) = on_a("<b id=a></b>", css, |tree, a, cx| {
+                absolute::set_static_position(tree, a, 50.0, 60.0);
+                tree.memo[a.index()].static_align = align;
+                layout_absolutes(tree, cx);
+                tree.get(a).dimensions.margin_box()
+            });
+            assert_eq!((content.x, content.y), (x, y), "{align:?}");
+        }
+    }
+
+    #[test]
+    fn baselines_are_those_of_the_first_and_the_last_line() {
+        // The ascent is 8 px. Boxes without a line have none.
+        let html = "<div id=a><p></p><p>x y</p><p>z</p><p></p></div>";
+        let css = "p{margin:0;font-size:10px;line-height:10px;min-height:5px}
+            #a{padding-top:2px;border-style:solid;border-width:1px 0 0}";
+        let place = |tree: &mut BoxTree, a: BoxId, cx: &Cx<DefaultMeasurer>| {
+            let given = Given {
+                width: Some(8.0),
+                ..Given::default()
+            };
+            let cb = Dimensions::default();
+            layout_block(tree, a, cb, given, &mut FloatContext::default(), cx)
+        };
+        let (laid, _) = on_a(html, css, place);
         assert_eq!(
-            levels,
-            [Inline, Inline, Inline, Float, Float, Positioned, Float]
+            (laid.first, laid.last),
+            (Some(3.0 + 5.0 + 8.0), Some(3.0 + 25.0 + 8.0))
         );
-        assert_eq!(p.dimensions.content.height, 30.0);
+        let (laid, _) = on_a("<div id=a><p></p></div>", css, place);
+        assert_eq!((laid.first, laid.last), (None, None));
     }
 
     #[test]

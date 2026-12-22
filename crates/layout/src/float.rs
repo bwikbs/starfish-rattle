@@ -20,6 +20,12 @@ pub(crate) struct FloatContext {
     floats: Vec<(bool, Rect)>,
 }
 
+/// Whether the margin box `r` keeps others away. One without a width or a height does not, but
+/// still counts for `clear` and `lowest_top` (as in Chrome).
+fn is_obstacle(r: &Rect) -> bool {
+    r.width > 0.0 && r.height > 0.0
+}
+
 /// Whether `r` is in the band `[y, y + height)`. One without a height is a point.
 fn overlaps(r: &Rect, y: f32, height: f32) -> bool {
     let bottom = r.y + r.height;
@@ -36,7 +42,7 @@ impl FloatContext {
     pub(crate) fn band(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
         let (mut l, mut r) = (left, right);
         for (is_left, rect) in &self.floats {
-            if !overlaps(rect, y, height) {
+            if !is_obstacle(rect) || !overlaps(rect, y, height) {
                 continue;
             }
             if *is_left {
@@ -60,9 +66,10 @@ impl FloatContext {
         floats.fold(y, |y, f| y.max(f.1.y + f.1.height))
     }
 
-    /// The nearest bottom edge below `y`.
+    /// The nearest bottom edge below `y`, where there may be more room.
     pub(crate) fn next_bottom(&self, y: f32) -> Option<f32> {
-        let bottoms = self.floats.iter().map(|f| f.1.y + f.1.height);
+        let obstacles = self.floats.iter().filter(|f| is_obstacle(&f.1));
+        let bottoms = obstacles.map(|f| f.1.y + f.1.height);
         bottoms.filter(|b| *b > y).min_by(f32::total_cmp)
     }
 
@@ -97,6 +104,8 @@ pub(crate) fn place_float(
     let mut y = floats.clearance(style.clear, floats.lowest_top(y));
     let (l, r) = loop {
         let (l, r) = floats.band(y, margin_box.height, left, right);
+        // One without a width fits where nothing is left, too.
+        let r = r.max(l);
         if margin_box.width <= r - l + FITS {
             break (l, r);
         }
@@ -182,6 +191,13 @@ mod tests {
         // Of a narrower box: floats beside it do not count, and nothing may be left.
         assert_eq!(floats.band(15.0, 1.0, 50.0, 70.0), (50.0, 70.0));
         assert_eq!(floats.band(15.0, 1.0, 20.0, 30.0), (40.0, 30.0));
+        // Nor do those without a width or a height, in the middle of the band.
+        let mut empty = FloatContext::default();
+        empty.add(true, rect(0.0, 5.0, 50.0, 0.0));
+        empty.add(true, rect(60.0, 5.0, 0.0, 9.0));
+        empty.add(false, rect(40.0, 5.0, 0.0, 9.0));
+        assert_eq!(empty.band(0.0, 20.0, 0.0, 100.0), (0.0, 100.0));
+        assert_eq!(empty.next_bottom(0.0), None);
         assert_eq!(FloatContext::default().band(0.0, 9.0, 1.0, 2.0), (1.0, 2.0));
     }
 
@@ -205,7 +221,7 @@ mod tests {
         let doc = starfish_html::parse(html);
         let css = "body{margin:0;font-size:10px;line-height:10px} p{margin:0}
             .l{float:left} .r{float:right} .cl{clear:left} .cr{clear:right} .cb{clear:both}
-            .w30{width:30px} .w60{width:60px} .w80{width:80px} .w150{width:150px}
+            .w30{width:30px} .w60{width:60px} .w80{width:80px} .w150{width:150px} .w0{width:0} .w20{width:20px} .h0{height:0}
             .h10{height:10px} .h20{height:20px} .third{width:33.3333%} .m{margin:3px 4px 5px 6px}
             .auto{margin:0 auto} .up{margin-top:-20px} .rel{position:relative;left:7px;top:9px}";
         let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
@@ -261,6 +277,42 @@ mod tests {
                     rect(70.0, 10.0, 30.0, 10.0),
                 ],
             ),
+            (
+                "<p class='l w80 h10'></p><p class='l w30 h10'></p><p class='r w20 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 80.0, 10.0),
+                    rect(0.0, 10.0, 30.0, 10.0),
+                    rect(80.0, 10.0, 20.0, 10.0),
+                ],
+            ),
+            // One without a width or a height takes no room,
+            (
+                "<p class='l w0 h20'></p><p class='l w60 h0'></p><p class='l w150 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 0.0, 20.0),
+                    rect(0.0, 0.0, 60.0, 0.0),
+                    rect(0.0, 0.0, 150.0, 10.0),
+                ],
+            ),
+            // but the next is not above it, nor beside it with `clear`;
+            (
+                "<p class='l w80 h10'></p><p class='l cl w0 h20'></p><p class='r w20 h10'></p><p class='r cl w20 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 80.0, 10.0),
+                    rect(0.0, 10.0, 0.0, 20.0),
+                    rect(80.0, 10.0, 20.0, 10.0),
+                    rect(80.0, 30.0, 20.0, 10.0),
+                ],
+            ),
+            // and without a width it fits where there is no room, at the edge of what is there.
+            (
+                "<p class='l w150 h20'></p><p class='r w0 h10'></p><p class='l w0 h10'></p>",
+                vec![
+                    rect(0.0, 0.0, 150.0, 20.0),
+                    rect(150.0, 0.0, 0.0, 10.0),
+                    rect(150.0, 0.0, 0.0, 10.0),
+                ],
+            ),
             // Too wide for all: below the others, over the edge away from its side.
             (
                 "<p class='l w30 h10'></p><p class='l w150 h10'></p><p class='r w150 h10'></p>",
@@ -294,7 +346,7 @@ mod tests {
                 "<p class='l w30 h20 rel'></p><p class='l w30 h10'></p>",
                 vec![rect(7.0, 9.0, 30.0, 20.0), rect(30.0, 0.0, 30.0, 10.0)],
             ),
-            // One with nothing left of its height takes no room.
+            // Nor does one whose margin takes all of its height.
             (
                 "<p class='l w80 h20 up'></p><p class='l w30 h10'></p>",
                 vec![rect(0.0, -20.0, 80.0, 20.0), rect(0.0, 0.0, 30.0, 10.0)],
