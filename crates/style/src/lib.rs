@@ -73,7 +73,9 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
             while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
                 left = path.pop().map(|(n, subject)| (n, subject, matcher.leave()));
             }
-            // Nothing else decides which rules match, so siblings with equal subjects share a style.
+            // Siblings with equal subjects share a style. That is right only as long as nothing but the
+            // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
+            // structural selectors, `style=` or presentational attributes has to compare those here too.
             let twin = left.filter(|(_, s, _)| *s == subject);
             let (hits, style) = match twin.and_then(|(n, _, hits)| Some((hits, tree.get(n)?.clone()))) {
                 Some(same) => same,
@@ -1078,6 +1080,28 @@ mod tests {
             }
         }
         assert!(hits > 10_000, "{hits}");
+    }
+
+    /// Siblings that differ only in another attribute share a style. If one of these starts to count,
+    /// the second <p> gets another style next to its twin than behind an element that is none.
+    #[test]
+    fn a_shared_style_is_the_one_without_sharing() {
+        let css = "p { width: 7px } b p { color: blue }";
+        for attr in [
+            "style='color: red; display: inline'", "hidden", "align=center", "title=x", "lang=ko", "dir=rtl",
+            "data-x=1", "class=''", "id=x", "class=x", "",
+        ] {
+            let last = |between: &str| {
+                let (doc, t) = style(&format!("<p>a</p>{between}<p {attr}>b</p>"), css);
+                let mut n = doc.first_child(find(&doc, "body")).unwrap();
+                while let Some(next) = doc.next_sibling(n) {
+                    n = next;
+                }
+                assert_eq!(doc.tag_name(n), Some("p"));
+                t.computed(n).clone()
+            };
+            assert_eq!(last(""), last("<i></i>"), "{attr}");
+        }
     }
 
     #[test]
