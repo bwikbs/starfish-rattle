@@ -157,9 +157,14 @@ run_tests() {
   mkdir -p "$folder"
   for crate in $4; do interfaces+=(--interface "${at[$crate]}.rti" --codegen-interface "${at[$crate]}.rtc"); done
   if ! errors=$("$rattle" test-list --crate-name "$2" "${options[@]}" "${interfaces[@]}" --output "$list" "$3" 2>&1); then
-    [ "$errors" != "error: \`$2\` has no tests" ] || return 0
-    echo "$errors" >&2
-    exit 1
+    if [ "$errors" != "error: \`$2\` has no tests" ]; then
+      echo "$errors" >&2
+      exit 1
+    fi
+    # As under cargo, it still has to compile.
+    compile "$folder" "$2" "$3" "$4" --tests "${options[@]}"
+    at[$2]=$usual
+    return 0
   fi
   # The third field of a test that is not run is `ignored`.
   if awk '$3 != "ignored" { found = 1 } END { exit !found }' "$list"; then has_tests=yes; fi

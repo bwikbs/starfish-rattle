@@ -1,6 +1,6 @@
 #!/bin/bash
 # Prints the lines under crates/ that rustc takes and the project does not (docs/PLAN.md, appendix B).
-# Exit code: 0 none, 1 some. Comments are skipped, except after a string in the same line.
+# Exit code: 0 none, 1 some. Comments are skipped, strings are not.
 set -euo pipefail
 export LC_ALL=C.UTF-8
 cd "$(dirname "$(realpath "$0")")/.."
@@ -20,8 +20,9 @@ forbid() {
       $SIG{__WARN__} = sub { die @_ };  # A file it cannot read must not pass.
     }
     @lines = split /\n/;
-    # Up to a `"`, as what follows it can be a string with a `//`. Both leave the line breaks.
-    s{^([^"\n]*?)//.*}{$1}mg;
+    # A comment becomes a space and its line breaks. Strings and chars are matched to be kept, as they can have a `//`.
+    s{(\bb?r(\#*)".*?"\2|"(?:[^"\\]+|\\.)*+"|\x27(?:\\.[^\x27\n]*|[^\\\x27\n])\x27)|//[^\n]*|(/\*(?:[^*/]+|(?3)|.)*?\*/)}
+     {$1 // " " . $& =~ tr/\n//cdr}gse;
     # What is fine is cut out, so that it does not hide something else in the same line.
     s/$fine//g if $fine;
     while (/$bad/g) {
