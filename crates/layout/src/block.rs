@@ -376,20 +376,20 @@ pub(crate) struct Measured {
     pub first: Option<f32>,
 }
 
-/// All that decides the result. `MeasureContent` does not look at the height of the containing
-/// block, so its `cb_height` is `None`.
+/// All that decides the result. `cb_width` and `cb_height` are the content size of the containing
+/// block, the flex container: percentages of padding are of the width. `MeasureContent` does not
+/// look at the height, so its `cb_height` is `None`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MeasureKey {
     pub pass: Pass,
     pub width: f32,
+    pub cb_width: f32,
     pub cb_height: Option<f32>,
 }
 
 /// Lay out the box `id` at the content width `key.width` for its `Measured` alone, or take what
 /// `Memo::measured` has for the same `key`. `key.pass` is `Measure` (with its own height and
 /// limits) or `MeasureContent` (without). Only flex calls it, before it places the box.
-// shortcut: percentage padding is of `key.width`, as the width of the container is not known here;
-// add that to `MeasureKey`.
 #[allow(dead_code)] // Until the package FLEX.
 pub(crate) fn measure<M: TextMeasurer>(
     tree: &mut BoxTree,
@@ -403,7 +403,7 @@ pub(crate) fn measure<M: TextMeasurer>(
         return measured;
     }
     let mut cb = Dimensions::default();
-    cb.content.width = key.width;
+    cb.content.width = key.cb_width;
     let given = Given {
         pass: key.pass,
         width: Some(key.width),

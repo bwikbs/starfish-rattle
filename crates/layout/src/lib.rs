@@ -742,14 +742,16 @@ mod tests {
     /// Whatever is measured is what `Place` gives then, and nothing of the measuring is left, neither
     /// before `Place` nor after it. Returns what `#a` measures.
     fn check_measure(html: &str, css: &str, width: f32, cb_height: Option<f32>) -> Measured {
+        let cb_width = 2.0 * width;
         let key = MeasureKey {
             pass: Pass::Measure,
             width,
+            cb_width,
             cb_height,
         };
         let place = |tree: &mut BoxTree, a: BoxId, cx: &Cx<DefaultMeasurer>| {
             let mut cb = Dimensions::default();
-            cb.content.width = width;
+            cb.content.width = cb_width;
             let given = Given {
                 width: Some(width),
                 cb_height,
@@ -819,7 +821,7 @@ mod tests {
     fn random_pages_measure_as_they_are_placed() {
         let css = "div{font-size:10px;line-height:12px} .b{display:flex} .c{display:inline-block}
             .d{float:left} .e{display:inline-flex;margin:3px} .f{position:absolute} .g{display:inline}
-            .h{height:40px} .i{height:50%} .j{min-height:30px;padding:2px} .k{max-height:20px;margin:9px 0}
+            .h{height:40px} .i{height:50%} .j{min-height:30px;padding:2%} .k{max-height:20px;margin:9px 0}
             .l{width:70px} .m{max-width:50px;box-sizing:border-box} .n{position:relative;top:5px}";
         let mut n = 1;
         for _ in 0..200 {
@@ -858,6 +860,7 @@ mod tests {
                         MeasureKey {
                             pass,
                             width: 60.0,
+                            cb_width: 60.0,
                             cb_height,
                         },
                         cx,
@@ -871,12 +874,76 @@ mod tests {
         }
     }
 
+    /// The numbers are those of Chrome, in flex containers 200 px high.
+    #[test]
+    fn a_measure_takes_percentage_padding_of_the_width_of_the_container() {
+        // The content width, height and first baseline (8 px into the first line) of `#a` in a
+        // container 400 px wide, then in one of 200. The width is the same, but for one.
+        for (css, wide, narrow) in [
+            ("padding-top:10%", (100.0, 10.0, 48.0), (100.0, 10.0, 28.0)),
+            (
+                "height:60px;padding-top:10%",
+                (100.0, 60.0, 48.0),
+                (100.0, 60.0, 28.0),
+            ),
+            (
+                "height:60px;padding:10% 0 5%;box-sizing:border-box",
+                (100.0, 0.0, 48.0),
+                (100.0, 30.0, 28.0),
+            ),
+            (
+                "padding:5%;box-sizing:border-box;min-height:90px",
+                (60.0, 50.0, 28.0),
+                (80.0, 70.0, 18.0),
+            ),
+            (
+                "padding-top:10%;box-sizing:border-box;max-height:45px",
+                (100.0, 5.0, 48.0),
+                (100.0, 10.0, 28.0),
+            ),
+            (
+                "padding-top:10%;box-sizing:border-box;height:50%",
+                (100.0, 60.0, 48.0),
+                (100.0, 80.0, 28.0),
+            ),
+        ] {
+            let css = format!("p{{margin:0;font-size:10px;line-height:10px}} #a{{{css}}}");
+            on_a("<div id=a><p>x</p></div>", &css, |tree, a, cx| {
+                for (cb_width, (width, height, first)) in [(400.0, wide), (200.0, narrow)] {
+                    let mut of = |pass: Pass, cb_height: Option<f32>| {
+                        measure(
+                            tree,
+                            a,
+                            MeasureKey {
+                                pass,
+                                width,
+                                cb_width,
+                                cb_height,
+                            },
+                            cx,
+                        )
+                    };
+                    let want = |height: f32| Measured {
+                        height,
+                        first: Some(first),
+                    };
+                    let got = of(Pass::Measure, Some(200.0));
+                    assert_eq!(got, want(height), "{css} in {cb_width}");
+                    // Without its own height, the baseline is where it was.
+                    let got = of(Pass::MeasureContent, None);
+                    assert_eq!(got, want(10.0), "{css} in {cb_width}");
+                }
+            });
+        }
+    }
+
     #[test]
     fn a_measure_is_kept_for_its_key() {
         let ((), _) = on_a("<div id=a><p>x</p></div>", "", |tree, a, cx| {
             let key = MeasureKey {
                 pass: Pass::Measure,
                 width: 60.0,
+                cb_width: 80.0,
                 cb_height: Some(9.0),
             };
             let mut visits = |key: MeasureKey| {
@@ -894,10 +961,17 @@ mod tests {
             );
             assert_eq!(
                 visits(MeasureKey {
-                    pass: Pass::MeasureContent,
+                    cb_width: 81.0,
                     ..key
                 }),
                 (0, 4)
+            );
+            assert_eq!(
+                visits(MeasureKey {
+                    pass: Pass::MeasureContent,
+                    ..key
+                }),
+                (0, 5)
             );
         });
     }
