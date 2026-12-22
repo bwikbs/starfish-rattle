@@ -33,7 +33,22 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 ### 1.2 넣지 않는 것
 
 - **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
-- **알면서 두는 차이:** 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87). `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다. 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다). `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다. inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다. 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로). 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음). `<div align>`와 `<p align>`은 글자만 옮기고 그 안의 블록은 옮기지 않는다(`<center>`도 같다). `<img align>`은 `left`와 `right`만 듣는다. `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점). `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다). `<hr>`의 테두리는 입체가 아니라 실선이다. `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
+- **알면서 두는 차이**(한 줄에 하나씩):
+  - 배경이 없는 둥근 상자의 그림자는 모서리의 일부만 덮인 픽셀에서도 온전히 진하다(Chrome은 덮이지 않은 만큼만 칠한다. 불투명한 배경이 있으면 보이지 않는다).
+  - 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87).
+  - `height`가 있는 아이템이 끝에 맞춰진 column의 첫 기준선은 Chrome과 다를 수 있다.
+  - 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다).
+  - `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다.
+  - inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다.
+  - 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로).
+  - 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
+  - `<li>`에 `display: block`을 직접 적어도 마커가 남는다(Chrome은 없앤다. 스타일에 `list-item`이 없어 구별하지 못한다).
+  - `<div align>`와 `<p align>`은 글자만 옮기고 그 안의 블록은 옮기지 않는다(`<center>`도 같다). `<img align>`은 `left`와 `right`만 듣는다.
+  - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
+  - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
+  - `<hr>`의 테두리는 입체가 아니라 실선이다.
+  - `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다.
+  - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -575,13 +590,12 @@ pub struct RoundRect { pub x: f32, pub y: f32, pub width: f32, pub height: f32, 
 pub struct Mask { pub x: i32, pub y: i32, pub width: usize, pub height: usize, pub coverage: Vec<u8> }
 
 impl Mask {
-    /// `shape`에서 `hole`을 뺀 영역. 픽셀 값은 넓이를 255로 반올림한 것이다. 마스크는 `shape`를 사방으로 `margin`
-    /// 넓혀 `clip`(왼쪽, 위, 오른쪽, 아래)으로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
-    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, clip: [i32; 4]) -> Option<Mask>;
-    /// 반지름 `radius`의 상자 흐림을 가로·세로 세 번. 0이면 그대로.
-    pub fn blur(&mut self, radius: u32);
-    /// `shape`가 완전히 덮는 픽셀(coverage 255)을 0으로.
-    pub fn cut(&mut self, shape: &RoundRect);
+    /// `shape`에서 `hole`을 뺀 영역. 픽셀 값은 넓이를 255로 반올림한 것이다. 마스크는 `shape`를 `clip`(왼쪽, 위,
+    /// 오른쪽, 아래)으로 자른 영역이고, 비면 `None`. 유한하지 않은 값이나 0 이하의 크기도 `None`.
+    pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, clip: [i32; 4]) -> Option<Mask>;
+    /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
+    /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
+    pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
 /// 디코드한 이미지와, 줄여 그릴 때 쓰는 절반 크기들(1 × 1까지). straight RGBA8.
@@ -623,7 +637,7 @@ impl Pixmap {
 | 둥근 모서리 | 모서리마다 κ = 0.5522848의 3차 곡선을 선분으로 평탄화하고 넓이를 부호 있는 누적으로 구한다(`crates/glyph`의 방법). `1a56606`의 `append_rounded_rect`와 같은 점 | 곡선 위 픽셀에서만 채널 차 최대 30(6.1절) |
 | 그라디언트 | `t = 0.5 + ((p - 중심) · 방향) / 길이`, 양쪽 색을 **미리 곱한** `f32`로 섞고 `c + dst * (1 - a)`를 반올림 | ≤ 2. 곱하지 않고 섞으면 46까지 벌어진다 |
 | 레이어 합성 | `round(c * o + dst * (1 - a * o / 255))` (`c`, `a`는 레이어의 미리 곱한 값) | 1,200개 중 3개가 1 |
-| 그림자 | coverage 마스크 → 상자 흐림 3번(반지름 `round(blur / 2)`, 페이지의 긴 변으로 제한) → `cut` → `fill_mask`. 오늘 `raster.rs:1581-1632, 1706-1850`. 마스크의 `clip`은 페이지를 사방으로 반지름의 3배 넓힌 것이다 | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절). 페이지의 변에 걸린 흐린 그림자는 일부러 다르다: starfish-rs는 흐리기 전에 마스크를 페이지로 잘라 Chrome과 최대 81 다르고, 넓히면 8이다(`shadedge`) |
+| 그림자 | `Mask::shadow` → `fill_mask`: coverage 마스크 → 상자 흐림 3번(반지름 `min(round(blur / 2), 128)`: Chrome에서 256px보다 큰 blur는 256px과 같아 보인다) → 상자가 완전히 덮는 픽셀을 비움. 오늘 `raster.rs:1581-1632, 1706-1850`. 마스크는 `clip`보다 사방으로 반지름의 3배 넓다(`shadow`가 스스로 넓힌다) | 각진 상자는 0. 둥근 상자는 모서리 픽셀만(6.1절). 페이지의 변에 걸린 흐린 그림자는 일부러 다르다: starfish-rs는 흐리기 전에 마스크를 페이지로 잘라 Chrome과 최대 81 다르고, 넓히면 8이다(`shadedge`) |
 | 이미지 | 오늘 `raster.rs:2699-2829, 4176-4199`와 `image_store.rs:29-51`: 목적지가 원본의 절반 이하이면 절반 크기에서 시작해 bilinear | 0 (추정, 같은 식) |
 | 좁은 사각형 | `fill_rect`의 변을 `round()` 대신 `floor(v + 0.5)`로, `x + w <= 0`이나 `y + h <= 0`이면 그리지 않음 | 일부러 다르다. Chrome과 44가지 조합이 모두 같아진다(지금은 `x = -0.4, w = 0.3`과 `x = -0.5, w = 0.9`가 다름. 식을 `f32`로 계산해 대조함, 측정) |
 
@@ -953,9 +967,10 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 
 **FX** (약 750줄) — 배경·모서리·그림자·마커를 명령으로
-- 소유: `crates/paint/src/{display,effects,raster,lib}.rs`
+- 소유: `crates/paint/src/{display,effects,raster,lib}.rs`; `crates/raster/src/mask.rs`(아래 고리만)
 - 의존: ORDER, EFFECTS, INLINE
 - 내용: 3.6절의 "상자 하나", "마커", 각도 → 방향, 그라디언트의 위치 풀기(오늘 `paint/src/gradient.rs:23-45`)
+  - 고리의 안쪽 반지름은 줄이지 않는다(CSS). 지금 `Mask::new`는 구멍의 반지름도 줄여서, 테두리가 반지름보다 두껍고 남은 높이가 작으면 구멍이 바깥 호를 뚫는다: 100×60 상자에 `border-radius: 30px; border-width: 35px 1px 1px`이면 아래 모서리의 1px 선이 사라진다(Chrome은 그린다)
 - 테스트 14: `marker_emits_bullet_glyph`(바꿈), `decimal_marker_emits_number_glyph`, `gradient_div_emits_gradient_rect_not_fillrect_bg`, `box_shadow_emitted_before_background`, `rounded_bg_emits_fillrect_with_radius`, `gradient_to_bottom_varies_top_to_bottom`, `gradient_to_right_varies_left_to_right`, `rounded_corner_is_background_through`, `box_shadow_paints_dark_pixels_at_offset`, `box_shadow_blur_is_a_gradient`, `rounded_border_no_bg_interior_is_canvas`, `rounded_border_opaque_bg_interior_is_bg`, `thick_border_on_small_box_no_panic`, `huge_box_shadow_blur_does_not_panic`. 새로: `sin_cos` 표(0, 45, 90, 180, 270, 음수, 1e9)
 - 확인: `G e2m5`와 6.2절에서 FX가 여는 페이지
 
@@ -1144,7 +1159,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 512겹: row flex, column flex, **`flex-wrap: wrap` column**, 가운데 맞춘 column과 row의 교대(아이템 1개와 3개씩), inline-block, `absolute`, 글자 옆 float | 각 2초 | 200 MB |
 | 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
-| `blur` 100px 그림자 1,000개, 800 × 600 | 10초 | 100 MB |
+| 100 × 60 상자의 `blur` 100px 그림자 1,000개, 800 × 600 페이지(페이지만 한 상자면 11~16초로 잰 적이 있고 한도에 넣지 않는다) | 10초 | 100 MB |
 | 40 Mpx PNG 하나, 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
 | 100 Mpx 어치 이미지 | 15초 | 1.3 GB |
 

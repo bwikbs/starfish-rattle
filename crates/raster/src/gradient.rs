@@ -122,6 +122,10 @@ mod tests {
         let mut pm = Pixmap::new(1, 1).unwrap();
         pm.fill_gradient(&mask, (-1.0, 0.0), (1.0, 0.0), &stops);
         assert_eq!(pm.data(), [13, 6, 0, 19]);
+        // On white, 1 - 18.75 / 255 of which is left.
+        pm.fill([255; 4]);
+        pm.fill_gradient(&mask, (-1.0, 0.0), (1.0, 0.0), &stops);
+        assert_eq!(pm.data(), [249, 242, 236, 255]);
     }
 
     #[test]

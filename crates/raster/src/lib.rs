@@ -466,12 +466,10 @@ mod tests {
         let coverage: Vec<u8> = (0..180).collect();
         pm.blit_coverage(&coverage, 15, 12, 5, 6, [10, 20, 200, 220]);
         let round = RoundRect { x: 3.5, y: 2.25, width: 28.0, height: 22.0, rx: [9.0; 4], ry: [7.0; 4] };
-        // The mask is that of the page, not of the buffer: a blur looks past the edge of a buffer.
-        let mut mask = Mask::new(&round, None, 6, [0, 0, 40, 30]).unwrap();
-        mask.blur(2);
-        pm.fill_mask(&mask, [0, 120, 40, 180]);
+        let border_box = RoundRect { x: 8.0, width: 9.0, ..round };
+        pm.fill_mask(&Mask::shadow(&round, 9.0, &border_box, pm.clip()).unwrap(), [0, 120, 40, 180]);
         let stops = [Stop { at: 0.0, color: [255, 0, 0, 90] }, Stop { at: 1.0, color: [0, 0, 255, 255] }];
-        pm.fill_gradient(&Mask::new(&round, None, 0, pm.clip()).unwrap(), (4.0, 3.0), (30.0, 20.0), &stops);
+        pm.fill_gradient(&Mask::new(&round, None, pm.clip()).unwrap(), (4.0, 3.0), (30.0, 20.0), &stops);
         let image = Image::new(5, 4, (0..80).map(|v| v * 3).collect()).unwrap();
         pm.draw_image(&image, (9.0, 7.0, 21.0, 17.0));
         pm.draw_image(&image, (18.0, 13.0, 5.0, 4.0));
