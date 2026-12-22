@@ -21,7 +21,7 @@ forbid() {
     }
     @lines = split /\n/;
     # A comment becomes a space and its line breaks. Strings and chars are matched to be kept, as they can have a `//`.
-    s{(\bb?r(\#*)".*?"\2|"(?:[^"\\]+|\\.)*+"|\x27(?:\\.[^\x27\n]*|[^\\\x27\n])\x27)|//[^\n]*|(/\*(?:[^*/]+|(?3)|.)*?\*/)}
+    s{(\b[bc]?r(\#*)".*?"\2|"(?:[^"\\]+|\\.)*+"|\x27(?:\\.[^\x27\n]*|[^\\\x27\n])\x27)|//[^\n]*|(/\*(?:[^*/]++|(?3)|\*(?!/)|/(?!\*))*+\*/)}
      {$1 // " " . $& =~ tr/\n//cdr}gse;
     # What is fine is cut out, so that it does not hide something else in the same line.
     s/$fine//g if $fine;

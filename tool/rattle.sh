@@ -181,7 +181,7 @@ run_tests() {
 }
 
 test_crate() {
-  local crate name file all has_tests='' failed=''
+  local crate name file all program has_tests='' failed=''
   visit "$1" dev
   for crate in "${order[@]}"; do [ "$crate" = "$1" ] || compile_crate "$crate"; done
   name=$(package "$1") file=$(root_of "$1") all=$(usable_in "$1" dev)
@@ -194,7 +194,12 @@ test_crate() {
   for file in "crates/$1"/{tests,src/bin}/*.rs; do
     [ -e "$file" ] || continue
     [ "${at[$name]:-}" ] || compile_crate "$1"
-    run_tests "$1" "$(basename "$file" .rs)" "$file" "$all $name"
+    program=$(basename "$file" .rs)
+    run_tests "$1" "$program" "$file" "$all $name"
+    # Its tests do without a `main`, but a program does not.
+    [[ $file != */bin/* ]] || (
+      compile "$out/test" "$program" "$file" "$all $name" --env "$program/CARGO_MANIFEST_DIR=$root/crates/$1"
+      link "$program" "$out/test/$program.program")
   done
   [ "$has_tests" ] || die "crates/$1 has no tests to run"
   [ ! "$failed" ] || die "some tests of crates/$1 failed"
