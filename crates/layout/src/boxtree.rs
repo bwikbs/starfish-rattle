@@ -151,6 +151,8 @@ pub struct BoxTree {
     root: BoxId,
     /// By `BoxId`. The lines and words that layout makes have none.
     pub(crate) memo: Vec<Memo>,
+    /// `page_bottom`, once laid out.
+    pub(crate) page_height: f32,
 }
 
 impl BoxTree {
@@ -159,6 +161,7 @@ impl BoxTree {
             boxes: vec![root],
             root: BoxId(0),
             memo: Vec::new(),
+            page_height: 0.0,
         }
     }
 
@@ -208,11 +211,55 @@ impl BoxTree {
         })
     }
 
-    /// Bottom edge of the root's margin box.
+    /// How high the page is, with what overflows the root but for what one cannot scroll to.
     pub fn page_height(&self) -> f32 {
-        let r = self.get(self.root).dimensions.margin_box();
-        r.y + r.height
+        self.page_height
     }
+}
+
+/// The lowest bottom edge of the root's margin box and of all border boxes that are not empty. Those
+/// in a `fixed` box do not count, and those in an `absolute` one without a positioned ancestor only
+/// if one of them reaches over the left edge of the page (as measured in Chrome).
+pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
+    let root = tree.get(tree.root()).dimensions.margin_box();
+    let mut lowest = root.y + root.height;
+    // The root, then the absolute boxes without a positioned ancestor.
+    let mut groups = vec![tree.root()];
+    while let Some(group) = groups.pop() {
+        let (mut right, mut bottom) = (0.0f32, lowest);
+        // With whether there is a positioned box from its ancestors down to it.
+        let mut stack = vec![(group, false)];
+        while let Some((id, held)) = stack.pop() {
+            let b = tree.get(id);
+            let position = match b.kind {
+                BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image => styled
+                    .get(b.style.node())
+                    .map_or(Position::Static, |s| s.position),
+                // Their style is that of another box.
+                _ => Position::Static,
+            };
+            if b.level == Level::Positioned && id != group {
+                if position == Position::Fixed {
+                    continue;
+                }
+                if !held {
+                    groups.push(id);
+                    continue;
+                }
+            }
+            let r = b.dimensions.border_box();
+            if r.width > 0.0 && r.height > 0.0 {
+                right = right.max(r.x + r.width);
+                bottom = bottom.max(r.y + r.height);
+            }
+            let held = held || position != Position::Static;
+            stack.extend(b.children.iter().map(|c| (*c, held)));
+        }
+        if right > 0.0 || group == tree.root() {
+            lowest = bottom;
+        }
+    }
+    lowest
 }
 
 /// Collapse runs of ASCII whitespace to a single U+0020 space. Leading/trailing

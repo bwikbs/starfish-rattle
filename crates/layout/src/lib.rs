@@ -126,6 +126,7 @@ pub fn layout<M: TextMeasurer>(
     );
     move_relative(&mut tree, root, viewport.width, given.cb_height, styled);
     layout_absolutes(&mut tree, &cx);
+    tree.page_height = boxtree::page_bottom(&tree, styled);
     tree
 }
 
@@ -969,6 +970,7 @@ mod tests {
                 let (doc, t) = build(&html, &css);
                 let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
                 assert_placed_once(&tree);
+                assert!(tree.page_height() >= 10.0, "{css}: {}", tree.page_height());
             }
         }
     }
@@ -1154,6 +1156,104 @@ mod tests {
         let html = "<div id=a><b id=b></b></div><p id=c>x</p>";
         let css = "#b{display:inline-block;height:20px;width:30px;margin:1px} #a{margin:9px 0}";
         assert_eq!(tops(css, html), [(9.0, 24.0), (10.0, 20.0), (49.0, 10.0)]);
+    }
+
+    #[test]
+    fn the_page_is_as_high_as_what_can_be_scrolled_to() {
+        // The numbers are those of Chrome (`scrollHeight`). A `<p>` is 50 px wide and 30 px high.
+        for (html, css, want) in [
+            // What overflows a height.
+            ("<div><p></p></div>", "div{height:10px}", 30.0),
+            (
+                "<div>x<b>x</b><i>x</i></div>",
+                "div{height:10px;width:1px} b,i{display:block}",
+                60.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;margin-bottom:50px}",
+                60.0,
+            ),
+            // An empty box overflows nothing.
+            ("<div><p></p></div>", "div{height:10px} p{width:0}", 10.0),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{width:0;border-style:solid;border-width:0 1px}",
+                30.0,
+            ),
+            // Left of the page counts, for what is in the flow and for floats.
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{margin-left:-100px}",
+                30.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{margin-left:-100px;float:left}",
+                30.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{left:-100px;position:relative}",
+                30.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{top:15px;position:relative}",
+                45.0,
+            ),
+            // An absolute box counts, but not one that is all left of the page,
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{position:absolute}",
+                30.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{position:absolute;margin-left:-50px}",
+                10.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px} p{position:absolute;margin-left:-49px}",
+                30.0,
+            ),
+            // with what is in it, some of which can be on the page,
+            (
+                "<p><b></b></p>",
+                "p{position:absolute;margin-left:-60px} b{display:block;height:40px}",
+                0.0,
+            ),
+            (
+                "<p><b></b></p>",
+                "p{position:absolute;margin-left:-60px} b{display:block;height:40px;width:70px}",
+                40.0,
+            ),
+            // unless its containing block is a box of the page.
+            (
+                "<div><p></p></div>",
+                "div{height:10px;position:relative} p{position:absolute;margin-left:-60px}",
+                30.0,
+            ),
+            // A fixed box never counts, nor does what is in it.
+            (
+                "<div><p>x<b>x</b></p></div>",
+                "div{height:10px} p{position:fixed} b{position:absolute}",
+                10.0,
+            ),
+            (
+                "<p><b><i></i></b></p>",
+                "p{position:absolute;height:5px} b{position:fixed;height:90px;width:9px}
+                 i{position:absolute;height:99px;width:9px}",
+                5.0,
+            ),
+        ] {
+            let reset =
+                "body,p{margin:0;font-size:10px;line-height:20px} p{width:50px;height:30px}";
+            let (doc, t) = build(html, &format!("{reset} {css}"));
+            let tree = layout(&doc, &t, 400.0, &DefaultMeasurer);
+            assert_eq!(tree.page_height(), want, "{html} {css}");
+        }
     }
 
     #[test]
