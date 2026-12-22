@@ -62,7 +62,11 @@ pub(crate) fn keep_first_of_each_name(attrs: &mut Vec<Attr>) {
 
 /// What the standard puts in the place of a NUL.
 fn no_nul(c: char) -> char {
-    if c == '\0' { char::REPLACEMENT_CHARACTER } else { c }
+    if c == '\0' {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        c
+    }
 }
 
 impl<'a> Tokenizer<'a> {
@@ -746,14 +750,19 @@ mod tests {
                     attrs: vec![attr("c\u{fffd}", "\u{fffd}"), attr("d", "\u{fffd}")],
                     self_closing: false,
                 },
-                Token::EndTag { name: "b\u{fffd}".into() },
+                Token::EndTag {
+                    name: "b\u{fffd}".into()
+                },
                 Token::Comment("\u{fffd}".into()),
                 Token::Comment("\u{fffd}".into()),
                 Token::Eof
             ]
         );
         for name in ["style", "title"] {
-            assert_eq!(rawtext_body(&tokens(&format!("<{name}>a\0</{name}>"))), "a\u{fffd}");
+            assert_eq!(
+                rawtext_body(&tokens(&format!("<{name}>a\0</{name}>"))),
+                "a\u{fffd}"
+            );
         }
     }
 
