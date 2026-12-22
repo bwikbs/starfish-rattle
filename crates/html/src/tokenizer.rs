@@ -42,8 +42,8 @@ pub struct Tokenizer<'a> {
     mode: TokenizerMode,
     /// Lowercased name of the end tag that leaves `RawText`/`RcData`.
     mode_end_tag: String,
-    /// Between `<svg>` and `</svg>`, where `<style/>` has no content.
-    in_svg: bool,
+    /// How many `<svg>` are open. Inside one, `<style/>` has no content.
+    svg_depth: usize,
 }
 
 /// Drop every attribute whose name an earlier one has.
@@ -60,7 +60,7 @@ impl<'a> Tokenizer<'a> {
             pos: 0,
             mode: TokenizerMode::Data,
             mode_end_tag: String::new(),
-            in_svg: false,
+            svg_depth: 0,
         }
     }
 
@@ -187,14 +187,14 @@ impl<'a> Tokenizer<'a> {
 
         keep_first_of_each_name(&mut attrs);
 
-        if name == "svg" {
-            self.in_svg = !end && !self_closing;
-        }
         if end {
+            if name == "svg" {
+                self.svg_depth = self.svg_depth.saturating_sub(1);
+            }
             Token::EndTag { name }
         } else {
             // HTML ignores the slash of `<script/>`, but SVG does not.
-            if !(self_closing && self.in_svg) {
+            if !(self_closing && self.svg_depth > 0) {
                 match name.as_str() {
                     "script" | "style" => {
                         self.mode = TokenizerMode::RawText;
@@ -206,6 +206,9 @@ impl<'a> Tokenizer<'a> {
                     }
                     _ => {}
                 }
+            }
+            if name == "svg" && !self_closing {
+                self.svg_depth += 1;
             }
             Token::StartTag {
                 name,
@@ -700,6 +703,26 @@ mod tests {
         let toks = tokens("<svg><style/><b></svg><style/><b>");
         assert!(matches!(toks[2], Token::StartTag { ref name, .. } if name == "b"));
         assert_eq!(rawtext_body(&toks), "<b>");
+    }
+
+    #[test]
+    fn svg_nests() {
+        // Whether `<style/>` has no content after this.
+        for (before, in_svg) in [
+            ("<svg><svg></svg>", true),
+            ("<svg><svg/>", true),
+            ("<SVG><svg><svg></svg></svg>", true),
+            ("<svg><svg></svg></svg>", false),
+            ("<svg/>", false),
+            ("</svg>", false),
+            ("</svg><svg>", true),
+            ("<svg></svg></svg><svg>", true),
+        ] {
+            let toks = tokens(&format!("{before}<style/><b>"));
+            let is_tag =
+                matches!(toks[toks.len() - 2], Token::StartTag { ref name, .. } if name == "b");
+            assert_eq!(is_tag, in_svg, "{before}");
+        }
     }
 
     #[test]
