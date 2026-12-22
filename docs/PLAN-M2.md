@@ -260,7 +260,8 @@ pub decorations: Option<Rc<Vec<Decoration>>>,       // None
 pub list_style_type: ListStyleType,     // Disc
 ```
 
-- `decorations`는 `style_tree`가 요소마다 채운다: 부모의 것을 물려받고, `text_decoration_line`이 비어 있지 않으면 자기 것을 뒤에 더한다. **`float`, `absolute`, `fixed`, `inline-block`, `inline-flex` 요소는 물려받지 않는다**(CSS Text Decoration 3 §2.1). 색은 그 요소의 `color`다.
+- `decorations`는 `style_tree`가 요소마다 채운다: 부모의 것을 물려받고, `text_decoration_line`이 비어 있지 않으면 자기 것을 뒤에 더한다. **`float`, `absolute`, `fixed`, `inline-block`, `inline-flex` 요소는 물려받지 않는다**(CSS Text Decoration 3 §2.1). 다만 부모가 `flex`나 `inline-flex`이면 `inline-block`과 `inline-flex`는 블록화되므로 물려받는다. `float`와 `absolute`, `fixed`는 그때도 끊는다(Chrome 159에서 측정). 색은 그 요소의 `color`다.
+- `flex: 1`처럼 basis를 적지 않은 줄임 속성의 `flex_basis`는 Chrome처럼 `Percent(0.0)`이다(`1a56606`은 `Px(0.0)`). `flex: 1 1 0`과 `flex: 1 0px`는 `Px(0.0)`이다. 백분율 basis는 기준 높이가 정해지지 않으면 `content`로 본다. 높이 없는 column에 한 줄 아이템과 `flex: 1; min-height: 0`인 두 줄 아이템이 있으면 Chrome은 컨테이너 60px, 아이템 40px이고, `0px`이면 20px과 0이다(줄 높이 20px, 측정).
 - `display`는 지정한 값 그대로다. float나 absolute의 블록화(CSS 2.1 §9.7)는 레이아웃이 `Level`로 한다. 정적 위치를 정할 때 원래 값이 필요하기 때문이다.
 - `Rc`는 여전히 `crates/style`에서만 이름을 쓴다(`check-dialect.sh`). 다른 크레이트는 `as_deref()`로 빌려 읽고 필요하면 `LinearGradient`를 복제한다.
 - 크기: `ComputedStyle`은 136바이트에서 약 330바이트가 된다(추정). 요소마다 하나이므로 1만 요소에 2 MB가 는다. 이 이상 늘면 그리기 필드를 `Option<Rc<…>>` 하나로 묶는다.
@@ -945,7 +946,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **FLEX** (약 950줄) — flexbox. 임계 경로의 끝
 - 소유: `crates/layout/src/flex.rs`, `crates/layout/tests/flex.rs`
 - 의존: FIT, INLINE, ORDER(게이트)
-- 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 재고 놓는 순서는 원본이 아니라 3.4절의 약속 2를 따른다. 자동 최소 크기는 row에서 `content_widths`의 최소, column에서 `measure`의 높이이고 어느 쪽도 지정한 크기를 넘지 않는다(`min-*`이 `auto`일 때만). 절대 위치 자식의 `static_align`
+- 내용: 오늘 `flex.rs:157-722`에서 `order`, `align-content`(초기값 `normal` = 줄 늘림만), `wrap-reverse`, `aspect-ratio`(이미지의 비율은 남김), rtl을 뺀 것. 재고 놓는 순서는 원본이 아니라 3.4절의 약속 2를 따른다. 자동 최소 크기는 row에서 `content_widths`의 최소, column에서 `measure`의 높이이고 어느 쪽도 지정한 크기를 넘지 않는다(`min-*`이 `auto`일 때만). 절대 위치 자식의 `static_align`. 기준 높이가 정해지지 않은 column에서 백분율 `flex_basis`(`flex: 1`의 `0%`도)는 `content`로 본다(3.2절)
 - 테스트 22: `flex_three_items_split_equally`, `flex_three_items_split_with_gap`, `flex_grow_1_vs_2`, `flex_shrink_proportional`, `flex_shrink_zero_keeps_size`, `justify_content_center`, `justify_content_space_between`, `justify_content_space_around`, `justify_content_space_evenly`, `align_items_center_cross`, `align_items_stretch_default`, `align_self_override`, `flex_direction_column_stacks`, `flex_direction_row_reverse`, `flex_direction_column_reverse_auto_height`, `flex_direction_column_reverse_explicit_height`, `flex_direction_row_reverse_unaffected`, `flex_wrap_second_line`, `nested_flex`, `flex_basis_explicit_vs_auto`, `inline_flex_lays_out_children`, `flex_no_regression_normal_block`. 새로: 3.4절의 네 경우(`min-height: 100%`와 가운데 맞춤, 높이가 정해진 flex 옆의 기준선, 재는 중의 `inline-flex`, 내용 높이까지 준 column 아이템), flex 아이템인 이미지, 자동 최소 크기(높이 100px 안의 `height: 200px` 둘이 50px씩), auto 마진, 한도에 걸린 아이템, 6.4절의 깊은 페이지(두 빌드)
 - 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 
