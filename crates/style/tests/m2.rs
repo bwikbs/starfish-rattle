@@ -238,10 +238,10 @@ fn flex_shorthand_forms() {
     let d2 = t2.computed(find(&doc2, "div"));
     assert_eq!((d2.flex_grow, d2.flex_shrink, d2.flex_basis), (1.0, 1.0, Length::Auto));
 
-    // single number = grow; omitted basis defaults to 0.
+    // single number = grow; omitted basis is 0%, where starfish-rs has 0px (as in Chrome, PLAN-M2.md 3.2).
     let (doc3, t3) = style("<div>x</div>", "div { flex: 1 }");
     let d3 = t3.computed(find(&doc3, "div"));
-    assert_eq!((d3.flex_grow, d3.flex_shrink, d3.flex_basis), (1.0, 1.0, Length::Px(0.0)));
+    assert_eq!((d3.flex_grow, d3.flex_shrink, d3.flex_basis), (1.0, 1.0, Length::Percent(0.0)));
 
     let (doc4, t4) = style("<div>x</div>", "div { flex: 2 3 40px }");
     let d4 = t4.computed(find(&doc4, "div"));
@@ -440,10 +440,11 @@ fn flex_values() {
             ("NONE", (0.0, 0.0, auto)),
             ("auto", (1.0, 1.0, auto)),
             ("initial", (0.0, 1.0, auto)),
-            // Without a basis Chrome says 0%, and the specification 0.
-            ("1", (1.0, 1.0, px(0.0))),
-            ("0", (0.0, 1.0, px(0.0))),
-            ("2 3", (2.0, 3.0, px(0.0))),
+            ("1", (1.0, 1.0, percent(0.0))),
+            ("0", (0.0, 1.0, percent(0.0))),
+            ("1 1", (1.0, 1.0, percent(0.0))),
+            ("2 3", (2.0, 3.0, percent(0.0))),
+            ("1 0px", (1.0, 1.0, px(0.0))),
             ("2 3 40px", (2.0, 3.0, px(40.0))),
             ("40px 2 3", (2.0, 3.0, px(40.0))),
             ("40px", (1.0, 1.0, px(40.0))),

@@ -376,8 +376,8 @@ fn flex_of(comps: &[Component], basis: impl Fn(&Component) -> Option<Length>) ->
         [b, factors @ ..] if flex_factor(b).is_none() => (factors, basis(b)?),
         // After two factors even a 0 is the basis.
         [factors @ .., b] if factors.len() == 2 || flex_factor(b).is_none() => (factors, basis(b)?),
-        // Left out it is 0, not the initial `auto`.
-        _ => (comps, Length::Px(0.0)),
+        // Left out it is 0, and a percentage as in Chrome, so that it is `content` in a column without a height.
+        _ => (comps, Length::Percent(0.0)),
     };
     match factors {
         [] => Some((1.0, 1.0, basis)),
