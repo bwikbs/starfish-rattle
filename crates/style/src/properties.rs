@@ -330,6 +330,52 @@ fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component) -> Option
     }
 }
 
+/// The color words of CSS Color 4 that `Component::Color` doesn't cover: names, system colors and
+/// deprecated system colors.
+// shortcut: only the words, so these draw in currentColor; drop each one that starfish_css learns.
+const OTHER_COLORS: &[&str] = &[
+    "aliceblue", "antiquewhite", "aquamarine", "azure", "beige", "bisque", "blanchedalmond",
+    "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
+    "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod",
+    "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange",
+    "darkorchid", "darkred", "darksalmon", "darkseagreen", "darkslateblue", "darkslategray",
+    "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey",
+    "dodgerblue", "firebrick", "floralwhite", "forestgreen", "gainsboro", "ghostwhite", "gold",
+    "goldenrod", "greenyellow", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki",
+    "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+    "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
+    "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+    "lightyellow", "limegreen", "linen", "magenta", "mediumaquamarine", "mediumblue", "mediumorchid",
+    "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise",
+    "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite", "oldlace",
+    "olivedrab", "orange", "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise",
+    "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "rebeccapurple",
+    "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna",
+    "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan",
+    "thistle", "tomato", "turquoise", "violet", "wheat", "whitesmoke", "yellowgreen",
+    // System colors.
+    "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext",
+    "canvas", "canvastext", "field", "fieldtext", "graytext", "highlight", "highlighttext", "linktext",
+    "mark", "marktext", "selecteditem", "selecteditemtext", "visitedtext",
+    // Deprecated ones.
+    "activeborder", "activecaption", "appworkspace", "background", "buttonhighlight", "buttonshadow",
+    "captiontext", "inactiveborder", "inactivecaption", "inactivecaptiontext", "infobackground",
+    "infotext", "menu", "menutext", "scrollbar", "threeddarkshadow", "threedface", "threedhighlight",
+    "threedlightshadow", "threedshadow", "window", "windowframe", "windowtext",
+];
+
+/// The color of a border, `None` for currentColor.
+fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
+    match c {
+        Component::Color(rgba) => Some(Some(*rgba)),
+        Component::Keyword(k) => {
+            let word = k.to_ascii_lowercase();
+            (word == "currentcolor" || OTHER_COLORS.contains(&word.as_str())).then_some(None)
+        }
+        _ => None,
+    }
+}
+
 /// `border: <width> || <style> || <color>` in any order for all four sides. An
 /// omitted part is reset to its initial value.
 fn apply_border_shorthand(
@@ -341,16 +387,20 @@ fn apply_border_shorthand(
     if comps.is_empty() || comps.len() > 3 {
         return;
     }
+    // Each of these words means the initial value here: no border inherits, and the UA sheet sets none.
+    // shortcut: `inherit` is ignored like an invalid value; that needs the parent's style here.
+    let reset = matches!(comps, [Component::Keyword(k)]
+        if matches!(k.to_ascii_lowercase().as_str(), "initial" | "unset" | "revert" | "revert-layer"));
     let (mut width, mut line, mut color) = (None, None, None);
-    for c in comps {
+    for c in if reset { &[] } else { comps } {
         if width.is_none() && let Some(w) = border_width(c) {
             width = Some(w);
         } else if line.is_none() && let Some(s) = line_style(c) {
             line = Some(s);
-        } else if color.is_none() && let Component::Color(rgba) = c {
-            color = Some(*rgba);
-        } else if !matches!(c, Component::Keyword(_) | Component::Function { .. }) {
-            // A word or a function may be a color this engine doesn't know: it draws in currentColor.
+        } else if color.is_none() && let Some(rgba) = border_color_of(c) {
+            color = Some(rgba);
+        } else if !matches!(c, Component::Function { .. }) {
+            // A function may be a color or a length that this engine doesn't know.
             return;
         }
     }
@@ -360,5 +410,5 @@ fn apply_border_shorthand(
     style.border_bottom_width = width;
     style.border_left_width = width;
     style.border_style = line.unwrap_or(BorderStyle::None);
-    *border_color = color;
+    *border_color = color.flatten();
 }
