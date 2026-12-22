@@ -49,7 +49,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 | `paint/src/image_store.rs` | 5 | IMAGES |
 | `paint/src/raster.rs` | 3 | RASTER |
 
-이름은 4.2절의 패키지마다 적었다. 테스트는 그것이 기대는 마지막 패키지에 두었다. 타입 이름이 달라 고치는 것(예: `Background::Color` → `background_color`)은 기대값을 바꾸는 것이 아니다. **기대값이나 뜻을 바꾸는 것은 다섯 개뿐이고**, 모두 오늘의 starfish-rs에서도 바뀐 것이다.
+이름은 4.2절의 패키지마다 적었다. 테스트는 그것이 기대는 마지막 패키지에 두었다. 타입 이름이 달라 고치는 것(예: `Background::Color` → `background_color`)은 기대값을 바꾸는 것이 아니다. **기대값이나 뜻을 바꾸는 것은 여섯 개뿐이고**, 마지막 것 말고는 모두 오늘의 starfish-rs에서도 바뀐 것이다.
 
 | 테스트 | 바꾸는 내용 |
 |---|---|
@@ -58,6 +58,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 | `marker_emits_bullet_glyph` | 글리프가 아니라 도형 명령 |
 | `marker_is_not_decorated` | 채우기 2개(마커 도형과 밑줄) |
 | `resolve_relative_and_absolute` | `ImageStore`가 아니라 `engine::load_images`로 |
+| `flex_shorthand_forms` | `flex: <수>`의 basis는 `Px(0.0)`이 아니라 `Percent(0.0)`(Chrome과 같고 오늘의 starfish-rs와 다르다, 3.2절) |
 
 ## 2. 레퍼런스 기준
 
