@@ -242,7 +242,8 @@ fn build_children(
         let inner = tree.get(b);
         let holds_block = |c: &BoxId| !tree.get(*c).is_inline_level();
         if inner.kind == BoxKind::InlineBox && inner.children.iter().any(holds_block) {
-            raw.extend_from_slice(&inner.children);
+            // Moved: a copy at each level would take depth times blocks.
+            raw.append(&mut std::mem::take(&mut tree.get_mut(b).children));
         } else {
             raw.push(b);
         }
@@ -317,6 +318,18 @@ mod tests {
         assert_eq!(collapse_ws("   "), " ");
         assert_eq!(collapse_ws(""), "");
         assert_eq!(collapse_ws("word"), "word");
+    }
+
+    #[test]
+    fn a_box_is_in_one_child_list_at_most() {
+        let html = format!("{}{}", "<span>".repeat(100), "a<p>b</p>".repeat(100));
+        let doc = starfish_html::parse(&html);
+        let styled = starfish_style::style_tree(&doc, &[]);
+        let html = doc.children(doc.root())[0];
+        let tree = build_box_tree(&doc, &styled, html);
+        let listed: usize = tree.boxes.iter().map(|b| b.children.len()).sum();
+        assert!(tree.preorder().len() > 400);
+        assert!(listed < tree.len(), "{listed} of {}", tree.len());
     }
 
     #[test]
