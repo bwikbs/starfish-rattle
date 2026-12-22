@@ -708,7 +708,7 @@ pub fn adler32(bytes: &[u8]) -> u32;
 
 ### 3.7 `starfish_raster`
 
-색 인자는 `[r, g, b, a]`(straight)다. `Rgba`를 쓰지 않는 것은 css에 의존하지 않기 위해서다. 합성 식은 `31d09d3:crates/paint/src/raster.rs`의 `src_over_pixel`(오늘 `raster.rs:4201-4241`과 같음), 사각형의 변 규칙은 오늘 `raster.rs:1116-1140`이다. 반투명 사각형의 결과가 tiny-skia와 같은지는 **(미확인)** 이다(데모에는 불투명한 것뿐이다).
+색 인자는 `[r, g, b, a]`(straight)다. `Rgba`를 쓰지 않는 것은 css에 의존하지 않기 위해서다. 합성 식은 `31d09d3:crates/paint/src/raster.rs`의 `src_over_pixel`(오늘 `raster.rs:4201-4241`과 같음), 사각형의 변 규칙은 오늘 `raster.rs:1116-1140`이다. `src_over_pixel`은 글리프에만 쓴다. 반투명 **사각형**은 tiny-skia 0.11.4와 다르다고 측정됐으므로(무작위 20만 건) `fill_rect`는 차이가 0인 식을 쓴다: `s = (c*a + 127)/255`(알파는 `s = a`), `dst = s + (dst*(255-a) + 255)/256`.
 
 ```rust
 /// 미리 곱한(premultiplied) RGBA8 픽셀 버퍼, 행 우선. `data.len() == width * height * 4`.
