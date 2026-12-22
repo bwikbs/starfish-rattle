@@ -62,16 +62,33 @@ impl FontDb {
     }
 
     /// Shape `text` as one left-to-right run. A character that the face lacks becomes glyph 0.
+    ///
+    /// Default ignorable characters, such as the soft hyphen, are the glyph of the space without
+    /// an advance, or are left out if the face has none. They keep their own cluster.
+    ///
+    /// shortcut: a combining mark is a glyph of its own beside its letter (`e` + U+0301 is not `é`);
+    /// port the normalisation and `mark` positioning of rustybuzz when such text has to look right.
     pub fn shape(&self, text: &str, weight: u16, size: f32) -> Vec<ShapedGlyph> {
         let id = self.face_for(weight);
         let face = self.face(id);
-        let mut glyphs: Vec<GlyphInfo> = text
-            .char_indices()
-            .map(|(at, c)| GlyphInfo { glyph_id: face.glyph_index(c).unwrap_or(0), cluster: at as u32 })
-            .collect();
-        if let Some(gsub) = face.table(*b"GSUB") {
-            starfish_otl::substitute(gsub, &mut glyphs);
+        let gsub = face.table(*b"GSUB").unwrap_or_default();
+        let mut glyphs: Vec<GlyphInfo> = Vec::new();
+        let mut ignorables: Vec<u32> = Vec::new();
+        // The glyphs since the last character that keeps ligatures apart.
+        let mut part: Vec<GlyphInfo> = Vec::new();
+        for (at, c) in text.char_indices() {
+            if is_default_ignorable(c) {
+                ignorables.push(at as u32);
+                if splits_ligatures(c) && !part.is_empty() {
+                    starfish_otl::substitute(gsub, &mut part);
+                    glyphs.append(&mut part);
+                }
+            } else {
+                part.push(GlyphInfo { glyph_id: face.glyph_index(c).unwrap_or(0), cluster: at as u32 });
+            }
         }
+        starfish_otl::substitute(gsub, &mut part);
+        glyphs.append(&mut part);
         let mut positions: Vec<GlyphPosition> = glyphs
             .iter()
             .map(|g| GlyphPosition {
@@ -84,18 +101,27 @@ impl FontDb {
             starfish_otl::position(gpos, &glyphs, &mut positions);
         }
         let scale = sane_size(size) / face.units_per_em() as f32;
-        glyphs
-            .iter()
-            .zip(&positions)
-            .map(|(g, p)| ShapedGlyph {
-                face: id,
-                glyph_id: g.glyph_id,
-                x_advance: p.x_advance as f32 * scale,
-                x_offset: p.x_offset as f32 * scale,
-                y_offset: p.y_offset as f32 * scale,
-                cluster: g.cluster as usize,
-            })
-            .collect()
+        let shaped = glyphs.iter().zip(&positions).map(|(g, p)| ShapedGlyph {
+            face: id,
+            glyph_id: g.glyph_id,
+            x_advance: p.x_advance as f32 * scale,
+            x_offset: p.x_offset as f32 * scale,
+            y_offset: p.y_offset as f32 * scale,
+            cluster: g.cluster as usize,
+        });
+        let Some(space) = face.glyph_index(' ') else { return shaped.collect() };
+        let mut out = Vec::with_capacity(glyphs.len() + ignorables.len());
+        let mut ignorables = ignorables.iter().map(|&at| at as usize).peekable();
+        let hidden =
+            |cluster| ShapedGlyph { face: id, glyph_id: space, x_advance: 0.0, x_offset: 0.0, y_offset: 0.0, cluster };
+        for g in shaped {
+            while let Some(at) = ignorables.next_if(|&at| at < g.cluster) {
+                out.push(hidden(at));
+            }
+            out.push(g);
+        }
+        out.extend(ignorables.map(hidden));
+        out
     }
 
     /// The sum of the shaped advances, so that it is where the painter's pen ends.
@@ -130,6 +156,22 @@ impl FontDb {
         }
         starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0))
     }
+}
+
+/// Characters that are not drawn. Follows rustybuzz 0.20.1 src/hb/unicode.rs (MIT, Copyright (c)
+/// HarfBuzz developers): Unicode's `Default_Ignorable_Code_Point` without the Hangul fillers.
+fn is_default_ignorable(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180e}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff0}'..='\u{fff8}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The default ignorables that keep the letters around them from becoming a ligature: the zero
+/// width non-joiner, the Mongolian variation selectors and the tags.
+fn splits_ligatures(c: char) -> bool {
+    matches!(c, '\u{180b}'..='\u{180d}' | '\u{200c}' | '\u{e0020}'..='\u{e007f}')
 }
 
 /// A size that is not a number, not finite or not positive becomes 0: an empty mask.
@@ -246,6 +288,30 @@ mod tests {
         let clusters = |text: &str| f.shape(text, 400, 16.0).iter().map(|g| g.cluster).collect::<Vec<_>>();
         assert_eq!(clusters("\u{e9}fin"), [0, 2, 4]);
         assert_eq!(clusters("\u{e9}tin"), [0, 2, 3, 4]);
+    }
+
+    /// Font units and glyphs as rustybuzz 0.20 gives them.
+    #[test]
+    fn default_ignorables_are_spaces_without_an_advance() {
+        let f = db();
+        let shape = |text: &str| -> Vec<(u16, f32)> {
+            f.shape(text, 400, 2048.0).iter().map(|g| (g.glyph_id, g.x_advance)).collect()
+        };
+        let (space, fi) = (glyph(&f, ' '), glyph(&f, '\u{fb01}'));
+        for c in ['\u{ad}', '\u{34f}', '\u{61c}', '\u{180e}', '\u{200b}', '\u{200d}', '\u{fe0f}', '\u{feff}', '\u{e0100}'] {
+            assert_eq!(shape(&format!("{c}")), [(space, 0.0)], "{c:?}");
+            // They hinder neither kerning nor ligatures.
+            assert_eq!(shape(&format!("T{c}o")), [(55, 903.0), (space, 0.0), (82, 1253.0)], "{c:?}");
+            assert_eq!(shape(&format!("f{c}i")), [(fi, 1290.0), (space, 0.0)], "{c:?}");
+        }
+        for c in ['\u{180b}', '\u{200c}', '\u{e0041}'] {
+            assert_eq!(shape(&format!("f{c}i")), [(73, 721.0), (space, 0.0), (76, 569.0)], "{c:?}");
+        }
+        // The Hangul fillers are drawn.
+        assert_ne!(shape("\u{3164}"), [(space, 0.0)]);
+        assert_eq!(f.advance_width("soft\u{ad}hyphen", 400, 16.0), f.advance_width("softhyphen", 400, 16.0));
+        let clusters: Vec<usize> = f.shape("\u{ad}a\u{ad}\u{200c}b\u{ad}", 400, 16.0).iter().map(|g| g.cluster).collect();
+        assert_eq!(clusters, [0, 2, 3, 5, 8, 9]);
     }
 
     #[test]
