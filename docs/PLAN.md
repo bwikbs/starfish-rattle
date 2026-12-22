@@ -979,7 +979,7 @@ pub const MAX_DIMENSION: u32 = 20_000;
 pub fn load_fonts(regular: &str, bold: Option<&str>) -> Result<FontDb, String>;
 
 /// 문서의 모든 `<style>` 요소의 텍스트를 문서 순서로 이어 붙인다(사이에 `\n`).
-pub fn extract_css(doc: &Document) -> String;
+pub fn extract_css(doc: &Document) -> Vec<String>;
 
 /// HTML → 픽셀. `css`가 있으면 문서의 `<style>` 뒤에 오는 저자 시트로 더한다.
 /// 버퍼 크기는 `clamp(round(viewport_width)) × clamp(round(page_height))`, 각 1 이상 `MAX_DIMENSION` 이하.
