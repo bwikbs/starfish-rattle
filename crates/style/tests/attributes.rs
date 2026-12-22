@@ -58,6 +58,13 @@ fn six_steps_of_the_cascade() {
 }
 
 #[test]
+fn style_is_above_any_selector() {
+    let html = "<p id=a class=b style='width: 2px'>x</p>";
+    let css = "#a#a#a#a#a#a.b.b.b { width: 1px } #a#a#a#a#a#a { width: 1px }";
+    assert_eq!(last(html, css, "p").width, Length::Px(2.0));
+}
+
+#[test]
 fn style_attribute() {
     let p = |css: &str| last(&format!("<p style=\"{css}\">x</p>"), "p { width: 1px }", "p");
     assert_eq!(p("width: 2px; color: red").width, Length::Px(2.0));
@@ -173,7 +180,16 @@ fn colors() {
         assert_eq!(with("body", "text", value).color, rgb(want), "{value:?}");
         assert_eq!(with("body", "bgcolor", value).background_color, rgb(want), "{value:?}");
     }
-    // Only the first 128 characters count, and the last 8 of each third.
+    // Only the last 8 digits of each third count, and of those the first two.
+    assert_eq!(with("font", "color", "ff12000000ff34000000ff56000000").color, rgb(0x123456));
+    // A zero in front goes only if all thirds have one.
+    assert_eq!(with("font", "color", "012034056").color, rgb(0x123456));
+    assert_eq!(with("font", "color", "0121a2034").color, rgb(0x011a03));
+    // Only the first 128 characters count, with the `#`, and an astral one is two. The rest here is `f`.
+    let zeros = |n: usize| "0".repeat(n);
+    assert_eq!(with("font", "color", &format!("{}12{}fff", zeros(41), zeros(84))).color, rgb(0x1200f0));
+    assert_eq!(with("font", "color", &format!("#{}fff", zeros(126))).color, rgb(0x0000f0));
+    assert_eq!(with("font", "color", &format!("{}\u{1f600}f", zeros(126))).color, rgb(0));
     let long = format!("{}ff{}{}", "0".repeat(30), "1".repeat(32), "7".repeat(32));
     assert_eq!(with("font", "color", &long).color, rgb(0x001177));
     assert_eq!(with("font", "color", &format!("#{}", "a".repeat(100_000))).color, rgb(0xaaaaaa));
@@ -255,6 +271,71 @@ fn links() {
     // Every rule of the page is stronger, but what it inherits is not.
     assert_eq!(look("<a href=x>x</a>", "* { color: red }"), (rgb(0xff0000), underline));
     assert_eq!(look("<font color=red><a href=x>x</a></font>", ""), (rgb(0x0000ee), underline));
+}
+
+// --- `inherit`, `initial` and `unset` over the UA sheet and the attributes ---
+
+#[test]
+fn link_colors_of_the_page() {
+    let gray = rgb(0x333333);
+    let color = |rule: &str, attrs: &str| {
+        last(&format!("<a href=x {attrs}>x</a>"), &format!("body {{ color: #333 }} {rule}"), "a").color
+    };
+    assert_eq!(color("a { color: inherit }", ""), gray);
+    assert_eq!(color("a { color: UNSET }", ""), gray);
+    assert_eq!(color("a { color: initial }", ""), rgb(0));
+    assert_eq!(color("", "style='color: inherit'"), gray);
+    // In the order of the cascade.
+    assert_eq!(color("a { color: inherit } a { color: red }", ""), rgb(0xff0000));
+    assert_eq!(color("a { color: red } a { color: inherit }", ""), gray);
+    assert_eq!(color("a { color: inherit !important }", "style='color: red'"), gray);
+    assert_eq!(color("a { color: red }", "style='color: inherit !important'"), gray);
+    // Not a value of its own.
+    assert_eq!(color("a { color: inherit red }", ""), rgb(0x0000ee));
+}
+
+#[test]
+fn wide_keywords() {
+    // The <div> has another value of each property than the initial one, and the element another than both.
+    let around = "display: block; width: 1px; height: 2px; float: right; margin: 1px 2px 3px 4px; \
+        padding: 5px 6px 7px 8px; border: 9px solid red; color: #010203; background: blue; font-size: 20px; \
+        font-weight: 300; font-family: A; text-align: right; text-decoration: overline; list-style: square";
+    let own = "display: flex; width: 11px; height: 12px; float: left; margin: 13px; padding: 14px; \
+        border: 15px solid lime; color: aqua; background: teal; font-size: 30px; font-weight: 800; \
+        font-family: B; text-align: center; text-decoration: underline; list-style: circle";
+    let with = |css: &str| last("<div><p>x</p></div>", &format!("div {{ {around} }} p {{ {own}; {css} }}"), "p");
+    // What a declaration that changes nothing else would give.
+    let agree = |css: &str, plain: &str| assert_eq!(with(css), with(plain), "{css}");
+    for (name, parent, initial, inherited) in [
+        ("display", "block", "inline", false), ("width", "1px", "auto", false), ("height", "2px", "auto", false),
+        ("float", "right", "none", false), ("margin", "1px 2px 3px 4px", "0", false),
+        ("margin-top", "1px", "0", false), ("margin-right", "2px", "0", false),
+        ("margin-bottom", "3px", "0", false), ("margin-left", "4px", "0", false),
+        ("padding", "5px 6px 7px 8px", "0", false), ("padding-top", "5px", "0", false),
+        ("padding-right", "6px", "0", false), ("padding-bottom", "7px", "0", false),
+        ("padding-left", "8px", "0", false), ("border", "9px solid red", "medium none", false),
+        ("border-width", "9px", "medium", false), ("border-style", "solid", "none", false),
+        ("border-color", "red", "currentcolor", false), ("border-top-width", "9px", "medium", false),
+        ("border-right-width", "9px", "medium", false), ("border-bottom-width", "9px", "medium", false),
+        ("border-left-width", "9px", "medium", false), ("color", "#010203", "black", true),
+        ("background", "blue", "transparent", false), ("background-color", "blue", "transparent", false),
+        ("font-size", "20px", "16px", true), ("font-weight", "300", "400", true),
+        ("text-align", "right", "left", true), ("text-decoration", "overline", "none", false),
+        ("text-decoration-line", "overline", "none", false), ("list-style", "square", "disc", true),
+        ("list-style-type", "square", "disc", true),
+    ] {
+        agree(&format!("{name}: inherit"), &format!("{name}: {parent}"));
+        agree(&format!("{name}: initial"), &format!("{name}: {initial}"));
+        agree(&format!("{name}: unset"), &format!("{name}: {}", if inherited { parent } else { initial }));
+        agree(&format!("{name}: inherit 1"), "");
+    }
+    assert_eq!(*with("font-family: inherit").font_family, vec!["A"]);
+    assert_eq!(*with("font-family: unset").font_family, vec!["A"]);
+    assert_eq!(with("font-family: initial").font_family.len(), 0);
+    // An `em` is of the size that the word gives.
+    assert_eq!(with("width: 2em; font-size: inherit").width, Length::Px(40.0));
+    // A name that only starts like one of these is nothing.
+    agree("margin-topx: initial; marginx: initial; margin-: initial; padding-x: initial", "");
 }
 
 // --- the UA sheet ---

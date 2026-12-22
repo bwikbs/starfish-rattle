@@ -26,7 +26,7 @@ pub use starfish_dom::NodeId;
 
 use cascade::{Origin, cascade, place_rules};
 use matching::{Matcher, Subject};
-use properties::{EmContext, FontFamilies};
+use properties::FontFamilies;
 
 /// The computed style of each element, indexed by `NodeId::index()`.
 #[derive(Debug, Default)]
@@ -91,12 +91,10 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                 Some(same) => same,
                 None => {
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
-                    let mut style = parent.inherit_from();
-                    let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
-                    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
                     let own = hints::own_declarations(&subject);
-                    cascade(&rules, &matcher.matched_rules(&hits), &own, ctx, &mut families, in_flex, &mut style);
+                    let matched = matcher.matched_rules(&hits);
+                    let style = cascade(&rules, &matched, &own, parent, root_font_size, &mut families);
                     (matcher.marks(&hits), Rc::new(style))
                 }
             };
@@ -980,11 +978,11 @@ mod tests {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
-        // Invalid, so the declaration before it stays. `inherit` is valid, but not supported.
+        // Invalid, so the declaration before it stays.
         for bad in [
             "-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue",
             "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
-            "solid currentcolor red", "initial solid", "inherit",
+            "solid currentcolor red", "initial solid",
             "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
             "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
             "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
@@ -1334,9 +1332,7 @@ mod tests {
             let hits = matcher.hits(&subject);
             matcher.enter(matcher.marks(&hits));
         }
-        let mut hits = 0;
-        matcher.hits(&subject).each(|_| hits += 1);
-        assert_eq!(hits, 4000);
+        assert_eq!(matcher.hits(&subject).len(), 4000);
         assert!(matcher.kept_bytes() <= 500 * (4000 / 4 + 16), "{}", matcher.kept_bytes());
     }
 

@@ -100,42 +100,6 @@ impl Marks {
     }
 }
 
-/// A set of steps, such as those that match on an element, with one bit for each step.
-pub(crate) struct Hits(Vec<u64>);
-
-impl Hits {
-    fn add(&mut self, steps: &[usize]) {
-        for &i in steps {
-            self.0[i / 64] |= 1 << (i % 64);
-        }
-    }
-
-    /// Asks in ascending order.
-    fn retain(&mut self, keep: impl Fn(usize) -> bool) {
-        for (i, word) in self.0.iter_mut().enumerate() {
-            let mut rest = *word;
-            while rest != 0 {
-                let bit = rest.trailing_zeros();
-                rest &= rest - 1;
-                if !keep(i * 64 + bit as usize) {
-                    *word &= !(1 << bit);
-                }
-            }
-        }
-    }
-
-    /// In ascending order.
-    pub(crate) fn each(&self, mut f: impl FnMut(usize)) {
-        for (i, &word) in self.0.iter().enumerate() {
-            let mut rest = word;
-            while rest != 0 {
-                f(i * 64 + rest.trailing_zeros() as usize);
-                rest &= rest - 1;
-            }
-        }
-    }
-}
-
 impl<'a> Matcher<'a> {
     pub(crate) fn add(&mut self, rule: usize, selector: &'a Selector) {
         let mut combinator = None;
@@ -162,61 +126,66 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// `parent` is the element entered last, and `i` is from the index.
-    // Inlined in both loops of `hits`, because a call for each step costs ordinary pages a tenth of their time.
-    #[inline(always)]
-    fn step_matches(&self, parent: Option<&Marks>, subject: &Subject, i: usize) -> bool {
-        let step = &self.steps[i];
-        let left = match step.combinator {
-            None => true,
-            Some(Combinator::Child) => parent.is_some_and(|p| p.here(i - 1)),
-            Some(Combinator::Descendant) => parent.is_some_and(|p| p.here(i - 1) || p.above(i - 1)),
-        };
-        left && step.compound.is_none_or(|c| compound_matches(subject, c))
-    }
-
-    /// The steps that match on `subject`, a child of the element entered last.
-    pub(crate) fn hits(&self, subject: &Subject) -> Hits {
-        let parent = self.path.last();
-        let mut hits = Hits(vec![0; self.steps.len().div_ceil(64)]);
+    /// The steps that match on `subject`, a child of the element entered last. Sorted.
+    pub(crate) fn hits(&self, subject: &Subject) -> Vec<usize> {
+        let mut of_classes = Vec::new();
         for class in &subject.classes {
             if let Some(steps) = self.by_class.get(class) {
-                hits.add(steps);
+                of_classes.extend_from_slice(steps);
             }
         }
-        // Only now, in the order of the steps. With many classes that is far faster than class by class, as
+        // To look at the steps in their own order is far faster than class by class if there are many, as
         // neighbors are next to each other in memory.
-        hits.retain(|i: usize| self.step_matches(parent, subject, i));
+        of_classes.sort();
         let tag = self.by_tag.get(subject.tag);
         let id = subject.id.and_then(|id: &str| self.by_id.get(id));
-        for steps in [Some(&self.others), tag, id].into_iter().flatten() {
-            for &i in steps {
-                if self.step_matches(parent, subject, i) {
-                    hits.add(&[i]);
-                }
-            }
+        let mut hits = Vec::new();
+        for steps in [Some(&of_classes), Some(&self.others), tag, id].into_iter().flatten() {
+            self.collect(subject, steps, &mut hits);
         }
+        hits.sort();
         hits
     }
 
+    fn collect(&self, subject: &Subject, steps: &[usize], hits: &mut Vec<usize>) {
+        let parent = self.path.last();
+        for &i in steps {
+            let step = &self.steps[i];
+            let left = match step.combinator {
+                None => true,
+                Some(Combinator::Child) => parent.is_some_and(|p| p.here(i - 1)),
+                Some(Combinator::Descendant) => parent.is_some_and(|p| p.here(i - 1) || p.above(i - 1)),
+            };
+            if left && step.compound.is_none_or(|c| compound_matches(subject, c)) {
+                hits.push(i);
+            }
+        }
+    }
+
     /// The rules of the selectors that end in `hits`, with the highest specificity of each. Sorted.
-    pub(crate) fn matched_rules(&self, hits: &Hits) -> Vec<(usize, Specificity)> {
+    pub(crate) fn matched_rules(&self, hits: &[usize]) -> Vec<(usize, Specificity)> {
         let mut rules: Vec<(usize, Specificity)> = Vec::new();
-        // The steps are in the order of the rules.
-        hits.each(|i: usize| match (self.steps[i].ends, rules.last_mut()) {
-            (Some((rule, specificity)), Some(last)) if last.0 == rule => last.1 = last.1.max(specificity),
-            (Some(end), _) => rules.push(end),
-            (None, _) => {}
-        });
+        for &i in hits {
+            // The steps are in the order of the rules.
+            match (self.steps[i].ends, rules.last_mut()) {
+                (Some((rule, specificity)), Some(last)) if last.0 == rule => last.1 = last.1.max(specificity),
+                (Some(end), _) => rules.push(end),
+                (None, _) => {}
+            }
+        }
         rules
     }
 
     /// The marks of a child of the element entered last, from its hits.
-    pub(crate) fn marks(&self, hits: &Hits) -> Marks {
-        Marks(match self.path.last() {
-            Some(parent) => hits.0.iter().zip(&parent.0).map(|(&hit, &(here, above))| (hit, here | above)).collect(),
-            None => hits.0.iter().map(|&hit| (hit, 0)).collect(),
-        })
+    pub(crate) fn marks(&self, hits: &[usize]) -> Marks {
+        let mut marks = match self.path.last() {
+            Some(parent) => parent.0.iter().map(|&(here, above)| (0, here | above)).collect(),
+            None => vec![(0, 0); self.steps.len().div_ceil(64)],
+        };
+        for &i in hits {
+            marks[i / 64].0 |= 1 << (i % 64);
+        }
+        Marks(marks)
     }
 
     pub(crate) fn enter(&mut self, marks: Marks) {

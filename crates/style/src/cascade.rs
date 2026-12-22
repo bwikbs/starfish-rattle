@@ -7,7 +7,7 @@ use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
 
 use crate::computed::{BorderStyle, ComputedStyle, Decoration, Display, Float, Position};
 use crate::effects::{self, Pending};
-use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of, set};
+use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, apply_wide_keyword, font_family_of, set};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -63,17 +63,16 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 }
 
 /// Cascade the declarations of `matched_rules`, given by their index in
-/// `rules` and their specificity, and `own` onto `style`, seeded by inheritance/initial.
-/// `in_flex` is whether the parent is a flex container.
+/// `rules` and their specificity, and `own` onto what a child of `parent` inherits.
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
     own: &[OwnDecls],
-    ctx: EmContext,
+    parent: &ComputedStyle,
+    root_font_size: f32,
     families: &mut FontFamilies,
-    in_flex: bool,
-    style: &mut ComputedStyle,
-) {
+) -> ComputedStyle {
+    let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
     let mut matched: Vec<MatchedDecl> = Vec::new();
     for OwnDecls { origin, specificity, declarations } in own {
         for declaration in declarations {
@@ -104,10 +103,14 @@ pub(crate) fn cascade(
 
     // Apply font-size first so `em` on other lengths resolves against this
     // element's own computed font-size.
+    let mut result = parent.inherit_from();
+    let style = &mut result;
     let mut border_color: Option<Rgba> = None;
     let mut pending = Pending::default();
     for m in matched.iter().filter(|m| m.declaration.name == "font-size") {
-        apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
+        if !apply_wide_keyword(style, m.declaration, parent, &mut border_color) {
+            apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
+        }
     }
     // The initial width, which counts only once a side has a style.
     style.border_top_width = MEDIUM;
@@ -115,6 +118,9 @@ pub(crate) fn cascade(
     style.border_bottom_width = MEDIUM;
     style.border_left_width = MEDIUM;
     for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
+        if apply_wide_keyword(style, m.declaration, parent, &mut border_color) {
+            continue;
+        }
         if m.declaration.name == "font-family" {
             let raw = &m.declaration.value.raw;
             let parse = || font_family_of(raw).map(Rc::new);
@@ -127,7 +133,9 @@ pub(crate) fn cascade(
             apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
         }
     }
+    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
     finish(style, border_color, &pending, in_flex);
+    result
 }
 
 /// What needs the final values of other properties.
@@ -194,12 +202,10 @@ mod tests {
         let ua = parse_stylesheet("p { color: #ff0000 !important }");
         let author = parse_stylesheet("p { color: #0000ff !important }");
         let sheets = [(Origin::UserAgent, &ua), (Origin::Author, &author)];
-        let ctx = EmContext { parent_font_size: 16.0, root_font_size: 16.0 };
-
-        let mut style = ComputedStyle::initial();
         let rules = place_rules(&sheets);
         let same = Specificity { a: 0, b: 0, c: 1 };
-        cascade(&rules, &[(0, same), (1, same)], &[], ctx, &mut FontFamilies::new(), false, &mut style);
+        let parent = ComputedStyle::initial();
+        let style = cascade(&rules, &[(0, same), (1, same)], &[], &parent, 16.0, &mut FontFamilies::new());
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 

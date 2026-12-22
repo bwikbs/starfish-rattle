@@ -193,3 +193,22 @@ fn legacy_color(value: &str) -> Option<String> {
     let [r, g, b] = parts.map(|p| if p.len() == 1 { p[0] } else { p[0] * 16 + p[1] });
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use starfish_dom::{Attr, NodeKind};
+
+    /// No UA rule competes with a link's yet, so only this shows that it is as strong as `a[href]`.
+    #[test]
+    fn a_link_has_the_specificity_of_its_selector() {
+        let mut doc = Document::new();
+        let a = doc.create_element("a");
+        if let NodeKind::Element(e) = &mut doc.node_mut(a).kind {
+            e.attrs.push(Attr { name: "href".to_string(), value: "x".to_string() });
+        }
+        let own = own_declarations(&Subject::new(&doc, a));
+        assert!(own[0].origin == Origin::UserAgent);
+        assert_eq!(own[0].specificity, Specificity { a: 0, b: 1, c: 1 });
+    }
+}
