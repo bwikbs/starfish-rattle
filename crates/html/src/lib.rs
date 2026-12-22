@@ -3,6 +3,7 @@
 //! HTML document string into a `starfish_dom::Document`. Pragmatic subset of
 //! the WHATWG HTML spec; no JavaScript, no networking. See the M1 design note.
 
+mod references;
 pub mod tokenizer;
 mod tree_builder;
 
@@ -571,6 +572,162 @@ mod tests {
             assert_body(
                 &format!("<p><{tag}>"),
                 &format!("(element body\n      (element p\n        (element {tag})))"),
+            );
+        }
+    }
+
+    #[test]
+    fn whether_a_tag_is_in_svg() {
+        // There `<style/>` has no content, and `<i/>` is no sibling of what follows it.
+        for (before, in_svg) in [
+            ("<svg>", true),
+            ("<SVG><g>", true),
+            ("<svg><svg></svg>", true),
+            ("<svg><svg/>", true),
+            ("<svg><svg></svg></svg>", false),
+            ("<svg/>", false),
+            ("</svg>", false),
+            ("<svg></svg></svg><svg>", true),
+            // An HTML tag ends it, and the outer ones too.
+            ("<svg><p>", false),
+            ("<svg><g><svg><div></div>", false),
+            ("<svg></p>", false),
+            ("<svg></br>", false),
+            ("<svg><font>", true),
+            ("<svg><font color=red>", false),
+            ("<div><svg></div>", false),
+            ("<svg></div>", true),
+            // HTML inside of SVG, and SVG in that.
+            ("<svg><foreignObject>", false),
+            ("<svg><desc>", false),
+            ("<svg><title></title>", true),
+            ("<svg><foreignObject><p></p>", false),
+            ("<svg><foreignObject></foreignObject>", true),
+            ("<svg><foreignObject><p><svg>", true),
+        ] {
+            let doc = parse(&format!("{before}<style/><q>"));
+            let has_q = doc.serialize(doc.root()).contains("(element q");
+            assert_eq!(has_q, in_svg, "{before}");
+        }
+    }
+
+    #[test]
+    fn html_tags_end_svg() {
+        assert_body(
+            "<p>a<svg><g><rect/><path/>b<div>c</div>d",
+            "(element body
+      (element p
+        \"a\"
+        (element svg
+          (element g
+            (element rect)
+            (element path)
+            \"b\")))
+      (element div
+        \"c\")
+      \"d\")",
+        );
+        assert_body(
+            "<svg/>a<svg><link>b</link><p>",
+            "(element body
+      (element svg)
+      \"a\"
+      (element svg
+        (element link
+          \"b\"))
+      (element p))",
+        );
+    }
+
+    #[test]
+    fn html_in_svg_does_not_close_what_is_outside() {
+        assert_body(
+            "<p>a<svg><foreignObject><p>b<div>c</div></foreignObject></svg>d",
+            "(element body
+      (element p
+        \"a\"
+        (element svg
+          (element foreignobject
+            (element p
+              \"b\")
+            (element div
+              \"c\")))
+        \"d\"))",
+        );
+        // Outside of SVG, `desc` is an unknown element.
+        assert_body(
+            "<li><p><desc><div><li>",
+            "(element body
+      (element li
+        (element p
+          (element desc))
+        (element div))
+      (element li))",
+        );
+        assert_body(
+            "<li><svg><desc><li>",
+            "(element body
+      (element li
+        (element svg
+          (element desc
+            (element li)))))",
+        );
+    }
+
+    #[test]
+    fn end_tags_that_make_an_element() {
+        assert_body(
+            "x</p>y</br>z",
+            "(element body
+      \"x\"
+      (element p)
+      \"y\"
+      (element br)
+      \"z\")",
+        );
+        // A button hides the paragraph outside it.
+        assert_body(
+            "<p>a<button>b</p>c",
+            "(element body
+      (element p
+        \"a\"
+        (element button
+          \"b\"
+          (element p)
+          \"c\")))",
+        );
+        assert_body("</br>", "(element body\n      (element br))");
+        assert_body(
+            "x</body></p>",
+            "(element body\n      \"x\"\n      (element p))",
+        );
+    }
+
+    #[test]
+    fn stray_end_tags_before_the_body_are_ignored() {
+        for tag in ["div", "p", "svg", "template", "x"] {
+            for before in ["", "<html>", "<head>", "<head></head>"] {
+                assert_eq!(
+                    shape(&format!(
+                        "{before}</{tag}> <title>t</title></{tag}> <body a=1>x"
+                    )),
+                    "(document\n  (element html\n    (element head\n      (element title\n        \"t\"))\n    (element body a=\"1\"\n      \"x\")))",
+                    "{before} {tag}"
+                );
+            }
+        }
+        for html in ["</div><head a=1>", "<html></div><head a=1>"] {
+            assert_eq!(
+                shape(html),
+                "(document\n  (element html\n    (element head a=\"1\")\n    (element body)))"
+            );
+        }
+        // The head stays open.
+        assert!(shape("<head></div><!--c-->").contains("(element head\n      (comment"));
+        for tag in ["br", "body", "html"] {
+            assert!(
+                shape(&format!("<head></{tag}><title>t")).contains("(element head)"),
+                "{tag}"
             );
         }
     }

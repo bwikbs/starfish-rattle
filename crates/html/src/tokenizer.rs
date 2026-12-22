@@ -5,6 +5,7 @@
 //! attribute names are lowercased before emission; `Character` is emitted per
 //! character (the tree builder coalesces runs into Text nodes).
 
+use crate::references;
 use starfish_dom::Attr;
 use std::collections::BTreeSet;
 
@@ -42,8 +43,10 @@ pub struct Tokenizer<'a> {
     mode: TokenizerMode,
     /// Lowercased name of the end tag that leaves `RawText`/`RcData`.
     mode_end_tag: String,
-    /// How many `<svg>` are open. Inside one, `<style/>` has no content.
-    svg_depth: usize,
+    /// The second char of a character reference that stands for two.
+    pending: Option<char>,
+    /// Whether the tree builder reads tags by the rules of SVG, where `<style/>` has no content.
+    pub(crate) in_svg: bool,
 }
 
 /// Drop every attribute whose name an earlier one has.
@@ -60,7 +63,8 @@ impl<'a> Tokenizer<'a> {
             pos: 0,
             mode: TokenizerMode::Data,
             mode_end_tag: String::new(),
-            svg_depth: 0,
+            pending: None,
+            in_svg: false,
         }
     }
 
@@ -77,6 +81,9 @@ impl<'a> Tokenizer<'a> {
 
     /// Pull the next token. Returns `Token::Eof` at end (idempotent).
     pub fn next_token(&mut self) -> Token {
+        if let Some(c) = self.pending.take() {
+            return Token::Character(c);
+        }
         if self.mode == TokenizerMode::Data {
             // Empty end tags `</>` are ignored: in a loop, as input can hold any number.
             while self.input[self.pos..].starts_with("</>") {
@@ -92,7 +99,9 @@ impl<'a> Tokenizer<'a> {
         if c == '<' && self.mode == TokenizerMode::Data {
             self.tag_open()
         } else if c == '&' && self.mode != TokenizerMode::RawText {
-            Token::Character(self.consume_char_reference())
+            let (c, second) = self.consume_char_reference(false);
+            self.pending = second;
+            Token::Character(c)
         } else {
             Token::Character(c)
         }
@@ -188,13 +197,10 @@ impl<'a> Tokenizer<'a> {
         keep_first_of_each_name(&mut attrs);
 
         if end {
-            if name == "svg" {
-                self.svg_depth = self.svg_depth.saturating_sub(1);
-            }
             Token::EndTag { name }
         } else {
             // HTML ignores the slash of `<script/>`, but SVG does not.
-            if !(self_closing && self.svg_depth > 0) {
+            if !(self_closing && self.in_svg) {
                 match name.as_str() {
                     "script" | "style" => {
                         self.mode = TokenizerMode::RawText;
@@ -206,9 +212,6 @@ impl<'a> Tokenizer<'a> {
                     }
                     _ => {}
                 }
-            }
-            if name == "svg" && !self_closing {
-                self.svg_depth += 1;
             }
             Token::StartTag {
                 name,
@@ -266,7 +269,9 @@ impl<'a> Tokenizer<'a> {
             }
             if c == '&' {
                 self.next_char();
-                value.push(self.consume_char_reference());
+                let (c, second) = self.consume_char_reference(true);
+                value.push(c);
+                value.extend(second);
             } else {
                 value.push(c);
                 self.next_char();
@@ -283,7 +288,9 @@ impl<'a> Tokenizer<'a> {
             }
             if c == '&' {
                 self.next_char();
-                value.push(self.consume_char_reference());
+                let (c, second) = self.consume_char_reference(true);
+                value.push(c);
+                value.extend(second);
             } else {
                 value.push(c);
                 self.next_char();
@@ -371,9 +378,10 @@ impl<'a> Tokenizer<'a> {
     }
 
     /// Consume a character reference, the `&` already having been consumed.
-    /// Returns the decoded char; on no match, returns a literal `&` and leaves
-    /// the scan position unchanged (lenient).
-    fn consume_char_reference(&mut self) -> char {
+    /// Returns the decoded char, and a second one that few names have; on no
+    /// match, returns a literal `&` and leaves the scan position unchanged
+    /// (lenient). In an attribute value, `&copy=` and `&copyx` are text.
+    fn consume_char_reference(&mut self, in_attribute: bool) -> (char, Option<char>) {
         let rest = &self.input[self.pos..];
 
         if let Some(after) = rest.strip_prefix('#') {
@@ -392,7 +400,7 @@ impl<'a> Tokenizer<'a> {
             .unwrap_or(body.len());
 
             if end == 0 || !body[end..].starts_with(';') {
-                return '&'; // malformed: literal '&'
+                return ('&', None); // malformed: literal '&'
             }
             let radix = if is_hex { 16 } else { 10 };
             let code = u32::from_str_radix(&body[..end], radix).ok();
@@ -402,29 +410,36 @@ impl<'a> Tokenizer<'a> {
                 .and_then(char::from_u32)
                 .filter(|c| *c != '\0')
                 .unwrap_or('\u{FFFD}');
-            return ch;
+            return (ch, None);
         }
 
-        // named reference (minimal set)
-        for (name, ch) in NAMED_REFS {
-            if rest.starts_with(name) {
-                self.pos += name.len();
-                return *ch;
+        let len = rest
+            .bytes()
+            .take_while(|b: &u8| b.is_ascii_alphanumeric())
+            .count();
+        if rest[len..].starts_with(';')
+            && let Some(chars) = references::named(&rest[..len])
+        {
+            self.pos += len + 1;
+            return chars;
+        }
+        // The longest of the old names that `rest` starts with.
+        for end in (2..=len.min(6)).rev() {
+            if !references::WITHOUT_SEMICOLON.contains(&&rest[..end]) {
+                continue;
+            }
+            if in_attribute && (end < len || rest[end..].starts_with('=')) {
+                break;
+            }
+            if let Some(chars) = references::named(&rest[..end]) {
+                self.pos += end;
+                return chars;
             }
         }
 
-        '&'
+        ('&', None)
     }
 }
-
-const NAMED_REFS: &[(&str, char)] = &[
-    ("amp;", '&'),
-    ("lt;", '<'),
-    ("gt;", '>'),
-    ("quot;", '"'),
-    ("apos;", '\''),
-    ("nbsp;", '\u{00A0}'),
-];
 
 #[cfg(test)]
 mod tests {
@@ -699,29 +714,35 @@ mod tests {
     }
 
     #[test]
-    fn self_closing_style_in_svg_has_no_content() {
-        let toks = tokens("<svg><style/><b></svg><style/><b>");
-        assert!(matches!(toks[2], Token::StartTag { ref name, .. } if name == "b"));
-        assert_eq!(rawtext_body(&toks), "<b>");
-    }
-
-    #[test]
-    fn svg_nests() {
-        // Whether `<style/>` has no content after this.
-        for (before, in_svg) in [
-            ("<svg><svg></svg>", true),
-            ("<svg><svg/>", true),
-            ("<SVG><svg><svg></svg></svg>", true),
-            ("<svg><svg></svg></svg>", false),
-            ("<svg/>", false),
-            ("</svg>", false),
-            ("</svg><svg>", true),
-            ("<svg></svg></svg><svg>", true),
+    fn named_references() {
+        for (html, text) in [
+            ("a&shy;b", "a\u{ad}b"),
+            ("&copy;&euro;&hellip;&rarr;", "©€…→"),
+            ("&NotEqualTilde;x", "≂\u{338}x"),
+            // Without a `;`, only the old names, and the longest of them.
+            ("&copy 1&copyx&AMP", "© 1©x&"),
+            ("&notit;&notin;&not", "¬it;∉¬"),
+            ("&euro &hellipx &", "&euro &hellipx &"),
+            ("&bogus;&;&é;&a", "&bogus;&;&é;&a"),
         ] {
-            let toks = tokens(&format!("{before}<style/><b>"));
-            let is_tag =
-                matches!(toks[toks.len() - 2], Token::StartTag { ref name, .. } if name == "b");
-            assert_eq!(is_tag, in_svg, "{before}");
+            assert_eq!(rawtext_body(&tokens(html)), text, "{html}");
+            assert_eq!(
+                rawtext_body(&tokens(&format!("<title>{html}"))),
+                text,
+                "{html}"
+            );
+        }
+        for (value, want) in [
+            ("?a=1&copy=2&lt;", "?a=1&copy=2<"),
+            ("&copyx&notit;&copy;x&copy", "&copyx&notit;©x©"),
+            ("&NotEqualTilde;&amp;", "≂\u{338}&"),
+        ] {
+            for html in [format!("<a b={value}>"), format!("<a b='{value}'>")] {
+                match &tokens(&html)[0] {
+                    Token::StartTag { attrs, .. } => assert_eq!(attrs[0].value, want, "{html}"),
+                    other => panic!("expected a start tag, got {other:?}"),
+                }
+            }
         }
     }
 
