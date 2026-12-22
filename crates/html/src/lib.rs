@@ -662,6 +662,48 @@ mod tests {
     }
 
     #[test]
+    fn cdata_is_text_in_elements_of_svg_only() {
+        for tag in ["desc", "title", "foreignobject", "g"] {
+            assert_body(
+                &format!("<svg><{tag}>a<![CDATA[<b>]]>c"),
+                &format!(
+                    "(element body\n      (element svg\n        (element {tag}\n          \"a<b>c\")))"
+                ),
+            );
+        }
+        // `desc` is an HTML element inside of `foreignObject` and outside of SVG.
+        for before in [
+            "",
+            "<desc>",
+            "<svg></svg>",
+            "<svg><desc><q>",
+            "<svg><foreignObject><desc>",
+        ] {
+            let tree = shape(&format!("{before}<![CDATA[x]]>"));
+            assert!(tree.contains("(comment \"[CDATA[x]]\")"), "{tree}");
+        }
+        assert!(shape("<svg><desc><q></q><![CDATA[x]]>").contains("\n          \"x\""));
+    }
+
+    #[test]
+    fn a_button_hides_a_paragraph_but_no_ruby() {
+        assert_body(
+            "<p><button><div>",
+            "(element body\n      (element p\n        (element button\n          (element div))))",
+        );
+        assert_body(
+            "<ruby><button><rp>(<rt>x",
+            "(element body
+      (element ruby
+        (element button
+          (element rp
+            \"(\")
+          (element rt
+            \"x\"))))",
+        );
+    }
+
+    #[test]
     fn every_tag_that_ends_svg() {
         // HTML 13.2.6.5, all but `font`.
         for tag in [

@@ -49,6 +49,8 @@ pub struct Tokenizer<'a> {
     pending: Option<char>,
     /// Whether the tree builder reads tags by the rules of SVG, where no element is raw text.
     pub(crate) in_svg: bool,
+    /// Whether the innermost open element is one of SVG, which has `<![CDATA[..]]>`.
+    pub(crate) has_cdata: bool,
 }
 
 /// Drop every attribute whose name an earlier one has.
@@ -67,6 +69,7 @@ impl<'a> Tokenizer<'a> {
             mode_end_tag: String::new(),
             pending: None,
             in_svg: false,
+            has_cdata: false,
         }
     }
 
@@ -92,7 +95,7 @@ impl<'a> Tokenizer<'a> {
             let data = self.mode == TokenizerMode::Data;
             if data && rest.starts_with("</>") {
                 self.pos += 3;
-            } else if data && self.in_svg && rest.starts_with("<![CDATA[") {
+            } else if data && self.has_cdata && rest.starts_with("<![CDATA[") {
                 self.pos += 9;
                 self.mode = TokenizerMode::CData;
             } else if self.mode == TokenizerMode::CData && rest.starts_with("]]>") {

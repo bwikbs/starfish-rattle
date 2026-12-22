@@ -287,7 +287,10 @@ impl TreeBuilder {
             let is_tag = matches!(token, Token::StartTag { .. } | Token::EndTag { .. });
             self.process(token);
             if is_tag {
-                tok.in_svg = self.in_svg();
+                tok.in_svg = self.in_svg(&self.open);
+                // Also right inside an element of SVG that holds HTML.
+                let above = self.open.split_last().map_or(&[][..], |(_, above)| above);
+                tok.has_cdata = tok.in_svg || self.in_svg(above);
             }
         }
         // <html> and <body>, the only ones that later tags add to.
@@ -470,13 +473,13 @@ impl TreeBuilder {
         }
     }
 
-    /// Whether the next tag is in SVG, and not in HTML inside of it.
+    /// Whether a tag inside the `open` elements is in SVG, and not in HTML inside of it.
     // shortcut: MathML is read as HTML; upgrade when elements have a namespace.
-    fn in_svg(&self) -> bool {
+    fn in_svg(&self, open: &[NodeId]) -> bool {
         if !self.has_svg {
             return false;
         }
-        for &n in self.open.iter().rev() {
+        for &n in open.iter().rev() {
             match self.doc.tag_name(n) {
                 Some("svg") => return true,
                 Some(tag) if holds_html_in_svg(tag) => return false,
@@ -492,7 +495,7 @@ impl TreeBuilder {
             Token::EndTag { name } => name == "p" || name == "br",
             _ => false,
         };
-        while ends_svg && self.in_svg() {
+        while ends_svg && self.in_svg(&self.open) {
             self.open.pop();
         }
         match token {
@@ -507,7 +510,7 @@ impl TreeBuilder {
                 name,
                 attrs,
                 self_closing,
-            } if self.in_svg() => {
+            } if self.in_svg(&self.open) => {
                 let el = self.insert_element(&name, attrs);
                 if !self_closing {
                     self.open.push(el);
