@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
 
-use crate::computed::{BorderStyle, ComputedStyle};
+use crate::computed::{BorderStyle, ComputedStyle, Decoration, Display, Float, Position};
+use crate::effects::{self, Pending};
 use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,11 +56,13 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 
 /// Cascade the declarations of `matched_rules`, given by their index in
 /// `rules` and their specificity, onto `style`, seeded by inheritance/initial.
+/// `in_flex` is whether the parent is a flex container.
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
     ctx: EmContext,
     families: &mut FontFamilies,
+    in_flex: bool,
     style: &mut ComputedStyle,
 ) {
     let mut matched: Vec<MatchedDecl> = Vec::new();
@@ -88,8 +91,9 @@ pub(crate) fn cascade(
     // Apply font-size first so `em` on other lengths resolves against this
     // element's own computed font-size.
     let mut border_color: Option<Rgba> = None;
+    let mut pending = Pending::default();
     for m in matched.iter().filter(|m| m.declaration.name == "font-size") {
-        apply_declaration(style, m.declaration, ctx, &mut border_color);
+        apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
     }
     // The initial width, which counts only once a side has a style.
     style.border_top_width = MEDIUM;
@@ -104,10 +108,41 @@ pub(crate) fn cascade(
                 style.font_family = Rc::clone(list);
             }
         } else {
-            apply_declaration(style, m.declaration, ctx, &mut border_color);
+            apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
         }
     }
+    finish(style, border_color, &pending, in_flex);
+}
+
+/// What needs the final values of other properties.
+fn finish(style: &mut ComputedStyle, border_color: Option<Rgba>, pending: &Pending, in_flex: bool) {
     finish_borders(style, border_color);
+    effects::finish(style, pending);
+    finish_decorations(style, in_flex);
+}
+
+/// The most boxes whose lines one text can have.
+// shortcut: the lines of an element within more are not drawn. Each element with a line of its own has
+// a list, so without a limit a page of n elements could take n * depth of them; raise it if a page needs it.
+const MAX_DECORATIONS: usize = 32;
+
+/// `style.decorations` starts as the parent's. They do not go into a float, an absolutely positioned
+/// box or an atomic inline (CSS Text Decoration 3 §2.1). A flex item is no atomic inline, as it is a block.
+fn finish_decorations(style: &mut ComputedStyle, in_flex: bool) {
+    if style.float != Float::None
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+        || (!in_flex && matches!(style.display, Display::InlineBlock | Display::InlineFlex))
+    {
+        style.decorations = None;
+    }
+    let around = style.decorations.as_ref().map_or(&[][..], |d| &d[..]);
+    if style.text_decoration_line.is_none() || around.len() >= MAX_DECORATIONS {
+        return;
+    }
+    let mut all = Vec::with_capacity(around.len() + 1);
+    all.extend_from_slice(around);
+    all.push(Decoration { line: style.text_decoration_line, color: style.color, font_size: style.font_size });
+    style.decorations = Some(Rc::new(all));
 }
 
 /// Whole pixels, at least one (CSS Values 4, "snap as a border width").
@@ -133,6 +168,7 @@ fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computed::{BoxShadow, TextDecorationLine};
     use starfish_css::parse_stylesheet;
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
@@ -147,7 +183,20 @@ mod tests {
         let mut style = ComputedStyle::initial();
         let rules = place_rules(&sheets);
         let same = Specificity { a: 0, b: 0, c: 1 };
-        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), &mut style);
+        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), false, &mut style);
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
+    }
+
+    #[test]
+    fn what_waits_for_the_color_gets_it() {
+        let (color, other) = (Rgba { r: 1, g: 2, b: 3, a: 4 }, Rgba { r: 5, g: 6, b: 7, a: 8 });
+        let mut style = ComputedStyle::initial();
+        style.color = color;
+        style.text_decoration_line = TextDecorationLine::UNDERLINE;
+        style.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other });
+        finish(&mut style, None, &Pending { shadow_is_current_color: true }, false);
+        assert_eq!(style.border_color, color);
+        assert_eq!(style.box_shadow.map(|s| s.color), Some(color));
+        assert_eq!(style.decorations.map(|d| d[0].color), Some(color));
     }
 }

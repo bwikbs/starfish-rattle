@@ -27,7 +27,8 @@ h3     { margin: 1em 0; font-size: 1.17em; font-weight: bold }
 h4     { margin: 1.33em 0; font-weight: bold }
 h5     { margin: 1.67em 0; font-size: .83em; font-weight: bold }
 h6     { margin: 2.33em 0; font-size: .67em; font-weight: bold }
-ul, ol, menu, dir { margin: 1em 0; padding-left: 40px }
+ul, ol, menu, dir { margin: 1em 0; padding-left: 40px; list-style-type: disc }
+ol     { list-style-type: decimal }
 center { text-align: center }
 b, strong { font-weight: bold }
 "#;
