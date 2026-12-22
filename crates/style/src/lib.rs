@@ -364,6 +364,40 @@ mod tests {
     }
 
     #[test]
+    fn font_size_em_does_not_compound() {
+        let (doc, t) = style(
+            "<div><p>hi</p></div>",
+            "div { font-size: 20px } p { font-size: 30px; font-size: 2em; width: 1em }",
+        );
+        let p = t.computed(find(&doc, "p"));
+        assert_eq!(p.font_size, 40.0);
+        assert_eq!(p.width, Length::Px(40.0));
+    }
+
+    #[test]
+    fn rem_and_em_differ() {
+        // Four font sizes, so that each unit shows which one it uses.
+        let (doc, t) = style(
+            "<html><body><div><p>hi</p></div></body></html>",
+            "html { font-size: 10px } body { font-size: 11px } div { font-size: 20px } \
+             p { font-size: 3rem; width: 2rem; height: 2em; padding: 1rem 1em; line-height: 2rem; \
+                 border: 1rem solid }",
+        );
+        let p = t.computed(find(&doc, "p"));
+        assert_eq!(p.font_size, 30.0);
+        assert_eq!([p.width, p.height], [Length::Px(20.0), Length::Px(60.0)]);
+        assert_eq!([p.padding_top, p.padding_left], [Length::Px(10.0), Length::Px(30.0)]);
+        assert_eq!(p.line_height, LineHeight::Px(20.0));
+        assert_eq!(p.border_top_width, 10.0);
+    }
+
+    #[test]
+    fn root_font_size_is_not_that_of_body() {
+        let (doc, t) = style("<body><p>hi</p></body>", "body { font-size: 50px } p { width: 2rem }");
+        assert_eq!(t.computed(find(&doc, "p")).width, Length::Px(32.0));
+    }
+
+    #[test]
     fn rem_resolves_against_root() {
         let (doc, t) = style(
             "<html><body><p>hi</p></body></html>",
@@ -517,6 +551,24 @@ mod tests {
     fn ua_bold_for_strong() {
         let (doc, t) = style("<strong>x</strong>", "");
         assert_eq!(t.computed(find(&doc, "strong")).font_weight, FontWeight(700));
+    }
+
+    #[test]
+    fn ua_bold_for_b() {
+        let (doc, t) = style("<p>x<b>y</b></p>", "");
+        assert_eq!(t.computed(find(&doc, "b")).font_weight, FontWeight(700));
+        assert_eq!(t.computed(find(&doc, "p")).font_weight, FontWeight(400));
+    }
+
+    #[test]
+    fn ua_list_margins() {
+        for tag in ["ul", "ol"] {
+            let (doc, t) = style(&format!("<{tag}><li>x</{tag}>"), "body { font-size: 20px }");
+            let list = t.computed(find(&doc, tag));
+            let (zero, em) = (Length::Px(0.0), Length::Px(20.0));
+            assert_eq!(margins(list), [em, zero, em, zero], "{tag}");
+            assert_eq!(paddings(list), [zero, zero, zero, Length::Px(40.0)], "{tag}");
+        }
     }
 
     #[test]
@@ -798,10 +850,21 @@ mod tests {
         assert_eq!(border("border: 5px solid red; border: blue 2px"), (0.0, BorderStyle::None, blue()));
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
-        // A color name the engine doesn't know must not cost the border.
-        assert_eq!(border("border: 1px solid papayawhip"), (1.0, solid, green()));
-        // Invalid, so the declaration before it stays.
-        for bad in ["-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue"] {
+        // A color the engine doesn't know must not cost the border.
+        for color in ["papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)"] {
+            let css = format!("border: 2px solid red; border: 1px solid {color}");
+            assert_eq!(border(&css), (1.0, solid, green()), "{color}");
+        }
+        for word in ["initial", "unset", "Revert", "revert-layer"] {
+            let css = format!("border: 2px solid red; border: {word}");
+            assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
+        }
+        // Invalid, so the declaration before it stays. `inherit` is valid, but not supported.
+        for bad in [
+            "-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue",
+            "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
+            "solid currentcolor red", "initial solid", "inherit",
+        ] {
             assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
         }
     }
