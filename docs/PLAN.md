@@ -285,7 +285,7 @@ impl Document {
 
 토크나이저는 `31d09d3`의 것에 오늘 `crates/html/src/tokenizer.rs`의 RawText/RcData 전환(`scan_rawtext`, `:477`)을 더한다. `31d09d3`에는 이 전환이 없어서 `<style>` 안의 `<`가 태그로 읽힌다. 트리 빌더는 `31d09d3`의 삽입 모드 7개 그대로다.
 
-SVG 안에서는 `<style>`도 보통 요소라서 RawText/RcData로 바뀌지 않고, 대신 `<![CDATA[..]]>`를 글자로 읽는다. 태그가 SVG 안인지는 열린 요소를 아는 트리 빌더가 정해 태그 하나를 처리할 때마다 토크나이저의 `in_svg`에 적는다(`<p>` 같은 HTML 태그는 SVG를 끝내고, `foreignObject`·`desc`·`title` 안은 다시 HTML이다). 토크나이저만 따로 쓰면 `in_svg`는 늘 false다. 이름 있는 문자 참조는 HTML 표준의 표 전체(2,125개, `references.rs`)를 쓴다.
+SVG 안에서는 `<style>`도 보통 요소라서 RawText/RcData로 바뀌지 않고, 대신 `<![CDATA[..]]>`를 글자로 읽는다(`foreignObject`·`desc`·`title` 바로 안에서도 그렇다. `has_cdata`). 태그가 SVG 안인지는 열린 요소를 아는 트리 빌더가 정해 태그 하나를 처리할 때마다 토크나이저의 `in_svg`에 적는다(`<p>` 같은 HTML 태그는 SVG를 끝내고, `foreignObject`·`desc`·`title` 안은 다시 HTML이다). 토크나이저만 따로 쓰면 `in_svg`는 늘 false다. 이름 있는 문자 참조는 HTML 표준의 표 전체(2,125개, `references.rs`)를 쓴다.
 
 ```rust
 pub mod tokenizer {
@@ -302,7 +302,7 @@ pub mod tokenizer {
         Eof,
     }
 
-    pub struct Tokenizer<'a> { input: &'a str, pos: usize, pending: Option<char>, pub(crate) in_svg: bool, .. }
+    pub struct Tokenizer<'a> { input: &'a str, pos: usize, pending: Option<char>, pub(crate) in_svg: bool, pub(crate) has_cdata: bool, .. }
 
     impl<'a> Tokenizer<'a> {
         pub fn new(input: &'a str) -> Tokenizer<'a>;
