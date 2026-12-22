@@ -44,6 +44,60 @@ mod tests {
     }
 
     #[test]
+    fn script_in_head_closes_before_the_body() {
+        // Without and with explicit head / body tags: one body, after the head.
+        let expected = "\
+(document
+  (element html
+    (element head
+      (element script
+        \"x\"))
+    (element body
+      (element p
+        \"hi\"))))";
+        assert_eq!(shape("<script>x</script><p>hi"), expected);
+        let full = "<html><head><script>x</script></head><body><p>hi</p></body></html>";
+        assert_eq!(shape(full), expected);
+    }
+
+    #[test]
+    fn late_head_elements_go_into_the_head() {
+        let html = "<head><meta></head> <style>p{a:b}</style>\n<script>x<y</script>\
+<title>T&amp;U</title><link><body class=c>hi";
+        assert_eq!(
+            shape(html),
+            "\
+(document
+  (element html
+    (element head
+      (element meta)
+      (element style
+        \"p{a:b}\")
+      (element script
+        \"x<y\")
+      (element title
+        \"T&U\")
+      (element link))
+    (element body class=\"c\"
+      \"hi\")))"
+        );
+    }
+
+    #[test]
+    fn unclosed_late_head_element_at_eof() {
+        assert_eq!(
+            shape("<head></head><style>a"),
+            "\
+(document
+  (element html
+    (element head
+      (element style
+        \"a\"))
+    (element body)))"
+        );
+    }
+
+    #[test]
     fn implied_skeleton() {
         assert_eq!(
             shape("<p>hi"),
