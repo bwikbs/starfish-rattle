@@ -7,7 +7,7 @@ use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
 
 use crate::computed::{BorderStyle, ComputedStyle, Decoration, Display, Float, Position};
 use crate::effects::{self, Pending};
-use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of};
+use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, font_family_of, set};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -36,10 +36,18 @@ pub(crate) fn place_rules<'a>(sheets: &[(Origin, &'a Stylesheet)]) -> Vec<Placed
     out
 }
 
+/// Declarations of one element that are not from a rule: its `style` and presentational attributes.
+pub(crate) struct OwnDecls {
+    pub origin: Origin,
+    pub specificity: Specificity,
+    pub declarations: Vec<Declaration>,
+}
+
 struct MatchedDecl<'a> {
     origin: Origin,
     specificity: Specificity,
-    source_order: usize,
+    /// `None` for an element's own, which come before all rules of their origin and specificity.
+    source_order: Option<usize>,
     declaration: &'a Declaration,
 }
 
@@ -55,31 +63,37 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 }
 
 /// Cascade the declarations of `matched_rules`, given by their index in
-/// `rules` and their specificity, onto `style`, seeded by inheritance/initial.
+/// `rules` and their specificity, and `own` onto `style`, seeded by inheritance/initial.
 /// `in_flex` is whether the parent is a flex container.
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
+    own: &[OwnDecls],
     ctx: EmContext,
     families: &mut FontFamilies,
     in_flex: bool,
     style: &mut ComputedStyle,
 ) {
     let mut matched: Vec<MatchedDecl> = Vec::new();
+    for OwnDecls { origin, specificity, declarations } in own {
+        for declaration in declarations {
+            matched.push(MatchedDecl { origin: *origin, specificity: *specificity, source_order: None, declaration });
+        }
+    }
     for &(index, specificity) in matched_rules {
         let placed = &rules[index];
         for (i, declaration) in placed.rule.declarations.iter().enumerate() {
             matched.push(MatchedDecl {
                 origin: placed.origin,
                 specificity,
-                source_order: placed.source_order + i,
+                source_order: Some(placed.source_order + i),
                 declaration,
             });
         }
     }
 
     // Ascending sort: applied first → last wins (stable preserves source order
-    // already encoded, but key includes it explicitly).
+    // already encoded, but key includes it explicitly, and an element's own rely on it).
     matched.sort_by_key(|m| {
         (
             origin_rank(m.origin, m.declaration.important),
@@ -103,10 +117,12 @@ pub(crate) fn cascade(
     for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
         if m.declaration.name == "font-family" {
             let raw = &m.declaration.value.raw;
-            let list = families.entry(m.source_order).or_insert_with(|| font_family_of(raw).map(Rc::new));
-            if let Some(list) = list {
-                style.font_family = Rc::clone(list);
-            }
+            let parse = || font_family_of(raw).map(Rc::new);
+            let list = match m.source_order {
+                Some(place) => families.entry(place).or_insert_with(parse).clone(),
+                None => parse(),
+            };
+            set(&mut style.font_family, list);
         } else {
             apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
         }
@@ -183,7 +199,7 @@ mod tests {
         let mut style = ComputedStyle::initial();
         let rules = place_rules(&sheets);
         let same = Specificity { a: 0, b: 0, c: 1 };
-        cascade(&rules, &[(0, same), (1, same)], ctx, &mut FontFamilies::new(), false, &mut style);
+        cascade(&rules, &[(0, same), (1, same)], &[], ctx, &mut FontFamilies::new(), false, &mut style);
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 

@@ -4,7 +4,7 @@
 use starfish_css::{Stylesheet, parse_stylesheet};
 
 // shortcut: `<dialog open>` is hidden too, and `<details>` without `open` shows all; upgrade with
-// attribute selectors.
+// attribute selectors. The look of a link is in hints.rs until then.
 const UA_CSS: &str = r#"
 html, body, div, p, section, article, header, footer, nav, main, aside,
 h1, h2, h3, h4, h5, h6, hgroup, ul, ol, menu, dir, li, dl, dt, dd, blockquote,
@@ -29,6 +29,24 @@ h5     { margin: 1.67em 0; font-size: .83em; font-weight: bold }
 h6     { margin: 2.33em 0; font-size: .67em; font-weight: bold }
 ul, ol, menu, dir { margin: 1em 0; padding-left: 40px; list-style-type: disc }
 ol     { list-style-type: decimal }
+dir dir, dir dl, dir menu, dir ol, dir ul, dl dir, dl dl, dl menu, dl ol, dl ul,
+menu dir, menu dl, menu menu, menu ol, menu ul, ol dir, ol dl, ol menu, ol ol, ol ul,
+ul dir, ul dl, ul menu, ul ol, ul ul { margin: 0 }
+dir dir, dir menu, dir ul, menu dir, menu menu, menu ul,
+ol dir, ol menu, ol ul, ul dir, ul menu, ul ul { list-style-type: circle }
+dir dir dir, dir dir menu, dir dir ul, dir menu dir, dir menu menu, dir menu ul, dir ol dir,
+dir ol menu, dir ol ul, dir ul dir, dir ul menu, dir ul ul, menu dir dir, menu dir menu,
+menu dir ul, menu menu dir, menu menu menu, menu menu ul, menu ol dir, menu ol menu, menu ol ul,
+menu ul dir, menu ul menu, menu ul ul, ol dir dir, ol dir menu, ol dir ul, ol menu dir,
+ol menu menu, ol menu ul, ol ol dir, ol ol menu, ol ol ul, ol ul dir, ol ul menu, ol ul ul,
+ul dir dir, ul dir menu, ul dir ul, ul menu dir, ul menu menu, ul menu ul, ul ol dir, ul ol menu,
+ul ol ul, ul ul dir, ul ul menu, ul ul ul { list-style-type: square }
+dl, pre, listing, plaintext, xmp { margin: 1em 0 }
+dd     { margin-left: 40px }
+blockquote, figure { margin: 1em 40px }
+hr     { margin: .5em auto; border: 1px solid gray }
+u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
 center { text-align: center }
 b, strong { font-weight: bold }
 "#;

@@ -5,6 +5,7 @@
 mod cascade;
 mod computed;
 mod effects;
+mod hints;
 mod matching;
 mod properties;
 mod ua;
@@ -82,8 +83,8 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                 left = path.pop().zip(matcher.leave());
             }
             // Siblings with equal subjects share a style. That is right only as long as nothing but the
-            // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
-            // structural selectors, `style=` or presentational attributes has to compare those here too.
+            // parent and the subject decides it. Whatever adds attribute, sibling or structural selectors
+            // has to compare those here too.
             let twin = left.filter(|((_, s), _)| *s == subject);
             let twin = twin.and_then(|((n, _), marks)| Some((marks, tree.styles[n.index()].clone()?)));
             let (marks, style) = match twin {
@@ -94,7 +95,8 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                     let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
                     let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
-                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, in_flex, &mut style);
+                    let own = hints::own_declarations(&subject);
+                    cascade(&rules, &matcher.matched_rules(&hits), &own, ctx, &mut families, in_flex, &mut style);
                     (matcher.marks(&hits), Rc::new(style))
                 }
             };
@@ -1167,31 +1169,60 @@ mod tests {
         assert!(hits > 10_000, "{hits}");
     }
 
-    /// Siblings that differ only in another attribute share a style. If one of these starts to count,
-    /// the second <p> gets another style next to its twin than behind an element that is none.
+    /// The style of the last of two siblings, which another element may keep apart.
+    fn second(tag: &str, attrs: [&str; 2], between: &str) -> ComputedStyle {
+        let css = "p { width: 7px } b p { color: blue }";
+        let html = format!("<div><{tag} {}></{tag}>{between}<{tag} {}></{tag}></div>", attrs[0], attrs[1]);
+        let (doc, t) = style(&html, css);
+        let last = doc.last_child(find(&doc, "div")).unwrap();
+        assert_eq!(doc.tag_name(last), Some(tag), "{html}");
+        t.computed(last).clone()
+    }
+
+    /// If another attribute starts to count without being compared, the second <p> gets another style next
+    /// to its twin than behind an element that is none.
     #[test]
     fn a_shared_style_is_the_one_without_sharing() {
-        let css = "p { width: 7px } b p { color: blue }";
         for attr in [
             "style='color: red; display: inline'", "hidden", "align=center", "title=x", "lang=ko", "dir=rtl",
-            "data-x=1", "class=''", "id=x", "class=x", "",
+            "data-x=1", "class=''", "id=x", "class=x", "", "width=9", "type=square", "href=x", "color=red",
         ] {
-            let last = |between: &str| {
-                let (doc, t) = style(&format!("<p>a</p>{between}<p {attr}>b</p>"), css);
-                let mut n = doc.first_child(find(&doc, "body")).unwrap();
-                while let Some(next) = doc.next_sibling(n) {
-                    n = next;
-                }
-                assert_eq!(doc.tag_name(n), Some("p"));
-                t.computed(n).clone()
-            };
-            assert_eq!(last(""), last("<i></i>"), "{attr}");
+            for attrs in [["", attr], [attr, ""], [attr, attr]] {
+                assert_eq!(second("p", attrs, ""), second("p", attrs, "<i></i>"), "{attrs:?}");
+            }
+        }
+    }
+
+    /// The same for the attributes that count: next to a sibling without it, or with another value.
+    #[test]
+    fn siblings_with_other_attributes_do_not_share() {
+        for (tag, attrs) in [
+            ("p", ["style='width: 1px'", "style='width: 2px'"]),
+            ("img", ["width=1", "width=2"]),
+            ("img", ["height=1", "height=2"]),
+            ("img", ["border=1", "border=2"]),
+            ("img", ["hspace=1", "hspace=2"]),
+            ("img", ["vspace=1", "vspace=2"]),
+            ("img", ["align=left", "align=right"]),
+            ("p", ["align=center", "align=right"]),
+            ("font", ["color=red", "color=blue"]),
+            ("font", ["size=1", "size=2"]),
+            ("font", ["face=A", "face=B"]),
+            ("ul", ["type=circle", "type=square"]),
+            ("a", ["name=x", "href=x"]),
+        ] {
+            let [first, other] = attrs;
+            for attrs in [["", other], [first, other]] {
+                let style = second(tag, attrs, "");
+                assert_eq!(style, second(tag, attrs, "<i></i>"), "{tag} {attrs:?}");
+                assert_ne!(style, second(tag, ["", attrs[0]], ""), "{tag} {attrs:?}");
+            }
         }
     }
 
     #[test]
     fn equal_siblings_share_one_style() {
-        let (_, t) = style("<p>a</p>b<p>c</p><a>d</a><a>e</a>", "");
+        let (_, t) = style("<p style='width: 1px'>a</p>b<p style='width: 1px'>c</p><a href=1>d</a><a href=2>e</a>", "");
         let styles: Vec<&Rc<ComputedStyle>> = t.styles.iter().flatten().collect();
         // html, head, body and the four.
         assert_eq!(styles.len(), 7);

@@ -572,8 +572,12 @@ fn list_style_values() {
 
 #[test]
 fn ua_list_style_of_menu() {
-    let (doc, t) = style("<ol><li><menu><li>a</menu></ol>", "");
-    assert_eq!(t.computed(find(&doc, "menu")).list_style_type, ListStyleType::Disc);
+    let of_menu = |html: &str| {
+        let (doc, t) = style(html, "");
+        t.computed(find(&doc, "menu")).list_style_type
+    };
+    assert_eq!(of_menu("<menu><li>a</menu>"), ListStyleType::Disc);
+    assert_eq!(of_menu("<ol><li><menu><li>a</menu></ol>"), ListStyleType::Circle);
 }
 
 #[test]

@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use starfish_css::{Combinator, Compound, Selector, SelectorPart, Specificity};
 use starfish_dom::{Document, NodeId};
 
+use crate::hints;
+
 /// Whether `element` (an element node) matches `selector`.
 pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     let mut path = vec![element];
@@ -29,13 +31,17 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     hit
 }
 
-/// What selectors ask of an element, looked up once. Siblings with equal ones match the same.
+/// All of an element that decides its style, looked up once. Siblings with equal ones share a style.
 #[derive(PartialEq)]
 pub(crate) struct Subject<'a> {
-    tag: &'a str,
+    pub tag: &'a str,
     id: Option<&'a str>,
     /// Sorted, each once.
     classes: Vec<&'a str>,
+    /// The `style` attribute.
+    pub style: Option<&'a str>,
+    /// The presentational attributes that count on this element, with their values.
+    pub hints: Vec<(&'static str, &'a str)>,
 }
 
 impl<'a> Subject<'a> {
@@ -44,10 +50,13 @@ impl<'a> Subject<'a> {
         let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
         classes.sort();
         classes.dedup();
+        let tag = doc.tag_name(element).unwrap_or("");
         Subject {
-            tag: doc.tag_name(element).unwrap_or(""),
+            tag,
             id: doc.get_attribute(element, "id"),
             classes,
+            style: doc.get_attribute(element, "style"),
+            hints: hints::attributes(doc, element, tag),
         }
     }
 }
