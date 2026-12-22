@@ -3,7 +3,7 @@
 #
 #   tool/rattle.sh check [CRATE]    compile a crate and those below it (default: every crate)
 #   tool/rattle.sh build [-O3]      compile every crate, link the program and print its path, which differs with -O3
-#   tool/rattle.sh test [CRATE]     run a crate's #[test]s and its tests/*.rs, each test in its own process
+#   tool/rattle.sh test [CRATE]     run the #[test]s of a crate, its tests/*.rs and its src/bin/*.rs, each in its own process
 #
 # CRATE is a folder of crates/ (dom) or a package (starfish_dom).
 # These builds are --unproved, so nothing vouches for them: a compiler bug can corrupt memory even in safe code.
@@ -183,10 +183,10 @@ test_crate() {
   run_tests "$1" "$name" "$file" "$all"
 
   # As under cargo, these see the crate built without cfg(test).
-  for file in "crates/$1"/tests/*/main.rs; do
-    [ ! -e "$file" ] || die "$file: cargo runs it and this script does not; make it a file of tests/"
+  for file in "crates/$1"/{tests,src/bin}/*/main.rs; do
+    [ ! -e "$file" ] || die "$file: cargo runs it and this script does not; make it a file of the folder above"
   done
-  for file in "crates/$1"/tests/*.rs; do
+  for file in "crates/$1"/{tests,src/bin}/*.rs; do
     [ -e "$file" ] || continue
     [ "${at[$name]:-}" ] || compile_crate "$1"
     run_tests "$1" "$(basename "$file" .rs)" "$file" "$all $name"
