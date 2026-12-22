@@ -135,7 +135,7 @@ impl BoxTree {
     }
 
     /// The first box in pre-order styled by `node` that is not a `LineBox`
-    /// (those borrow their container's style ref). For tests.
+    /// (those are anonymous boxes of their container's element). For tests.
     pub fn box_for(&self, node: NodeId) -> Option<BoxId> {
         self.preorder().into_iter().find(|id| {
             let b = self.get(*id);
@@ -198,7 +198,10 @@ fn build_node(
                 Display::Inline | Display::InlineBlock => BoxKind::InlineBox,
             };
             let b = tree.push(LayoutBox::new(kind, BoxStyleRef::Node(id)));
-            let children = build_children(tree, doc, styled, id);
+            let mut children = build_children(tree, doc, styled, id);
+            if kind == BoxKind::BlockContainer {
+                children = wrap_anonymous_blocks(tree, children, id);
+            }
             tree.get_mut(b).children = children;
             Some(b)
         }
@@ -207,7 +210,7 @@ fn build_node(
 }
 
 /// Generate child boxes for an element, applying whitespace dropping between
-/// block siblings and the anonymous-block wrapping rule.
+/// block siblings.
 fn build_children(
     tree: &mut BoxTree,
     doc: &Document,
@@ -229,12 +232,23 @@ fn build_children(
                 continue;
             }
         }
-        if let Some(b) = build_node(tree, doc, styled, child, elem) {
+        let Some(b) = build_node(tree, doc, styled, child, elem) else {
+            continue;
+        };
+        // An inline box is split around the blocks in it (CSS 2.1 §9.2.1.1).
+        // Nested inline boxes were split before, so the blocks are its children.
+        // shortcut: its parts are left out, as nothing of an inline box but its
+        // text is laid out; make them when it has a border or a background.
+        let inner = tree.get(b);
+        let holds_block = |c: &BoxId| !tree.get(*c).is_inline_level();
+        if inner.kind == BoxKind::InlineBox && inner.children.iter().any(holds_block) {
+            // Moved: a copy at each level would take depth times blocks.
+            raw.append(&mut std::mem::take(&mut tree.get_mut(b).children));
+        } else {
             raw.push(b);
         }
     }
-
-    wrap_anonymous_blocks(tree, raw, elem)
+    raw
 }
 
 /// If children mix block- and inline-level boxes, wrap each maximal run of
@@ -276,6 +290,7 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
     let root = LayoutBox::new(BoxKind::BlockContainer, BoxStyleRef::Node(root_element));
     let mut tree = BoxTree::with_root(root);
     let children = build_children(&mut tree, doc, styled, root_element);
+    let children = wrap_anonymous_blocks(&mut tree, children, root_element);
     let root = tree.root();
     tree.get_mut(root).children = children;
     tree
@@ -303,6 +318,18 @@ mod tests {
         assert_eq!(collapse_ws("   "), " ");
         assert_eq!(collapse_ws(""), "");
         assert_eq!(collapse_ws("word"), "word");
+    }
+
+    #[test]
+    fn a_box_is_in_one_child_list_at_most() {
+        let html = format!("{}{}", "<span>".repeat(100), "a<p>b</p>".repeat(100));
+        let doc = starfish_html::parse(&html);
+        let styled = starfish_style::style_tree(&doc, &[]);
+        let html = doc.children(doc.root())[0];
+        let tree = build_box_tree(&doc, &styled, html);
+        let listed: usize = tree.boxes.iter().map(|b| b.children.len()).sum();
+        assert!(tree.preorder().len() > 400);
+        assert!(listed < tree.len(), "{listed} of {}", tree.len());
     }
 
     #[test]

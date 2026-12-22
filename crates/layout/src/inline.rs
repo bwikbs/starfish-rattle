@@ -21,12 +21,20 @@ pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     }
 }
 
+/// What a line of this style takes above its baseline, and below it. Above is the
+/// ascent and half the leading, in whole pixels as browsers do.
+fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
+    let line_height = used_line_height(style, lm);
+    let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
+    (above, line_height - above)
+}
+
 /// A word of the flattened inline run.
 struct Word {
     text: String,
     style: BoxStyleRef,
-    /// Whitespace was collapsed right before this word (false for the first).
-    space_before: bool,
+    /// The run whose collapsed whitespace is right before this word.
+    space_before: Option<BoxStyleRef>,
 }
 
 /// A word placed on a line.
@@ -47,31 +55,37 @@ struct PlacedWord {
 ///
 /// `pending_space` threads collapsed whitespace across run boundaries: a run's
 /// leading/trailing space sets it so the next word records the space, even
-/// though that word may live in a different run.
-// shortcut: a block inside an inline box is skipped, as in 31d09d3; split the
-// inline box around it when a page needs it.
-fn collect_words(tree: &BoxTree, id: BoxId, out: &mut Vec<Word>, pending_space: &mut bool) {
+/// though that word may live in a different run. Of spaces that meet, the first
+/// one stays (CSS Text 3 §4.1.1).
+fn collect_words(
+    tree: &BoxTree,
+    id: BoxId,
+    out: &mut Vec<Word>,
+    pending_space: &mut Option<BoxStyleRef>,
+) {
     for child in &tree.get(id).children {
         let child_box = tree.get(*child);
         match child_box.kind {
             BoxKind::TextRun => {
                 let text = child_box.text.as_deref().unwrap_or_default();
-                if text.starts_with(' ') {
-                    *pending_space = true;
+                if text.starts_with(' ') && pending_space.is_none() {
+                    *pending_space = Some(child_box.style);
                 }
                 for word in text.split(' ').filter(|w: &&str| !w.is_empty()) {
                     out.push(Word {
                         text: word.to_string(),
                         style: child_box.style,
-                        space_before: *pending_space,
+                        // Words inside a run are single-space separated.
+                        space_before: pending_space.replace(child_box.style),
                     });
-                    // Words inside a run are single-space separated.
-                    *pending_space = true;
                 }
-                // Otherwise the next run's first word abuts directly.
-                *pending_space = text.ends_with(' ');
+                if !text.ends_with(' ') {
+                    // The next run's first word abuts directly.
+                    *pending_space = None;
+                }
             }
             BoxKind::InlineBox => collect_words(tree, *child, out, pending_space),
+            // `build_children` leaves no block in an inline box.
             _ => {}
         }
     }
@@ -86,39 +100,46 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     styled: &StyledTree,
     m: &M,
 ) -> f32 {
-    let style = tree.get(container).style;
+    let element = tree.get(container).style.node();
     let origin = tree.get(container).dimensions.content;
     let avail = origin.width;
-    // Inherited, so an anonymous block has it from its element.
-    let align = styled
-        .get(style.node())
-        .map_or(TextAlign::Left, |s| s.text_align);
+    // What is read of it is inherited, so an anonymous block has its element's.
+    let inherited = style_of(styled, BoxStyleRef::Node(element));
+    let strut = extent(&inherited, &m.line_metrics(&FontQuery::of(&inherited)));
 
     let mut words: Vec<Word> = Vec::new();
-    collect_words(tree, container, &mut words, &mut false);
+    collect_words(tree, container, &mut words, &mut None);
+
+    let widths: Vec<f32> = words
+        .iter()
+        .map(|w| m.measure(&w.text, &FontQuery::of(&style_of(styled, w.style))))
+        .collect();
+    // A line breaks only at a space, so what has to fit is a word together with
+    // all that are joined to it.
+    let mut joined = widths.clone();
+    for i in (1..words.len()).rev() {
+        if words[i].space_before.is_none() {
+            joined[i - 1] += joined[i];
+        }
+    }
 
     // Greedy line breaking.
     let mut lines: Vec<Vec<PlacedWord>> = Vec::new();
     let mut cur: Vec<PlacedWord> = Vec::new();
     let mut cursor_x = 0.0f32;
-    for word in words {
+    for (i, word) in words.into_iter().enumerate() {
         let word_style = style_of(styled, word.style);
         let font = FontQuery::of(&word_style);
-        let width = m.measure(&word.text, &font);
-        let space = if word.space_before {
-            m.measure(" ", &font)
-        } else {
-            0.0
-        };
+        let width = widths[i];
+        let space = word.space_before.map_or(0.0, |run| {
+            m.measure(" ", &FontQuery::of(&style_of(styled, run)))
+        });
         let metrics = m.line_metrics(&font);
-        let line_height = used_line_height(&word_style, &metrics);
-        // The ascent and half the leading, in whole pixels as browsers do.
-        let leading = line_height - metrics.ascent - metrics.descent;
-        let above = metrics.ascent + (leading / 2.0).floor();
+        let (above, below) = extent(&word_style, &metrics);
 
         let x = if cur.is_empty() {
             0.0
-        } else if cursor_x + space + width <= avail + FITS {
+        } else if word.space_before.is_none() || cursor_x + space + joined[i] <= avail + FITS {
             cursor_x + space
         } else {
             lines.push(std::mem::take(&mut cur));
@@ -132,7 +153,7 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
             width,
             metrics,
             above,
-            below: line_height - above,
+            below,
         });
     }
     if !cur.is_empty() {
@@ -143,27 +164,22 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     let mut line_y = 0.0f32;
     let mut line_boxes: Vec<BoxId> = Vec::new();
     for line in lines {
-        // No line is empty, so both maxima are defined.
-        let baseline = line
-            .iter()
-            .map(|w| w.above)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let below = line
-            .iter()
-            .map(|w| w.below)
-            .fold(f32::NEG_INFINITY, f32::max);
+        // The strut: a line is at least as high as one in the container's font
+        // (CSS 2.1 §10.8.1).
+        let baseline = line.iter().map(|w| w.above).fold(strut.0, f32::max);
+        let below = line.iter().map(|w| w.below).fold(strut.1, f32::max);
         let height = baseline + below;
 
         let used_width = line.iter().map(|w| w.x + w.width).fold(0.0f32, f32::max);
         let slack = (avail - used_width).max(0.0);
-        let offset = match align {
+        let offset = match inherited.text_align {
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
             TextAlign::Left | TextAlign::Justify => 0.0,
         };
 
         let top = origin.y + line_y;
-        let mut line_box = LayoutBox::new(BoxKind::LineBox, style);
+        let mut line_box = LayoutBox::new(BoxKind::LineBox, BoxStyleRef::Anonymous(element));
         line_box.baseline = baseline;
         line_box.dimensions.content = Rect {
             x: origin.x,

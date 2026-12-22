@@ -6,7 +6,8 @@ use starfish_dom::Document;
 use starfish_html::parse;
 use starfish_layout::inline::used_line_height;
 use starfish_layout::{
-    BoxKind, BoxTree, DefaultMeasurer, FontQuery, LayoutBox, LineMetrics, TextMeasurer, layout,
+    BoxKind, BoxStyleRef, BoxTree, DefaultMeasurer, FontQuery, LayoutBox, LineMetrics,
+    TextMeasurer, layout,
 };
 use starfish_style::{ComputedStyle, LineHeight, StyledTree, style_tree};
 
@@ -259,6 +260,8 @@ fn mixed_font_sizes_share_a_baseline() {
     );
     let tree = layout(&doc, &t, 800.0, &Fixed);
     let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+    let p = by_id(&tree, &doc, "p").style.node();
+    assert_eq!(line.style, BoxStyleRef::Anonymous(p));
     // 16px: 16 above, 4 below. 32px: 32 + floor((31 - 40) / 2) = 27 and 4.
     assert_eq!(line.baseline, 27.0);
     assert_eq!(line.dimensions.content.height, 31.0);
@@ -267,6 +270,85 @@ fn mixed_font_sizes_share_a_baseline() {
     assert_eq!(y, [11.0, -5.0, 11.0]);
     let h: Vec<f32> = runs.iter().map(|r| r.dimensions.content.height).collect();
     assert_eq!(h, [20.0, 40.0, 20.0]);
+}
+
+#[test]
+fn a_line_is_as_high_as_one_in_the_font_of_its_container() {
+    let (doc, t) = build(
+        "<div id='d'><span>b</span><p>x</p></div>",
+        "body,p{margin:0} div{font-size:16px;line-height:30px} span{font-size:8px;line-height:10px}",
+    );
+    let tree = layout(&doc, &t, 800.0, &Fixed);
+    // Also in an anonymous block. 16 + floor((30 - 20) / 2) above the baseline.
+    let anon = kids(&tree, by_id(&tree, &doc, "d"))[0];
+    let line = kids(&tree, anon)[0];
+    assert_eq!(line.baseline, 21.0);
+    assert_eq!(line.dimensions.content.height, 30.0);
+    assert_eq!(kids(&tree, line)[0].dimensions.content.y, 13.0);
+}
+
+#[test]
+fn a_block_splits_the_inline_box_around_it() {
+    let (doc, t) = build(
+        "<div id='d'>a <a>b <i>c<div>block <b>d</b></div> e</i></a> f</div>",
+        "body{margin:0} body,a,b,i{font-size:16px}",
+    );
+    let tree = layout(&doc, &t, 800.0, &Fixed);
+    let d = by_id(&tree, &doc, "d");
+    // Each block as its words with where they are.
+    let words = |b: &LayoutBox| -> Vec<(String, f32, f32)> {
+        let runs = kids(&tree, b).into_iter().flat_map(|l| kids(&tree, l));
+        runs.map(|r| {
+            (
+                r.text.clone().unwrap(),
+                r.dimensions.content.x,
+                r.dimensions.content.y,
+            )
+        })
+        .collect()
+    };
+    let word = |t: &str, x: f32, y: f32| (t.to_string(), x, y);
+    let blocks = kids(&tree, d);
+    let kinds: Vec<BoxKind> = blocks.iter().map(|b| b.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            BoxKind::AnonymousBlock,
+            BoxKind::BlockContainer,
+            BoxKind::AnonymousBlock
+        ]
+    );
+    assert_eq!(
+        words(blocks[0]),
+        [
+            word("a", 0.0, 0.0),
+            word("b", 20.0, 0.0),
+            word("c", 40.0, 0.0)
+        ]
+    );
+    assert_eq!(
+        words(blocks[1]),
+        [word("block", 0.0, 20.0), word("d", 60.0, 20.0)]
+    );
+    assert_eq!(
+        words(blocks[2]),
+        [word("e", 0.0, 40.0), word("f", 20.0, 40.0)]
+    );
+}
+
+#[test]
+fn a_link_around_only_a_block_makes_no_other_line() {
+    let (doc, t) = build(
+        "<div id='d'> <a> <div>text</div> </a> </div><div id='e'>x</div>",
+        "body{margin:0}",
+    );
+    let tree = layout(&doc, &t, 800.0, &Fixed);
+    let runs = tree
+        .preorder()
+        .into_iter()
+        .filter_map(|b| tree.get(b).text.clone());
+    assert_eq!(runs.collect::<Vec<_>>(), ["text", "x"]);
+    assert_eq!(by_id(&tree, &doc, "d").dimensions.content.height, 20.0);
 }
 
 #[test]
@@ -290,6 +372,48 @@ fn whitespace_between_inline_boxes_is_a_space() {
         let tree = layout(&doc, &t, 800.0, &Fixed);
         let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
         assert_eq!(kids(&tree, line)[1].dimensions.content.x, 20.0, "{html}");
+    }
+}
+
+#[test]
+fn a_space_has_the_font_of_the_run_it_is_in() {
+    // `DefaultMeasurer`: 5 px per char in the paragraph, 10 px in `b`.
+    for (html, x) in [
+        ("a <b>b</b>", 10.0),
+        ("a<b> b</b>", 15.0),
+        ("<b>a </b>b", 20.0),
+        // Of two that meet the first stays.
+        ("a <b> b</b>", 10.0),
+        ("<b>a </b> b", 20.0),
+        ("<b>a </b> <b> b</b>", 20.0),
+    ] {
+        let (doc, t) = build(
+            &format!("<p id='p'>{html}</p>"),
+            "body,p{margin:0} p{font-size:10px} b{font-size:20px}",
+        );
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+        assert_eq!(kids(&tree, line)[1].dimensions.content.x, x, "{html}");
+    }
+}
+
+#[test]
+fn a_line_breaks_only_at_a_space() {
+    for (html, avail, want) in [
+        ("<b>aaaa</b>, bbbb", 40.0, vec!["aaaa,", "bbbb"]),
+        ("cc <b>aaaa</b>, bb", 70.0, vec!["cc", "aaaa,", "bb"]),
+        ("cc <b>aaaa</b>, bb", 80.0, vec!["ccaaaa,", "bb"]),
+        ("c <b>a</b><i>a</i><b>a</b> b", 40.0, vec!["c", "aaa", "b"]),
+        ("c <b>a</b><i>a</i><b>a</b> b", 50.0, vec!["caaa", "b"]),
+    ] {
+        let (doc, t) = build(&format!("<p id='p'>{html}</p>"), "body,p{margin:0}");
+        let tree = layout(&doc, &t, avail, &Fixed);
+        let lines = kids(&tree, by_id(&tree, &doc, "p"));
+        let text = |l: &&LayoutBox| -> String {
+            let runs = kids(&tree, l).into_iter();
+            runs.map(|r| r.text.clone().unwrap()).collect()
+        };
+        assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), want, "{html}");
     }
 }
 
