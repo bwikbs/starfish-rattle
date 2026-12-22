@@ -159,7 +159,7 @@ starfish-rattle/
 
 - [ ] ⚙ 외부 크레이트. `[dependencies]`에는 `path = "../x"`뿐이다.
 - [ ] ⚙ `unsafe`, `extern "C"`, `static mut`, `union`, `asm!`, `core::arch`, `include_bytes!`, proc macro, `build.rs`, `std::process::Command`, `std::env::set_var`.
-- [ ] ⚙ `dyn`, `Rc`, `Arc`, `RefCell`, `Cell`, `thread_local!`, `OnceLock`, `LazyLock`. 구조체 필드에 클로저를 담지 않는다. 다형성은 제네릭 인자나 `enum`으로.
+- [ ] ⚙ `dyn`, `Arc`, `RefCell`, `Cell`, `thread_local!`, `OnceLock`, `LazyLock`. 구조체 필드에 클로저를 담지 않는다. 다형성은 제네릭 인자나 `enum`으로.
 - [ ] ⚙ `HashMap`, `HashSet`: 순회 순서가 rustc와 다르다(시드 고정 hasher). `NodeId`·`BoxId`가 키면 `Vec` 색인, 그 밖에는 정렬된 `Vec`나 `BTreeMap`.
 - [ ] ⚙ `cfg(test)` 말고 다른 `cfg`. Rattle은 모르는 조건을 false로 보고 코드를 조용히 지운다.
 - [ ] ⚙ `std::vec`, `std::slice`, `std::alloc`, `std::io`, `std::fs`, `std::os`의 glob import(`use std::io::*`). 검사 없는 함수가 내 함수 대신 잡힌다. `SliceIndex`를 스코프에 두지 않는다.
@@ -499,7 +499,8 @@ pub struct ComputedStyle {
     pub font_weight: FontWeight,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
-    pub font_family: Vec<String>,
+    /// 상속이 목록을 복사하지 않도록 공유한다. `Rc`를 쓰는 곳은 여기뿐이다.
+    pub font_family: Rc<Vec<String>>,
 }
 
 impl ComputedStyle {
@@ -932,7 +933,7 @@ impl TextMeasurer for FontMeasurer<'_> {
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics;
 }
 
-/// 전위 순서로 박스마다 배경 → 테두리(4변) → 텍스트. 맨 앞에 캔버스 배경
+/// 전위 순서로 모든 박스의 배경 → 테두리(4변), 그 뒤에 전위 순서로 모든 텍스트(CSS 2 부록 E). 맨 앞에 캔버스 배경
 /// (`canvas` = 픽셀 버퍼의 (폭, 높이)).
 pub fn build_display_list(tree: &BoxTree, doc: &Document, styled: &StyledTree, fonts: &FontDb, canvas: (f32, f32)) -> Vec<PaintCmd>;
 
@@ -1253,7 +1254,7 @@ starfish_dom = { path = "../dom" }
 |---|---|
 | `include_bytes!\|static mut\|\bunion\b\|asm!\|core::arch\|extern "C"\|proc_macro\|std::process::Command\|set_var` | 방언에 없다 |
 | `\bunsafe\b` | 손 증명이 필요해진다 |
-| `\bdyn\b\|\bRc<\|\bArc<\|RefCell\|\bCell<\|thread_local!\|OnceLock\|LazyLock` | M1 금지 |
+| `\bdyn\b\|\bArc<\|RefCell\|\bCell<\|thread_local!\|OnceLock\|LazyLock` | M1 금지 |
 | `HashMap\|HashSet` | 순회 순서 |
 | `use std::(vec\|slice\|alloc\|io\|fs\|os)(::\w+)*::\*` | 검사 없는 함수가 잡힌다 |
 | `#!?\[cfg` 가운데 `cfg(test)`가 아닌 것 | 조용히 지워진다 |

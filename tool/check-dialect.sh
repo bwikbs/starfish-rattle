@@ -26,7 +26,7 @@ forbid() {
 
 forbid 'not in the dialect' 'include_bytes!|static mut|\bunion\b|asm!|core::arch|extern "C"|proc_macro|std::process::Command|set_var'
 forbid 'needs a proof by hand' '\bunsafe\b'
-forbid 'not in M1' '\bdyn\b|\bRc<|\bArc<|RefCell|\bCell<|thread_local!|OnceLock|LazyLock'
+forbid 'not in M1' '\bdyn\b|\bArc<|RefCell|\bCell<|thread_local!|OnceLock|LazyLock'
 forbid 'iteration order differs' 'HashMap|HashSet'
 forbid 'a glob import takes in unchecked functions' 'use std::(vec|slice|alloc|io|fs|os)(::\w+)*::\*'
 forbid 'Rattle silently drops the code' '#!?\[cfg|\bcfg!' '#\[cfg\(test\)\]'
