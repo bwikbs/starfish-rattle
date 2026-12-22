@@ -1,10 +1,10 @@
 #!/bin/bash
 # tool/gate-m2.sh [NAME..]
 # Draws pages of m2-pages.txt (default: all) and checks each picture against its golden, by the criterion in that file,
-# and each display list against starfish-rs's. A page passes with both.
+# and each display list against starfish-rs's. A page passes with both, each within $TEST_SECONDS (60).
 # It builds with cargo, or takes the program $STARFISH. What failed is left in out/gate-m2: NAME.png, NAME.ppm (the
 # differing pixels in red) and NAME-display.txt.
-# Exit code: 0 all pass, 1 some fail, 2 bad arguments.
+# Exit code: 0 all pass, 1 some fail, 2 bad arguments or no page to draw.
 set -euo pipefail
 [[ ${1:-} != -* ]] || { sed -n '2s/^# /usage: /p' "$0" >&2; exit 2; }
 [ -z "${STARFISH:-}" ] || STARFISH=$(realpath -e "$STARFISH")
@@ -19,6 +19,18 @@ out=out/gate-m2
 rm -rf "$out"
 mkdir -p "$out"
 
+# run ARGUMENT..: the program, with its output in $out/stdout. Prints why it fails.
+run() {
+  local code=0
+  timeout "${TEST_SECONDS:-60}" "$STARFISH" "$@" > "$out/stdout" 2> "$out/log" || code=$?
+  case $code in
+    0) return 0 ;;
+    124) echo "  $1: it took more than ${TEST_SECONDS:-60} seconds" ;;
+    *) echo "  $1: exit $code: $(tail -n 1 "$out/log")" ;;
+  esac
+  return 1
+}
+
 # check NAME HTML WIDTH FROM [CRITERION..]: prints why it fails.
 check() {
   local name=$1 html=$2 width=$3 from=$4 golden=tests/golden/m2/$1.png vector=tests/vectors/m2/$1-display.txt code=0
@@ -29,18 +41,15 @@ check() {
   [ -s "$golden" ] || { echo "  there is no $golden"; return 0; }
   [ -z "$vector" ] || [ -s "$vector" ] || { echo "  there is no $vector"; return 0; }
 
-  if ! "$STARFISH" render "$html" --width "$width" -o "$out/$name.png" > "$out/log" 2>&1; then
-    echo "  render: $(tail -n 1 "$out/log")"
-    return 0
-  fi
+  run render "$html" --width "$width" -o "$out/$name.png" || return 0
   # Another size than the golden's leaves no picture of the difference.
   python3 tool/pngdiff.py "$out/$name.png" "$golden" "$@" --write-diff "$out/$name.ppm" > "$out/log" 2>&1 || code=$?
   [ $code = 0 ] || { echo "  picture, by pngdiff.py:"; sed 's/^/    /' "$out/log"; }
 
   [ "$vector" ] || return 0
-  if ! "$STARFISH" dump display "$html" --width "$width" > "$out/$name-display.txt" 2> "$out/log"; then
-    echo "  display list: $(tail -n 1 "$out/log")"
-  elif ! diff <(grep -v '^#' "$vector") <(grep -v '^#' "$out/$name-display.txt") > "$out/log"; then
+  run dump display "$html" --width "$width" || return 0
+  mv "$out/stdout" "$out/$name-display.txt"
+  if ! diff <(grep -v '^#' "$vector") <(grep -v '^#' "$out/$name-display.txt") > "$out/log"; then
     echo "  display list: $(grep -c '^[<>]' "$out/log") lines differ (< starfish-rs, > ours); the first are"
     grep '^[<>]' "$out/log" | head -n 4 | cut -c 1-160 | sed 's/^/    /'
   fi
@@ -48,6 +57,7 @@ check() {
 
 names=("$@")
 [ $# != 0 ] || mapfile -t names < <(awk '!/^#/ && $5 != "skip" { print $1 }' tool/m2-pages.txt)
+[ ${#names[@]} != 0 ] || { echo "error: no page in tool/m2-pages.txt" >&2; exit 2; }
 passed=0
 for name in "${names[@]}"; do
   line=$(grep "^$name " tool/m2-pages.txt) || { echo "error: no page $name in tool/m2-pages.txt" >&2; exit 2; }

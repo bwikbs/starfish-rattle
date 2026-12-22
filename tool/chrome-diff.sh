@@ -12,11 +12,14 @@ write=
 starfish=$(realpath -m "${STARFISH:-${CARGO_TARGET_DIR:-$(dirname "$0")/../target}/release/starfish}")
 cd "$(dirname "$(realpath "$0")")/.."
 
+chrome=${CHROME:-google-chrome}
+command -v "$chrome" > /dev/null || { echo "error: there is no $chrome; set CHROME to the program" >&2; exit 1; }
+
 out=$PWD/out/chrome-diff
 mkdir -p "$out"
 
 chrome() {
-  "${CHROME:-google-chrome}" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+  "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
     --force-color-profile=srgb --no-first-run --disable-background-networking --allow-file-access-from-files \
     --user-data-dir="$out/profile" "$@" 2> "$out/chrome.log"
 }
@@ -51,6 +54,7 @@ for wanted; do
   if [ "$write" ]; then
     [ "$from" = chrome ] || { echo "error: the golden of $name is not from Chrome" >&2; exit 2; }
     height=$(page_height "$html" "$width")
+    [ "$height" ] || { echo "FAIL $name: Chrome did not tell its height; see $out/chrome.log"; failed=1; continue; }
   else
     height=$(python3 -c 'import struct, sys; print(struct.unpack(">I", open(sys.argv[1], "rb").read(24)[20:])[0])' "$golden")
   fi
