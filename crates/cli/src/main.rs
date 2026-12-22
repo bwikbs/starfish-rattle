@@ -1,5 +1,156 @@
+// Ported from starfish-rs crates/cli/src/main.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
+//! The `starfish` command: renders an HTML file to a PNG, or prints a stage of the pipeline.
+
+use std::io::Write;
 use std::process::ExitCode;
 
+use starfish_engine::{DumpStage, MAX_DIMENSION, dump, encode_png, load_fonts, render};
+use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_REGULAR_PATH};
+
 fn main() -> ExitCode {
-    todo!()
+    match run(std::env::args().skip(1).collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("starfish: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+const USAGE: &str = "\
+usage: starfish render <input.html> -o <out.png> [--width N] [--font PATH] [--font-bold PATH]
+       starfish dump <dom|style|layout|display> <input.html> [--width N] [--font PATH] [--font-bold PATH]";
+
+fn run(args: Vec<String>) -> Result<(), String> {
+    let mut iter = args.into_iter();
+
+    let stage = match iter.next().as_deref() {
+        Some("render") => None,
+        Some("dump") => Some(match iter.next().as_deref() {
+            Some("dom") => DumpStage::Dom,
+            Some("style") => DumpStage::Style,
+            Some("layout") => DumpStage::Layout,
+            Some("display") => DumpStage::Display,
+            Some(other) => return Err(format!("unknown stage '{other}'\n{USAGE}")),
+            None => return Err(format!("missing stage\n{USAGE}")),
+        }),
+        Some(other) => return Err(format!("unknown command '{other}'\n{USAGE}")),
+        None => return Err(format!("missing command\n{USAGE}")),
+    };
+
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut width: u32 = 800;
+    let mut font = DEFAULT_REGULAR_PATH.to_string();
+    let mut font_bold: Option<String> = None;
+
+    while let Some(arg) = iter.next() {
+        let mut value = || iter.next().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
+        match arg.as_str() {
+            "-o" | "--output" if stage.is_none() => output = Some(value()?),
+            "--width" => width = parse_width(&value()?)?,
+            "--font" => font = value()?,
+            "--font-bold" => font_bold = Some(value()?),
+            flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'\n{USAGE}")),
+            positional => {
+                if input.is_some() {
+                    return Err(format!("unexpected argument '{positional}'\n{USAGE}"));
+                }
+                input = Some(positional.to_string());
+            }
+        }
+    }
+
+    let input = input.ok_or_else(|| format!("missing <input.html>\n{USAGE}"))?;
+    if stage.is_none() && output.is_none() {
+        return Err(format!("missing -o <out.png>\n{USAGE}"));
+    }
+
+    let html = std::fs::read_to_string(&input).map_err(|e| format!("reading {input}: {e}"))?;
+    if let Some(path) = &font_bold {
+        // `load_fonts` does without a bold face, which is wrong for one that was asked for.
+        std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?;
+    }
+    let fonts = load_fonts(&font, Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)))?;
+
+    if let Some(stage) = stage {
+        return print(&dump(stage, &html, None, width as f32, &fonts));
+    }
+    let output = output.unwrap_or_default();
+    let pixmap = render(&html, None, width as f32, &fonts);
+    std::fs::write(&output, encode_png(&pixmap)).map_err(|e| format!("writing {output}: {e}"))?;
+    print(&format!("wrote {output} ({}x{})\n", pixmap.width(), pixmap.height()))
+}
+
+fn parse_width(value: &str) -> Result<u32, String> {
+    match value.parse() {
+        Ok(width) if (1..=MAX_DIMENSION).contains(&width) => Ok(width),
+        _ => Err(format!("invalid --width '{value}': it must be a whole number from 1 to {MAX_DIMENSION}")),
+    }
+}
+
+/// Not `print!`, which panics if stdout is a full disk or a closed pipe.
+fn print(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout();
+    out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("writing stdout: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/demo.html");
+
+    fn error(args: &[&str]) -> String {
+        run(args.iter().map(|a| a.to_string()).collect()).expect_err("must fail")
+    }
+
+    #[test]
+    fn bad_arguments_are_errors() {
+        let cases: [(&[&str], &str); 10] = [
+            (&[], "missing command\nusage: "),
+            (&["paint"], "unknown command 'paint'\nusage: "),
+            (&["dump"], "missing stage\nusage: "),
+            (&["dump", "css", "a.html"], "unknown stage 'css'\nusage: "),
+            (&["render", "-o", "a.png"], "missing <input.html>\nusage: "),
+            (&["render", "a.html"], "missing -o <out.png>\nusage: "),
+            (&["render", "a.html", "-o"], "-o needs a value\nusage: "),
+            (&["render", "a.html", "b.html"], "unexpected argument 'b.html'\nusage: "),
+            (&["render", "a.html", "--height", "3"], "unknown flag '--height'\nusage: "),
+            (&["dump", "dom", "a.html", "-o", "x"], "unknown flag '-o'\nusage: "),
+        ];
+        for (args, start) in cases {
+            let message = error(args);
+            assert!(message.starts_with(start), "{args:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_width_is_a_whole_number_in_range() {
+        assert_eq!(parse_width("1"), Ok(1));
+        assert_eq!(parse_width("20000"), Ok(20_000));
+        for bad in ["0", "-1", "NaN", "inf", "20001", "99999999999999999999", "80.5", "1e3", ""] {
+            let message = parse_width(bad).unwrap_err();
+            assert!(message.starts_with(&format!("invalid --width '{bad}'")), "{message}");
+        }
+    }
+
+    #[test]
+    fn unusable_files_are_errors() {
+        let folder = env!("CARGO_MANIFEST_DIR");
+        for input in ["/nonexistent.html", folder, DEFAULT_REGULAR_PATH] {
+            // The last one is not UTF-8.
+            let message = error(&["dump", "dom", input]);
+            assert!(message.starts_with(&format!("reading {input}: ")), "{message}");
+        }
+        for flag in ["--font", "--font-bold"] {
+            for path in ["/nonexistent.ttf", folder] {
+                let message = error(&["dump", "dom", DEMO, flag, path]);
+                assert!(message.starts_with(&format!("reading font {path}: ")), "{message}");
+            }
+            assert!(error(&["dump", "dom", DEMO, flag, DEMO]).starts_with("unusable font "));
+        }
+        let message = error(&["render", DEMO, "-o", "/nonexistent/out.png"]);
+        assert!(message.starts_with("writing /nonexistent/out.png: "), "{message}");
+    }
 }
