@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn every_entry_is_found() {
         let mut last = "";
-        let mut count = 0;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for entry in NAMED.split(is_blank) {
             let (name, value) = entry.split_once('=').unwrap();
             assert!(last < name, "{last} {name}");
@@ -352,9 +352,17 @@ mod tests {
             }
             assert_eq!(hex, value, "{name}");
             last = name;
-            count += 1;
+            for b in format!(
+                "{name}={first}{}\n",
+                second.map_or(String::new(), String::from)
+            )
+            .bytes()
+            {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
         }
-        assert_eq!(count, 2125);
+        // FNV-1a of entities.json, written as the lines above: all names and values are right.
+        assert_eq!(hash, 0xcd1d_75ac_2486_0a60);
         for name in WITHOUT_SEMICOLON {
             assert!(named(name).is_some(), "{name}");
             assert!((2..=6).contains(&name.len()), "{name}");

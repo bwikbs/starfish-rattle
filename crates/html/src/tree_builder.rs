@@ -33,7 +33,15 @@ fn is_void(name: &str) -> bool {
 fn is_head_element(name: &str) -> bool {
     matches!(
         name,
-        "base" | "basefont" | "bgsound" | "link" | "meta" | "title" | "style" | "script"
+        "base"
+            | "basefont"
+            | "bgsound"
+            | "link"
+            | "meta"
+            | "noframes"
+            | "title"
+            | "style"
+            | "script"
     )
 }
 
@@ -185,6 +193,8 @@ struct TreeBuilder {
     /// The head was re-opened for a late head element (`</head><style>`) whose
     /// content is still being read; closing it returns to AfterHead.
     head_reopened: bool,
+    /// Whether there was an `<svg>`. Without one, `in_svg` has nothing to look for.
+    has_svg: bool,
 }
 
 impl TreeBuilder {
@@ -195,6 +205,7 @@ impl TreeBuilder {
             mode: Mode::Initial,
             head: None,
             head_reopened: false,
+            has_svg: false,
         }
     }
 
@@ -462,6 +473,9 @@ impl TreeBuilder {
     /// Whether the next tag is in SVG, and not in HTML inside of it.
     // shortcut: MathML is read as HTML; upgrade when elements have a namespace.
     fn in_svg(&self) -> bool {
+        if !self.has_svg {
+            return false;
+        }
         for &n in self.open.iter().rev() {
             match self.doc.tag_name(n) {
                 Some("svg") => return true,
@@ -510,6 +524,7 @@ impl TreeBuilder {
                 self_closing,
             } => {
                 self.auto_close_for(&name);
+                self.has_svg |= name == "svg";
                 if is_void(&name) || self_closing && name == "svg" {
                     self.insert_element(&name, attrs);
                 } else {
@@ -523,7 +538,7 @@ impl TreeBuilder {
                 "br" => {
                     self.insert_element("br", Vec::new());
                 }
-                "p" if !self.p_in_button_scope() => {
+                "p" if !self.in_scope("p", true) => {
                     self.insert_element("p", Vec::new());
                 }
                 _ => self.close_element(&name),
@@ -610,8 +625,16 @@ impl TreeBuilder {
             "dt" | "dd" => self.close_item(&["dt", "dd"]),
             _ => {}
         }
-        if CLOSES_P.contains(&name) && self.p_in_button_scope() {
+        if CLOSES_P.contains(&name) && self.in_scope("p", true) {
             self.close_element("p");
+        }
+        // The end tags of the parts of a ruby can be left out. An `<rtc>` holds `<rt>` and `<rp>`.
+        if matches!(name, "rb" | "rtc" | "rp" | "rt") && self.in_scope("ruby", false) {
+            self.close_implied(if matches!(name, "rp" | "rt") {
+                "rtc"
+            } else {
+                ""
+            });
         }
         if name == "option" && self.open_has("option") {
             self.close_element("option");
@@ -641,16 +664,28 @@ impl TreeBuilder {
         }
     }
 
-    /// Whether an open `<p>` is in button scope (HTML 13.2.4.2).
-    fn p_in_button_scope(&self) -> bool {
+    /// Pop the elements that need no end tag (HTML 13.2.6.3), up to one named `except`.
+    fn close_implied(&mut self, except: &str) {
+        while let Some(
+            tag @ ("dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc"),
+        ) = self.doc.tag_name(self.current())
+            && tag != except
+        {
+            self.open.pop();
+        }
+    }
+
+    /// Whether an open `name` is in scope or in button scope (HTML 13.2.4.2).
+    fn in_scope(&self, name: &str, button: bool) -> bool {
         let mut holds_html = false;
         for &n in self.open.iter().rev() {
             match self.doc.tag_name(n) {
-                Some("p") => return true,
+                Some(tag) if tag == name => return true,
+                Some("button") if button => return false,
                 Some("svg") if holds_html => return false,
                 Some(tag) if holds_html_in_svg(tag) => holds_html = true,
                 Some(
-                    "applet" | "button" | "caption" | "html" | "marquee" | "object" | "table"
+                    "applet" | "caption" | "html" | "marquee" | "object" | "select" | "table"
                     | "td" | "template" | "th",
                 ) => return false,
                 _ => {}

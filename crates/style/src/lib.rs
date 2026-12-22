@@ -548,6 +548,35 @@ mod tests {
     }
 
     #[test]
+    fn hidden_elements_hold_only_what_they_should() {
+        // HTML with the end tags left out that may be, and what is raw text in Chrome.
+        for (html, want) in [
+            ("<p>a<ruby>K<rp>(<rt>kan<rp>)</ruby>b", "aKkanb"),
+            ("<ruby>K<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>b", "Kkanb"),
+            ("<ruby>K<rtc>c<rp>(<rt>kan<rp>)<rb>L</ruby>b", "KckanLb"),
+            ("<datalist><option>x<option>y</datalist>b", "b"),
+            ("<template><p>x<li>y</template>b", "b"),
+            ("a<noframes><!-- <title></noframes>b", "ab"),
+            ("a<noembed><style></noembed>b", "ab"),
+            ("<svg><title>x</svg>b", "b"),
+            ("<svg><style>x</svg>b", "b"),
+        ] {
+            let (doc, t) = style(html, "");
+            let mut shown = String::new();
+            let mut stack = vec![doc.root()];
+            while let Some(n) = stack.pop() {
+                if let NodeKind::Text(text) = doc.kind(n) {
+                    shown.push_str(text);
+                }
+                if t.get(n).is_none_or(|s| s.display != Display::None) {
+                    stack.extend(doc.children(n).into_iter().rev());
+                }
+            }
+            assert_eq!(shown, want, "{html}");
+        }
+    }
+
+    #[test]
     fn ua_center() {
         let (doc, t) = style("<center><p>x</p></center>", "");
         assert_eq!(t.computed(find(&doc, "p")).text_align, TextAlign::Center);

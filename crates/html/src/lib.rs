@@ -595,12 +595,15 @@ mod tests {
             ("<svg></br>", false),
             ("<svg><font>", true),
             ("<svg><font color=red>", false),
+            ("<svg><font x face=a>", false),
+            ("<svg><font size=1>", false),
             ("<div><svg></div>", false),
             ("<svg></div>", true),
             // HTML inside of SVG, and SVG in that.
             ("<svg><foreignObject>", false),
             ("<svg><desc>", false),
             ("<svg><title></title>", true),
+            ("<svg><title/>", true),
             ("<svg><foreignObject><p></p>", false),
             ("<svg><foreignObject></foreignObject>", true),
             ("<svg><foreignObject><p><svg>", true),
@@ -609,6 +612,175 @@ mod tests {
             let has_q = doc.serialize(doc.root()).contains("(element q");
             assert_eq!(has_q, in_svg, "{before}");
         }
+    }
+
+    #[test]
+    fn title_in_svg_holds_html() {
+        // In SVG it is read like any element, so `</svg>` ends it too.
+        assert_body(
+            "<svg><title>a<i>b</i>&lt;<style><g></style></title><g/></svg>c<svg><title>d</svg>e",
+            "(element body
+      (element svg
+        (element title
+          \"a\"
+          (element i
+            \"b\")
+          \"<\"
+          (element style
+            \"<g>\"))
+        (element g))
+      \"c\"
+      (element svg
+        (element title
+          \"d\"))
+      \"e\")",
+        );
+    }
+
+    #[test]
+    fn style_in_svg_is_no_raw_text() {
+        assert_body(
+            "<svg><style>a&gt;b<g/><![CDATA[<c>&gt;]]]><![CDATA[]]>d</style><style>e</svg>f<![CDATA[g]]>",
+            "(element body
+      (element svg
+        (element style
+          \"a>b\"
+          (element g)
+          \"<c>&gt;]d\")
+        (element style
+          \"e\"))
+      \"f\"
+      (comment \"[CDATA[g]]\"))",
+        );
+        assert_body(
+            "<svg><![CDATA[a</svg>",
+            "(element body\n      (element svg\n        \"a</svg>\"))",
+        );
+        // Many of them must not recurse.
+        let html = format!("<svg>{}x", "<![CDATA[]]></>".repeat(200_000));
+        assert_body(&html, "(element body\n      (element svg\n        \"x\"))");
+    }
+
+    #[test]
+    fn every_tag_that_ends_svg() {
+        // HTML 13.2.6.5, all but `font`.
+        for tag in [
+            "b",
+            "big",
+            "blockquote",
+            "body",
+            "br",
+            "center",
+            "code",
+            "dd",
+            "div",
+            "dl",
+            "dt",
+            "em",
+            "embed",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "head",
+            "hr",
+            "i",
+            "img",
+            "li",
+            "listing",
+            "menu",
+            "meta",
+            "nobr",
+            "ol",
+            "p",
+            "pre",
+            "ruby",
+            "s",
+            "small",
+            "span",
+            "strike",
+            "strong",
+            "sub",
+            "sup",
+            "table",
+            "tt",
+            "u",
+            "ul",
+            "var",
+        ] {
+            let tree = shape(&format!("<svg><{tag}><q>"));
+            assert!(tree.contains("(element svg)"), "{tag}: {tree}");
+        }
+        for tag in ["a", "image", "link", "q", "style", "title", "vars"] {
+            let tree = shape(&format!("<svg><{tag}/></svg>"));
+            assert!(
+                tree.contains(&format!("(element svg\n        (element {tag}))")),
+                "{tag}: {tree}"
+            );
+        }
+    }
+
+    #[test]
+    fn ruby_without_end_tags() {
+        assert_body(
+            "<p>a<ruby>K<rp>(<rt>kan<rp>)</ruby>b",
+            "(element body
+      (element p
+        \"a\"
+        (element ruby
+          \"K\"
+          (element rp
+            \"(\")
+          (element rt
+            \"kan\")
+          (element rp
+            \")\"))
+        \"b\"))",
+        );
+        // An <rtc> holds <rt> and <rp>, and ends at the next <rb> or <rtc>.
+        assert_body(
+            "<ruby><rb>a<rb>b<rtc><rt>c<p><rt>d<rtc>e<rb>f",
+            "(element body
+      (element ruby
+        (element rb
+          \"a\")
+        (element rb
+          \"b\")
+        (element rtc
+          (element rt
+            \"c\"
+            (element p))
+          (element rt
+            \"d\"))
+        (element rtc
+          \"e\")
+        (element rb
+          \"f\")))",
+        );
+        // What needs an end tag keeps the <rp> open, and so does a ruby that is out of scope.
+        assert_body(
+            "<ruby><rp><b><rt>",
+            "(element body
+      (element ruby
+        (element rp
+          (element b
+            (element rt)))))",
+        );
+        for outside in ["", "<ruby><select>", "<ruby><table><td>"] {
+            let tree = shape(&format!("{outside}<rt><rp>"));
+            let rt = tree.split("(element rt\n").nth(1).unwrap();
+            assert!(rt.trim_start().starts_with("(element rp)"), "{tree}");
+        }
+    }
+
+    #[test]
+    fn noframes_in_the_head() {
+        assert_eq!(
+            shape("<noframes><body></noframes><title>t</title>x"),
+            "(document\n  (element html\n    (element head\n      (element noframes\n        \"<body>\")\n      (element title\n        \"t\"))\n    (element body\n      \"x\")))"
+        );
     }
 
     #[test]
