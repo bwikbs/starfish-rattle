@@ -21,17 +21,35 @@ pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb) -> 
                 let baseline = origin.1 + ascent;
                 let mut pen_x = origin.0;
                 for g in fonts.shape(text, weight.0, *font_size) {
-                    let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
-                    let gx = (pen_x + g.x_offset + bmp.left as f32).round() as i32;
                     // `y_offset` points up and the page's y points down.
-                    let gy = (baseline - g.y_offset - bmp.top as f32).round() as i32;
-                    pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
+                    let at = (pen_x + g.x_offset, baseline - g.y_offset);
+                    let seen = fonts
+                        .glyph_box(g.face, g.glyph_id, *font_size)
+                        .is_some_and(|b| !is_off_page(b, at, width, height));
+                    if seen {
+                        let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
+                        let gx = (at.0 + bmp.left as f32).round() as i32;
+                        let gy = (at.1 - bmp.top as f32).round() as i32;
+                        pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
+                    }
                     pen_x += g.x_advance;
                 }
             }
         }
     }
     pixmap
+}
+
+/// Whether a glyph with this `FontDb::glyph_box` cannot have a pixel on the page when its pen is at `at`.
+/// Never true if `at` is not finite.
+fn is_off_page([left, bottom, right, top]: [f32; 4], at: (f32, f32), width: u32, height: u32) -> bool {
+    // Rounding to whole pixels moves a mask by less than 3, and `f32` is less exact far from 0.
+    let slack = |at: f32, a: f32, b: f32| 3.0 + (at.abs() + a.abs() + b.abs()) * 1e-6;
+    let (dx, dy) = (slack(at.0, left, right), slack(at.1, bottom, top));
+    at.0 + right + dx < 0.0
+        || at.0 + left - dx > width as f32
+        || at.1 - bottom + dy < 0.0
+        || at.1 - top - dy > height as f32
 }
 
 fn rgba8(c: Rgba) -> [u8; 4] {
@@ -96,6 +114,31 @@ mod tests {
                 let cov = if inside { l.coverage[(y - top) as usize * l.width + (x - left) as usize] } else { 0 };
                 assert_eq!(pm.pixel(x, y) != WHITE, cov != 0, "at {x},{y}");
             }
+        }
+    }
+
+    #[test]
+    fn only_glyphs_off_the_page_are_left_out() {
+        let fonts = fonts();
+        for (text, size) in [("g", 16.0), ("\u{c9}", 40.0), ("/", 7.3)] {
+            let g = fonts.shape(text, 400, size)[0];
+            let b = fonts.glyph_box(g.face, g.glyph_id, size).unwrap();
+            let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, size);
+            for step in -300..400 {
+                let at = step as f32 * 0.3;
+                for pen in [(at, 20.0), (5.0, at)] {
+                    let x = (pen.0 + bmp.left as f32).round() as i32;
+                    let y = (pen.1 - bmp.top as f32).round() as i32;
+                    // How far the mask is from a page of 30 by 24 px.
+                    let far = (x - 30).max(-x - bmp.width as i32).max(y - 24).max(-y - bmp.height as i32);
+                    let off = is_off_page(b, pen, 30, 24);
+                    assert!(!off || far >= 0, "{text} at {pen:?} is on the page");
+                    assert!(off || far < 6, "{text} at {pen:?} is off the page");
+                }
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!is_off_page([0.0, 0.0, 9.0, 9.0], (bad, 5.0), 30, 24));
         }
     }
 
