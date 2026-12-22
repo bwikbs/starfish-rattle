@@ -233,6 +233,10 @@ impl<'a> Parser<'a> {
             if !blank {
                 out.push_str(self.text(t));
             }
+            // These come from before a newline, and only a newline keeps them what they are.
+            if matches!(t.tok, Token::Delim('\\' | '"' | '\'')) {
+                out.push('\n');
+            }
             end = Some(t.end);
         }
         out
