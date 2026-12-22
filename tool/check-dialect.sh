@@ -13,25 +13,32 @@ found=0
 
 # forbid REASON REGEX [REGEX OF WHAT IS FINE]
 forbid() {
-  local fine=${3:-'^$'} line code
+  local fine=${3:-'^$'} line lines
+  # -a: a stray NUL byte must not turn the lines into "binary file matches".
+  lines=$(grep -anHP -- "$2" "${sources[@]}" < /dev/null) || [ $? = 1 ] || { echo "error: grep failed" >&2; exit 1; }
   while IFS= read -r line; do
-    code=${line#*:*:}
-    [[ ! $code =~ ^[[:space:]]*// ]] || continue
+    [[ ! ${line#*:*:} =~ ^[[:space:]]*(//|$) ]] || continue
     # What is fine is cut out, so that it does not hide something else in the same line.
-    grep -qP -- "$2" <<< "$(sed -E "s/$fine//g" <<< "$code")" || continue
+    grep -qP -- "$2" <<< "$(sed -E "s/$fine//g" <<< "${line#*:*:}")" || continue
     echo "$line    <- $1"
     found=1
-  done < <(grep -nHP -- "$2" "${sources[@]}" || [ $? = 1 ])
+  done <<< "$lines"
 }
 
-forbid 'not in the dialect' 'include_bytes!|static mut|\bunion\b|asm!|core::arch|extern "C"|proc_macro|std::process::Command|set_var'
+# These look for the bare names, since `use` lets a name stand without its path.
+forbid 'not in the dialect' '\b(include_bytes|union|global_asm|naked_asm|asm|arch|extern|proc_macro|Command|set_var)\b|static\s+mut\b'
 forbid 'needs a proof by hand' '\bunsafe\b'
-forbid 'not in M1' '\bdyn\b|\bArc<|RefCell|\bCell<|thread_local!|OnceLock|LazyLock'
-forbid 'iteration order differs' 'HashMap|HashSet'
-forbid 'a glob import takes in unchecked functions' 'use std::(vec|slice|alloc|io|fs|os)(::\w+)*::\*'
-forbid 'Rattle silently drops the code' '#!?\[cfg|\bcfg!' '#\[cfg\(test\)\]'
-forbid 'the last bit differs' 'mul_add|\.(sin|cos|tan|asin|acos|atan|atan2|exp|exp2|ln|log|log2|log10|powf|powi|cbrt|hypot)\('
+forbid 'not in M1' '\b(dyn|Arc|((Ref|Once|Unsafe|Lazy)?Cell)|thread_local|OnceLock|LazyLock)\b'
+forbid 'iteration order differs' '\bHash(Map|Set)\b'
+forbid 'a glob import takes in unchecked functions' '\b(vec|slice|alloc|io|fs|os)::(\w+::)*(\*|\{.*\*)|\bSliceIndex\b'
+forbid 'Rattle silently drops the code' '#!?\s*\[\s*cfg|\bcfg!' '#\[cfg\(test\)\]'
+math='a?(sin|cos|tan)h?|atan2|sin_cos|exp2?|exp_m1|ln|ln_1p|log|log2|log10|powf|powi|cbrt|hypot|(ln_)?gamma|erfc?|mul_add'
+forbid 'the last bit differs' "\\.\\s*($math)\\s*\\(|::\\s*($math)\\b"
 forbid 'a keyword in edition 2024' '\bgen\b'
+for i in "${!sources[@]}"; do
+  [[ ${sources[i]} != crates/style/* ]] || unset "sources[i]"
+done
+forbid 'only crates/style may use it' '\bRc\b'
 
 awk '
   /^[ \t]*(#|$)/ { next }

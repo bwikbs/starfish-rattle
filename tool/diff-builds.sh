@@ -1,10 +1,12 @@
 #!/bin/bash
 # tool/diff-builds.sh STARFISH_A STARFISH_B
 # Checks that two builds of starfish give the same bytes for every page: the four dumps and the PNG.
-# The first stage that differs names the crate to look into. Exit code: 0 same, 1 different or a failed run.
+# The first stage that differs names the crate to look into. Exit code: 0 same, 1 different, empty or a failed run,
+# 2 bad arguments, such as the same program twice.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '2s/^# /usage: /p' "$0" >&2; exit 2; }
 a=$(realpath -e "$1") b=$(realpath -e "$2")
+! cmp -s "$a" "$b" || { echo "error: $1 and $2 are the same program" >&2; exit 2; }
 cd "$(dirname "$(realpath "$0")")/.."
 
 out=out/diff-builds
@@ -23,6 +25,11 @@ compare() {
       return 0
     fi
     [ "$stage" = png ] || mv "$out/$side/stdout" "$out/$side/$page.$stage"
+    if [ ! -s "$out/$side/$page.$stage" ]; then
+      echo "FAIL $stage $page: $binary gave nothing"
+      failed=1
+      return 0
+    fi
   done
   if cmp "$out/a/$page.$stage" "$out/b/$page.$stage"; then
     echo "same $stage $page"
