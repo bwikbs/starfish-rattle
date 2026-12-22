@@ -149,6 +149,17 @@ fn text_align_center_offsets() {
 }
 
 #[test]
+fn a_line_too_long_starts_at_the_left_edge() {
+    for align in ["right", "center"] {
+        let css = format!("body{{margin:0}} p{{margin:0;text-align:{align}}}");
+        let (doc, t) = build("<p id='p'>aaaaa</p>", &css);
+        let tree = layout(&doc, &t, 30.0, &Fixed);
+        let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+        assert_eq!(kids(&tree, line)[0].dimensions.content.x, 0.0, "{align}");
+    }
+}
+
+#[test]
 fn adjacent_inline_runs_no_whitespace() {
     // <p>a<span>b</span>c</p> — no source whitespace between pieces, so the
     // three single-char runs must abut: x = 0, N, 2N (N = 10).

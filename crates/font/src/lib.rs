@@ -143,6 +143,29 @@ impl FontDb {
         }
     }
 
+    /// The left, bottom, right and top of a box around the outline, in px from the pen with y up.
+    /// The control points of curves are in it too. `None` for a glyph without an outline.
+    pub fn glyph_box(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
+        let face = self.face(face);
+        let scale = sane_size(size) / face.units_per_em() as f32;
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut add = |x: f32, y: f32| {
+            let (x, y) = (x * scale, y * scale);
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        };
+        for segment in face.outline_glyph(glyph_id)? {
+            match segment {
+                PathSeg::MoveTo { x, y } | PathSeg::LineTo { x, y } => add(x, y),
+                PathSeg::QuadTo { x1, y1, x, y } => {
+                    add(x1, y1);
+                    add(x, y);
+                }
+                PathSeg::Close => {}
+            }
+        }
+        Some(b)
+    }
+
     pub fn rasterize_indexed_glyph(&self, face: FaceId, glyph_id: u16, size: f32) -> GlyphBitmap {
         let face = self.face(face);
         let mut outline = Outline::new(face.units_per_em());
@@ -249,6 +272,25 @@ mod tests {
         assert!(g.width > 0 && g.height > 0);
         assert!(g.coverage.iter().any(|&c| c > 0));
         assert_eq!(g.advance, f.advance_width("x", 400, 24.0));
+    }
+
+    #[test]
+    fn every_mask_is_within_its_glyph_box() {
+        let f = db();
+        let all = (0..f.regular.number_of_glyphs()).map(|id| (id, 16.0));
+        // The curves of this one leave the box of the points on them by several px.
+        for (id, size) in all.chain([(glyph(&f, '\u{2d1e}'), 400.0)]) {
+            let g = f.rasterize_indexed_glyph(FaceId::Regular, id, size);
+            let Some([left, bottom, right, top]) = f.glyph_box(FaceId::Regular, id, size) else {
+                assert_eq!(g.width, 0, "glyph {id}");
+                continue;
+            };
+            let end = (g.left + g.width as i32, g.top - g.height as i32);
+            assert!(left.floor() <= g.left as f32 && end.0 as f32 <= right.floor() + 1.0, "glyph {id}");
+            assert!(bottom.floor() <= end.1 as f32 && g.top as f32 <= top.floor() + 1.0, "glyph {id}");
+        }
+        assert_eq!(f.glyph_box(FaceId::Regular, glyph(&f, ' '), 16.0), None);
+        assert_eq!(f.glyph_box(FaceId::Regular, glyph(&f, 'l'), 0.0), Some([0.0; 4]));
     }
 
     #[test]

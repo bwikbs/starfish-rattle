@@ -901,6 +901,8 @@ impl FontDb {
     pub fn advance_width(&self, text: &str, weight: u16, size: f32) -> f32;
     /// `ascent = round(ascender * scale)`, `descent = round(-descender * scale)`, `line_gap = max(round(line_gap * scale), 0)`.
     pub fn line_metrics(&self, weight: u16, size: f32) -> FontMetrics;
+    /// 윤곽을 감싸는 상자 `[left, bottom, right, top]`(펜 기준 px, y는 위쪽이 +, 곡선의 제어점 포함). 윤곽이 없으면 `None`. 페인트가 페이지 밖 글리프를 래스터 전에 거르는 데 쓴다.
+    pub fn glyph_box(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<[f32; 4]>;
     pub fn rasterize_indexed_glyph(&self, face: FaceId, glyph_id: u16, size: f32) -> GlyphBitmap;
 }
 ```
@@ -945,9 +947,9 @@ pub fn paint(tree: &BoxTree, doc: &Document, styled: &StyledTree, fonts: &FontDb
 ```
 
 - **캔버스 배경**(CSS Backgrounds 3 §2.11.2, 오늘 `display.rs:668-716`): 루트 요소의 배경색이 투명이 아니면 그 색, 아니면 루트가 `html`일 때 `body`의 배경색으로 `FillRect { rect: (0, 0, canvas.0, canvas.1) }`를 맨 먼저 낸다. 배경을 넘겨준 요소의 박스는 자기 배경을 다시 칠하지 않는다.
-- **배경**은 테두리 상자에 칠한다. **테두리**(오늘 `display.rs:5757-5781`): 테두리 상자의 네 변을 먼저 `round()` 한 뒤 위·아래·왼쪽·오른쪽 순서로 `FillRect` 넷(폭 0인 변과 투명한 색은 생략).
+- **배경**은 테두리 상자에 칠한다. **테두리**(오늘 `display.rs:5757-5781`): 테두리 상자의 네 변을 먼저 `round()` 한 뒤(음수의 .5는 0 쪽으로: -0.5 → 0. Chrome과 같고 오늘 starfish-rs와 다르다) 위·아래·왼쪽·오른쪽 순서로 `FillRect` 넷(폭 0인 변과 투명한 색은 생략).
 - **텍스트**: `TextRun`마다 `GlyphRun` 하나. `origin`은 content 사각형의 `(x, y)`, `ascent`는 `fonts.line_metrics(..).ascent`.
-- **글리프 런 그리기**(오늘 `raster.rs:2638-2686`): `baseline = origin.1 + ascent`, `pen_x = origin.0`에서 시작해 `fonts.shape(text, weight, size)`의 글리프마다 `gx = (pen_x + x_offset + left as f32).round() as i32`, `gy = (baseline - y_offset - top as f32).round() as i32`에 `blit_coverage`, 그 뒤 `pen_x += x_advance`.
+- **글리프 런 그리기**(오늘 `raster.rs:2638-2686`): `baseline = origin.1 + ascent`, `pen_x = origin.0`에서 시작해 `fonts.shape(text, weight, size)`의 글리프마다 `gx = (pen_x + x_offset + left as f32).round() as i32`, `gy = (baseline - y_offset - top as f32).round() as i32`에 `blit_coverage`, 그 뒤 `pen_x += x_advance`. 여기의 `round()`도 음수의 .5를 0 쪽으로 보낸다.
 
 ### 3.13 `starfish_engine`
 

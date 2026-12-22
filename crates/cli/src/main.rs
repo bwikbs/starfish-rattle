@@ -1,6 +1,7 @@
 // Ported from starfish-rs crates/cli/src/main.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! The `starfish` command: renders an HTML file to a PNG, or prints a stage of the pipeline.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -8,7 +9,16 @@ use starfish_engine::{DumpStage, MAX_DIMENSION, dump, encode_png, load_fonts, re
 use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_REGULAR_PATH};
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
+    exit_code(text(std::env::args_os().skip(1).collect()).and_then(run))
+}
+
+/// `std::env::args` panics on an argument that is not UTF-8.
+fn text(args: Vec<OsString>) -> Result<Vec<String>, String> {
+    args.into_iter().map(|a| a.into_string().map_err(|a| format!("argument {a:?} is not UTF-8"))).collect()
+}
+
+fn exit_code(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("starfish: {e}");
@@ -103,6 +113,39 @@ mod tests {
 
     fn error(args: &[&str]) -> String {
         run(args.iter().map(|a| a.to_string()).collect()).expect_err("must fail")
+    }
+
+    #[test]
+    fn arguments_must_be_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = |second: &[u8]| text(vec![OsString::from("dump"), OsString::from_vec(second.to_vec())]);
+        assert_eq!(args("\u{e9}".as_bytes()), Ok(vec!["dump".to_string(), "\u{e9}".to_string()]));
+        let message = args(b"a\xff.html").unwrap_err();
+        assert!(message.starts_with("argument \"a"), "{message}");
+        assert!(message.ends_with(".html\" is not UTF-8"), "{message}");
+    }
+
+    #[test]
+    fn only_an_error_makes_the_command_fail() {
+        // `ExitCode` has no `==`.
+        let name = |code: ExitCode| format!("{code:?}");
+        assert_eq!(name(exit_code(Ok(()))), name(ExitCode::SUCCESS));
+        assert_eq!(name(exit_code(Err("x".to_string()))), name(ExitCode::FAILURE));
+        assert_ne!(name(ExitCode::SUCCESS), name(ExitCode::FAILURE));
+    }
+
+    #[test]
+    fn render_writes_a_png_as_wide_as_asked() {
+        let out = std::env::temp_dir().join(format!("starfish-cli-test-{}.png", std::process::id()));
+        let out = out.to_str().unwrap();
+        for (args, width) in [(vec![], 800u32), (vec!["--width", "300"], 300)] {
+            let args = [vec!["render", DEMO, "-o", out], args].concat();
+            run(args.iter().map(|a| a.to_string()).collect()).unwrap();
+            // The width is the first field of the first chunk.
+            let png = std::fs::read(out).unwrap();
+            std::fs::remove_file(out).unwrap();
+            assert_eq!(png[16..20], width.to_be_bytes());
+        }
     }
 
     #[test]

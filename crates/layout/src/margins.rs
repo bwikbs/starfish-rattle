@@ -86,7 +86,7 @@ fn leading_at(tree: &BoxTree, id: BoxId, cbw: f32, styled: &StyledTree, depth: u
             return stop(top);
         }
     }
-    // A percentage height is `auto` here: no containing block height is definite.
+    // shortcut: a percentage height is `auto` here, as in `layout_block`; M1 leaves them out.
     let no_height = !matches!(s.height, Length::Px(v) if v != 0.0);
     if !no_height || s.border_bottom_width != 0.0 || pad(s.padding_bottom) != 0.0 {
         return stop(top);
