@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""tool/test-gate.py: shows that gate-m2.sh and pngdiff.py fail when they should, and only then.
+
+The program under test is a stand-in that gives the goldens and the vectors back, with one thing changed in them.
+Exit code: 0 all as expected, 1 not.
+"""
+import os
+import pathlib
+import struct
+import subprocess
+import sys
+import zlib
+
+sys.dont_write_bytecode = True
+import pngdiff
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = ROOT / "out/test-gate"
+STAND_IN = """#!/bin/bash
+# render HTML --width W -o OUT, or dump display HTML --width W
+html=$2; [ "$1" = render ] || html=$3
+name=$(awk -v html="$html" '$2 == html { print $1 }' tool/m2-pages.txt)
+case $1 in
+  render) from=out/test-gate/$name.png; [ -e "$from" ] || from=tests/golden/m2/$name.png
+    [ -e "$from" ] || from=tests/golden/$name.png; cp "$from" "$6" ;;
+  dump) from=out/test-gate/$name.txt; [ -e "$from" ] || from=tests/vectors/m2/$name-display.txt
+    [ -e "$from" ] || from=tests/vectors/$name-display.txt; cat "$from" ;;
+esac
+"""
+failed = False
+
+
+def expect(what, command, want):
+    global failed
+    run = subprocess.run(command, cwd=ROOT, env={**os.environ, "STARFISH": str(OUT / "starfish")},
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    ok = run.returncode == want
+    failed |= not ok
+    print("ok   " if ok else "WRONG", f"exit {run.returncode}", what)
+    if not ok:
+        print(run.stdout)
+
+
+def write_png(path, width, pixels):
+    rows = [b"\0" + bytes(v for p in pixels[i:i + width] for v in p) for i in range(0, len(pixels), width)]
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 8, 6, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+def changed(name, spots, by, to=OUT):
+    """The golden with the green of the pixels `spots` changed by `by`."""
+    width, _, pixels = pngdiff.read_png(ROOT / f"tests/golden/m2/{name}.png")
+    for x, y in spots:
+        r, g, b, a = pixels[y * width + x]
+        pixels[y * width + x] = r, g - by if g >= by else g + by, b, a
+    write_png(to / f"{name}.png", width, pixels)
+
+
+def picture(name, what, spots, by, want):
+    changed(name, spots, by)
+    expect(f"{name}: {what}", ["tool/gate-m2.sh", name], want)
+    (OUT / f"{name}.png").unlink()
+
+
+subprocess.run(["rm", "-rf", str(OUT)], check=True)
+OUT.mkdir(parents=True)
+(OUT / "starfish").write_text(STAND_IN)
+(OUT / "starfish").chmod(0o755)
+
+expect("every golden and vector passes", ["tool/gate-m2.sh"], 0)
+corner = [(0, 0)]
+picture("e2m2", "a pixel is off by 1", corner, 1, 1)
+picture("e2m1", "a pixel beside a marker is off by 1", [(38, 134)], 1, 1)
+picture("e2m1", "a pixel of a marker is off by 48", [(39, 134)], 48, 0)
+picture("e2m1", "a pixel of a marker is off by 49", [(39, 134)], 49, 1)
+line = [(x, y) for y in (100, 101) for x in range(240)]
+picture("e2m5", "480 pixels are off by 48", line, 48, 0)
+picture("e2m5", "481 pixels are off by 3", [*line, (240, 101)], 3, 1)
+picture("e2m5", "a thousand pixels are off by 2", [(x, y) for y in range(2) for x in range(500)], 2, 0)
+picture("e2m5", "a pixel is off by 49", corner, 49, 1)
+picture("shad", "a pixel is off by 2", corner, 2, 0)
+picture("shad", "a pixel is off by 3", corner, 3, 1)
+picture("images", "a pixel of a PNG file is off by 1", [(5, 5)], 1, 1)
+picture("images", "a pixel of a JPEG file is off by 4", [(5, 120)], 4, 0)
+picture("images", "a pixel of a JPEG file is off by 5", [(5, 120)], 5, 1)
+picture("boximg", "a pixel beside an image is off by 1", [(100, 60)], 1, 1)
+picture("opinl", "a pixel of the image is off by 1", [(20, 10)], 1, 0)
+picture("opinl", "a pixel of the image is off by 2", [(20, 10)], 2, 1)
+
+(OUT / "e2m3.png").write_bytes((ROOT / "tests/golden/m2/e2m2.png").read_bytes())
+expect("e2m3: a picture of another size", ["tool/gate-m2.sh", "e2m3"], 1)
+(OUT / "e2m3.png").write_bytes(b"")
+expect("e2m3: an empty picture", ["tool/gate-m2.sh", "e2m3"], 1)
+(OUT / "e2m3.png").unlink()
+lines = (ROOT / "tests/vectors/m2/e2m3-display.txt").read_text().splitlines(keepends=True)
+(OUT / "e2m3.txt").write_text("".join(lines[:-1]))
+expect("e2m3: the right picture, and a display list without its last line", ["tool/gate-m2.sh", "e2m3"], 1)
+(OUT / "starfish").write_text("#!/bin/bash\nexit 1\n")
+expect("e2m3: the program fails", ["tool/gate-m2.sh", "e2m3"], 1)
+expect("a page that there is not", ["tool/gate-m2.sh", "e2m9"], 2)
+
+golden, low = "tests/golden/m2/fixed.png", OUT / "low"
+low.mkdir()
+changed("fixed", [(0, 300)], 9, low)
+diff = ["python3", "tool/pngdiff.py", str(low / "fixed.png"), golden]
+expect("pngdiff: row 300 differs", diff, 1)
+expect("pngdiff: it is outside --rows 300", [*diff, "--rows", "300"], 0)
+expect("pngdiff: it is in --rows 301", [*diff, "--rows", "301"], 1)
+expect("pngdiff: more rows than there are", [*diff, "--rows", "901"], 2)
+expect("pngdiff: --far alone", [*diff, "--far", "2"], 2)
+sys.exit(failed)
