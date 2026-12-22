@@ -22,8 +22,8 @@ pub struct Declaration {
     pub important: bool,
 }
 
-/// `raw` is the source text, trimmed, without comments and `!important`, and with each
-/// whitespace run collapsed to one space. `components` classifies the same text.
+/// `raw` is the source text, trimmed and without `!important`. Each run of whitespace and comments
+/// between two tokens is one space. `components` classifies the same text.
 #[derive(Debug)]
 pub struct Value {
     pub raw: String,
@@ -41,7 +41,7 @@ pub enum Component {
         unit: String,
     },
     Color(Rgba),
-    /// Any function that is not a valid color. `name` is lowercase, `raw_args` is source text.
+    /// Any function that is not a valid color. `name` is lowercase, `raw_args` is written like `raw`.
     Function {
         name: String,
         raw_args: String,

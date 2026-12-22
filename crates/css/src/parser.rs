@@ -73,48 +73,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Moves past one component value. Does not move from `Token::Eof`.
+    fn skip_component(&mut self) {
+        self.pos += component_len(&self.toks[self.pos..]).0;
+    }
+
     /// Skips to the end of the at-rule's `;` or block.
     fn skip_at_rule(&mut self) {
         loop {
             match self.peek() {
                 Token::Eof => return,
                 Token::Semicolon => return self.bump(),
-                Token::LeftBrace => return self.skip_block(),
-                _ => self.bump(),
-            }
-        }
-    }
-
-    /// Skips a balanced block. The cursor is on its `{`.
-    fn skip_block(&mut self) {
-        let mut depth = 0usize;
-        loop {
-            match self.peek() {
-                Token::Eof => return,
-                Token::LeftBrace => depth += 1,
-                Token::RightBrace => depth -= 1,
-                _ => {}
-            }
-            self.bump();
-            if depth == 0 {
-                return;
+                Token::LeftBrace => return self.skip_component(),
+                _ => self.skip_component(),
             }
         }
     }
 
     fn parse_qualified_rule(&mut self) -> Option<Rule> {
         let start = self.pos;
-        let mut depth = 0usize;
-        loop {
-            match self.peek() {
-                Token::Eof => return None,
-                Token::LeftBrace if depth == 0 => break,
-                // `Function` includes its `(`.
-                Token::LeftParen | Token::LeftBracket | Token::Function(_) => depth += 1,
-                Token::RightParen | Token::RightBracket => depth = depth.saturating_sub(1),
-                _ => {}
+        while *self.peek() != Token::LeftBrace {
+            if *self.peek() == Token::Eof {
+                return None;
             }
-            self.bump();
+            self.skip_component();
         }
         let end = self.pos;
         // Even with a bad prelude, so that the next rule starts after the block.
@@ -147,7 +129,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Stops on the `;` or `}` that ends the declaration, also when it is bad.
+    /// Stops on the `;` or `}` that ends the declaration, or after the block of a nested rule.
     fn parse_declaration(&mut self) -> Option<Declaration> {
         let name = match self.peek() {
             Token::Ident(name) => name.to_ascii_lowercase(),
@@ -165,17 +147,16 @@ impl<'a> Parser<'a> {
         self.bump();
 
         let start = self.pos;
-        let mut depth = 0usize;
         loop {
             match self.peek() {
-                Token::Eof => break,
-                Token::RightBrace | Token::Semicolon if depth == 0 => break,
-                // `Function` includes its `(`.
-                Token::LeftParen | Token::Function(_) => depth += 1,
-                Token::RightParen => depth = depth.saturating_sub(1),
-                _ => {}
+                Token::Eof | Token::RightBrace | Token::Semicolon => break,
+                // A nested rule, as in `a:hover { .. }`.
+                Token::LeftBrace => {
+                    self.recover_declaration();
+                    return None;
+                }
+                _ => self.skip_component(),
             }
-            self.bump();
         }
         let (value, important) = self.build_value(&self.toks[start..self.pos]);
         if value.raw.is_empty() {
@@ -188,12 +169,14 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Skips a bad declaration, a nested rule or a nested at-rule. The last two end with their block.
     fn recover_declaration(&mut self) {
-        while !matches!(
-            self.peek(),
-            Token::Eof | Token::Semicolon | Token::RightBrace
-        ) {
-            self.bump();
+        loop {
+            match self.peek() {
+                Token::Eof | Token::Semicolon | Token::RightBrace => return,
+                Token::LeftBrace => return self.skip_component(),
+                _ => self.skip_component(),
+            }
         }
     }
 
@@ -217,15 +200,19 @@ impl<'a> Parser<'a> {
         &self.css[t.start..t.end]
     }
 
-    /// Joins the token texts, because a slice of the source would still have the comments.
+    /// The source text with a space for each run of whitespace or comments between two tokens.
     fn raw(&self, toks: &[Spanned]) -> String {
         let mut out = String::new();
-        for t in toks {
-            out.push_str(if t.tok == Token::Whitespace {
-                " "
-            } else {
-                self.text(t)
-            });
+        let mut end = None;
+        for t in trim_whitespace(toks) {
+            let blank = t.tok == Token::Whitespace;
+            if (blank || end.is_some_and(|e: usize| e != t.start)) && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            if !blank {
+                out.push_str(self.text(t));
+            }
+            end = Some(t.end);
         }
         out
     }
@@ -257,10 +244,11 @@ impl<'a> Parser<'a> {
                     None => Component::Keyword(name.clone()),
                 },
                 Token::Function(name) => {
-                    let (component, used) =
-                        self.parse_function(name.to_ascii_lowercase(), t.end, &toks[i..]);
-                    i += used;
-                    component
+                    let start = i;
+                    let (len, closed) = component_len(&toks[i - 1..]);
+                    i += len - 1;
+                    let args = &toks[start..if closed { i - 1 } else { i }];
+                    self.function(name.to_ascii_lowercase(), args)
                 }
                 _ => Component::Raw(self.text(t).to_string()),
             });
@@ -268,32 +256,38 @@ impl<'a> Parser<'a> {
         out
     }
 
-    /// `toks` follow the function's `(`, which ends at byte `open`. Returns how many of them it used.
-    fn parse_function(&self, name: String, open: usize, toks: &[Spanned]) -> (Component, usize) {
-        let mut depth = 1usize;
-        let mut used = 0;
-        let mut args_end = open;
-        for t in toks {
-            used += 1;
-            match t.tok {
-                Token::LeftParen | Token::Function(_) => depth += 1,
-                Token::RightParen => depth -= 1,
-                _ => {}
-            }
-            // A `}` here means that the function was never closed.
-            if depth == 0 || t.tok == Token::RightBrace {
-                break;
-            }
-            args_end = t.end;
-        }
-        let raw_args = self.css[open..args_end].trim().to_string();
+    fn function(&self, name: String, args: &[Spanned]) -> Component {
+        let raw_args = self.raw(args);
         if (name == "rgb" || name == "rgba")
             && let Some(rgba) = color::parse_rgb(&raw_args)
         {
-            return (Component::Color(rgba), used);
+            return Component::Color(rgba);
         }
-        (Component::Function { name, raw_args }, used)
+        Component::Function { name, raw_args }
     }
+}
+
+/// How many tokens the first component value has, and whether it is closed: it is one token, or a
+/// block or function with all that is inside. Only its own closer ends a block, so `[ ( ] ) ]` is one.
+fn component_len(toks: &[Spanned]) -> (usize, bool) {
+    let mut closers: Vec<Token> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match &t.tok {
+            Token::Eof => return (i, false),
+            // `Function` includes its `(`.
+            Token::LeftParen | Token::Function(_) => closers.push(Token::RightParen),
+            Token::LeftBracket => closers.push(Token::RightBracket),
+            Token::LeftBrace => closers.push(Token::RightBrace),
+            tok if closers.last() == Some(tok) => {
+                closers.pop();
+            }
+            _ => {}
+        }
+        if closers.is_empty() {
+            return (i + 1, true);
+        }
+    }
+    (toks.len(), false)
 }
 
 fn parse_complex_selector(toks: &[Spanned]) -> Option<Selector> {
