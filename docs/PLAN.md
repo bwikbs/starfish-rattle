@@ -285,7 +285,7 @@ impl Document {
 
 토크나이저는 `31d09d3`의 것에 오늘 `crates/html/src/tokenizer.rs`의 RawText/RcData 전환(`scan_rawtext`, `:477`)을 더한다. `31d09d3`에는 이 전환이 없어서 `<style>` 안의 `<`가 태그로 읽힌다. 트리 빌더는 `31d09d3`의 삽입 모드 7개 그대로다.
 
-SVG 안에서는 `<style/>`처럼 스스로 닫는 태그에 내용이 없으므로 RawText/RcData로 바뀌지 않는다. 태그가 SVG 안인지는 열린 요소를 아는 트리 빌더가 정해 태그 하나를 처리할 때마다 토크나이저의 `in_svg`에 적는다(`<p>` 같은 HTML 태그는 SVG를 끝내고, `foreignObject`·`desc`·`title` 안은 다시 HTML이다). 토크나이저만 따로 쓰면 `in_svg`는 늘 false다. 이름 있는 문자 참조는 HTML 표준의 표 전체(2,125개, `references.rs`)를 쓴다.
+SVG 안에서는 `<style>`도 보통 요소라서 RawText/RcData로 바뀌지 않고, 대신 `<![CDATA[..]]>`를 글자로 읽는다. 태그가 SVG 안인지는 열린 요소를 아는 트리 빌더가 정해 태그 하나를 처리할 때마다 토크나이저의 `in_svg`에 적는다(`<p>` 같은 HTML 태그는 SVG를 끝내고, `foreignObject`·`desc`·`title` 안은 다시 HTML이다). 토크나이저만 따로 쓰면 `in_svg`는 늘 false다. 이름 있는 문자 참조는 HTML 표준의 표 전체(2,125개, `references.rs`)를 쓴다.
 
 ```rust
 pub mod tokenizer {
@@ -308,7 +308,7 @@ pub mod tokenizer {
         pub fn new(input: &'a str) -> Tokenizer<'a>;
         /// 다음 토큰. 끝에서는 `Token::Eof`를 계속 돌려준다. 어떤 입력에도 panic 하지 않는다.
         /// `script`/`style` 시작 태그를 낸 뒤에는 RawText, `textarea`/`title` 뒤에는 RcData(문자 참조만 푼다)로
-        /// 스스로 바뀌어 대응하는 끝 태그까지를 글자 토큰으로 낸다. `in_svg`일 때 스스로 닫는 태그는 예외다.
+        /// 스스로 바뀌어 대응하는 끝 태그까지를 글자 토큰으로 낸다. `noembed`/`noframes`도 RawText다. `in_svg`이면 바뀌지 않는다.
         pub fn next_token(&mut self) -> Token;
     }
 }
@@ -446,7 +446,7 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet;
 
 ### 3.4 `starfish_style`
 
-`31d09d3:crates/style/src/*`의 타입 그대로다. `StyledTree`는 `HashMap<NodeId, _>` 대신 `Vec<Option<_>>`다. UA 시트는 HTML 표준 Rendering 절에서 가져온다. `display: block`인 요소는 표를 뺀 전부이고(`31d09d3`의 목록에 `menu dir dt hgroup listing plaintext xmp fieldset legend center details summary search`를 더했다), 표준이 숨기는 `template datalist noembed noframes rp` 등은 `display: none`이다. 셀렉터가 속성을 모르는 동안 `<dialog>`는 `open`이 있어도 숨기고 닫힌 `<details>`는 내용을 보인다. 속성 셀렉터가 생기면 `dialog:not([open])`과 `details:not([open])`으로 바꾼다. 마진과 글자 크기는 em 값이다: `body { margin: 8px }`, `p { margin: 1em 0 }`, `h1 { margin: .67em 0; font-size: 2em; font-weight: bold }`, `h2 { .83em; 1.5em }`, `h3 { 1em; 1.17em }`, `h4 { 1.33em }`, `h5 { 1.67em; .83em }`, `h6 { 2.33em; .67em }`, `ul, ol, menu, dir { margin: 1em 0; padding-left: 40px }`. `em`은 그 요소 자신의 `font-size`에 대해 푼다(`font-size` 선언을 먼저 적용, `31d09d3:crates/style/src/cascade.rs`).
+`31d09d3:crates/style/src/*`의 타입 그대로다. `StyledTree`는 `HashMap<NodeId, _>` 대신 `Vec<Option<_>>`다. UA 시트는 HTML 표준 Rendering 절에서 가져온다. `display: block`인 요소는 표를 뺀 전부이고(`31d09d3`의 목록에 `menu dir dt hgroup listing plaintext xmp fieldset legend center details summary search`를 더했다. `<select>` 안에서만 뜻이 있는 `option`과 `optgroup`은 뺐다), 표준이 숨기는 `template datalist noembed noframes rp` 등은 `display: none`이다. 셀렉터가 속성을 모르는 동안 `<dialog>`는 `open`이 있어도 숨기고 닫힌 `<details>`는 내용을 보인다. 속성 셀렉터가 생기면 `dialog:not([open])`과 `details:not([open])`으로 바꾼다. 마진과 글자 크기는 em 값이다: `body { margin: 8px }`, `p { margin: 1em 0 }`, `h1 { margin: .67em 0; font-size: 2em; font-weight: bold }`, `h2 { .83em; 1.5em }`, `h3 { 1em; 1.17em }`, `h4 { 1.33em }`, `h5 { 1.67em; .83em }`, `h6 { 2.33em; .67em }`, `ul, ol, menu, dir { margin: 1em 0; padding-left: 40px }`. `em`은 그 요소 자신의 `font-size`에 대해 푼다(`font-size` 선언을 먼저 적용, `31d09d3:crates/style/src/cascade.rs`).
 
 ```rust
 use starfish_css::{Selector, Stylesheet};
@@ -1250,7 +1250,7 @@ starfish_dom = { path = "../dom" }
 
 ## 부록 B. `tool/check-dialect.sh`가 찾는 것
 
-§2.3에서 ⚙로 표시한 것. 정규식과 이유는 스크립트에만 적는다(여기에 복사하면 어긋난다). `Rc`는 `crates/style`에서만 허용한다(§3.4). 여러 줄에 걸친 경로·속성·호출도 잡도록 파일 전체를 `perl`로 찾으므로 `perl` 5가 있어야 한다. 주석은 보지 않는다(같은 줄에서 문자열 뒤에 오는 주석은 본다). 그리고 `crates/*/Cargo.toml`의 의존 절에 `path =`가 없는 항목, `build =`, `proc-macro`가 있으면 실패한다.
+§2.3에서 ⚙로 표시한 것. 정규식과 이유는 스크립트에만 적는다(여기에 복사하면 어긋난다). `Rc`는 `crates/style`에서만 허용한다(§3.4). 여러 줄에 걸친 경로·속성·호출도 잡도록 파일 전체를 `perl`로 찾으므로 `perl` 5가 있어야 한다. 주석은 보지 않고 문자열 안은 본다. 그리고 `crates/*/Cargo.toml`의 의존 절에 `path =`가 없는 항목, `build =`, `proc-macro`가 있으면 실패한다.
 
 ## 부록 C. 크레이트 순서와 직접 의존 (`tool/rattle.sh`가 내야 하는 것)
 
