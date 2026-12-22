@@ -43,6 +43,101 @@ pub(crate) struct EmContext {
     pub root_font_size: f32,
 }
 
+/// Applies `inherit`, `initial` or `unset`, if that is the value of `decl` and its property is one that the UA
+/// sheet or an attribute can set. `border_color` is as in [`apply_declaration`].
+// shortcut: other properties ignore these words like an invalid value, and all ignore `revert`; add a
+// property when a page needs it.
+pub(crate) fn apply_wide_keyword(
+    style: &mut ComputedStyle,
+    decl: &Declaration,
+    parent: &ComputedStyle,
+    border_color: &mut Option<Rgba>,
+) -> bool {
+    let [c] = &decl.value.components[..] else { return false };
+    let name = decl.name.as_str();
+    let inherited = matches!(
+        name,
+        "color" | "font-size" | "font-weight" | "font-family" | "text-align" | "list-style" | "list-style-type"
+    );
+    let from_parent = is_word(c, "inherit") || (inherited && is_word(c, "unset"));
+    let initial;
+    let from = if from_parent {
+        parent
+    } else if is_word(c, "initial") || is_word(c, "unset") {
+        initial = ComputedStyle::initial();
+        &initial
+    } else {
+        return false;
+    };
+    let width = |of_parent: f32| if from_parent { of_parent } else { MEDIUM };
+    // Whether `name` is `prefix`, or the longhand of it for this side.
+    let side = |prefix: &str, side: &str| {
+        name.strip_prefix(prefix).is_some_and(|rest: &str| rest.is_empty() || rest.strip_prefix('-') == Some(side))
+    };
+    match name {
+        "display" => style.display = from.display,
+        "width" => style.width = from.width,
+        "height" => style.height = from.height,
+        "float" => style.float = from.float,
+        "color" => style.color = from.color,
+        "background" => {
+            style.background_color = from.background_color;
+            style.background_image = from.background_image.clone();
+        }
+        "background-color" => style.background_color = from.background_color,
+        "font-size" => style.font_size = from.font_size,
+        "font-weight" => style.font_weight = from.font_weight,
+        "font-family" => style.font_family = Rc::clone(&from.font_family),
+        "text-align" => style.text_align = from.text_align,
+        "text-decoration" | "text-decoration-line" => style.text_decoration_line = from.text_decoration_line,
+        "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
+        _ if name.starts_with("margin") => {
+            for (at, slot, value) in [
+                ("top", &mut style.margin_top, from.margin_top),
+                ("right", &mut style.margin_right, from.margin_right),
+                ("bottom", &mut style.margin_bottom, from.margin_bottom),
+                ("left", &mut style.margin_left, from.margin_left),
+            ] {
+                if side("margin", at) {
+                    *slot = value;
+                }
+            }
+        }
+        _ if name.starts_with("padding") => {
+            for (at, slot, value) in [
+                ("top", &mut style.padding_top, from.padding_top),
+                ("right", &mut style.padding_right, from.padding_right),
+                ("bottom", &mut style.padding_bottom, from.padding_bottom),
+                ("left", &mut style.padding_left, from.padding_left),
+            ] {
+                if side("padding", at) {
+                    *slot = value;
+                }
+            }
+        }
+        "border" | "border-width" | "border-style" | "border-color" => {
+            if matches!(name, "border" | "border-width") {
+                style.border_top_width = width(from.border_top_width);
+                style.border_right_width = width(from.border_right_width);
+                style.border_bottom_width = width(from.border_bottom_width);
+                style.border_left_width = width(from.border_left_width);
+            }
+            if matches!(name, "border" | "border-style") {
+                style.border_style = from.border_style;
+            }
+            if matches!(name, "border" | "border-color") {
+                *border_color = from_parent.then_some(from.border_color);
+            }
+        }
+        "border-top-width" => style.border_top_width = width(from.border_top_width),
+        "border-right-width" => style.border_right_width = width(from.border_right_width),
+        "border-bottom-width" => style.border_bottom_width = width(from.border_bottom_width),
+        "border-left-width" => style.border_left_width = width(from.border_left_width),
+        _ => return false,
+    }
+    true
+}
+
 /// Apply one declaration onto `style`, or its border color onto `border_color`,
 /// where `None` is currentColor. Unknown properties and invalid values are
 /// ignored (never panics). `pending` is for [`effects::finish`]. The cascade handles `font-family` itself.
@@ -590,30 +685,9 @@ pub(crate) fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component
     }
 }
 
-/// The color words of CSS Color 4 that `Component::Color` doesn't cover: names, system colors and
-/// deprecated system colors.
-// shortcut: only the words, so these draw in currentColor; drop each one that starfish_css learns.
-const OTHER_COLORS: &[&str] = &[
-    "aliceblue", "antiquewhite", "aquamarine", "azure", "beige", "bisque", "blanchedalmond",
-    "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
-    "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod",
-    "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange",
-    "darkorchid", "darkred", "darksalmon", "darkseagreen", "darkslateblue", "darkslategray",
-    "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey",
-    "dodgerblue", "firebrick", "floralwhite", "forestgreen", "gainsboro", "ghostwhite", "gold",
-    "goldenrod", "greenyellow", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki",
-    "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
-    "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
-    "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
-    "lightyellow", "limegreen", "linen", "magenta", "mediumaquamarine", "mediumblue", "mediumorchid",
-    "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise",
-    "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite", "oldlace",
-    "olivedrab", "orange", "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise",
-    "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "rebeccapurple",
-    "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna",
-    "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan",
-    "thistle", "tomato", "turquoise", "violet", "wheat", "whitesmoke", "yellowgreen",
-    // System colors.
+/// The system colors of CSS Color 4 and its deprecated ones.
+// shortcut: only the words, so these draw in currentColor; upgrade when starfish_css knows their values.
+const SYSTEM_COLORS: &[&str] = &[
     "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext",
     "canvas", "canvastext", "field", "fieldtext", "graytext", "highlight", "highlighttext", "linktext",
     "mark", "marktext", "selecteditem", "selecteditemtext", "visitedtext",
@@ -644,7 +718,7 @@ pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
         }
         Component::Keyword(k) => {
             let word = k.to_ascii_lowercase();
-            (word == "currentcolor" || OTHER_COLORS.contains(&word.as_str())).then_some(None)
+            (word == "currentcolor" || SYSTEM_COLORS.contains(&word.as_str())).then_some(None)
         }
         _ => None,
     }
@@ -687,10 +761,9 @@ fn apply_border_shorthand(
     if comps.is_empty() || comps.len() > 3 {
         return;
     }
-    // Each of these words means the initial value here: no border inherits, and the UA sheet sets none.
-    // shortcut: `inherit` is ignored like an invalid value; that needs the parent's style here.
+    // shortcut: these go back to the UA sheet, whose <hr> has a border; they are the initial value here.
     let reset = matches!(comps, [Component::Keyword(k)]
-        if matches!(k.to_ascii_lowercase().as_str(), "initial" | "unset" | "revert" | "revert-layer"));
+        if matches!(k.to_ascii_lowercase().as_str(), "revert" | "revert-layer"));
     let (mut width, mut line, mut color) = (None, None, None);
     for c in if reset { &[] } else { comps } {
         if width.is_none() && let Some(w) = border_width(c).or_else(|| math_width(c)) {

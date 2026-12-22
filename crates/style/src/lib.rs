@@ -5,9 +5,12 @@
 mod cascade;
 mod computed;
 mod effects;
+mod hints;
 mod matching;
 mod properties;
 mod ua;
+
+use std::rc::Rc;
 
 use starfish_css::Stylesheet;
 use starfish_dom::Document;
@@ -23,12 +26,13 @@ pub use starfish_dom::NodeId;
 
 use cascade::{Origin, cascade, place_rules};
 use matching::{Matcher, Subject};
-use properties::{EmContext, FontFamilies};
+use properties::FontFamilies;
 
 /// The computed style of each element, indexed by `NodeId::index()`.
 #[derive(Debug, Default)]
 pub struct StyledTree {
-    styles: Vec<Option<ComputedStyle>>,
+    /// Shared by equal siblings. A node that is no element takes only the empty slot.
+    styles: Vec<Option<Rc<ComputedStyle>>>,
 }
 
 impl StyledTree {
@@ -38,7 +42,7 @@ impl StyledTree {
     }
 
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
-        self.styles.get(id.index())?.as_ref()
+        self.styles.get(id.index())?.as_deref()
     }
 }
 
@@ -50,7 +54,7 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
         sheets.push((Origin::Author, s));
     }
 
-    let mut styles: Vec<Option<ComputedStyle>> = Vec::with_capacity(doc.len());
+    let mut styles: Vec<Option<Rc<ComputedStyle>>> = Vec::with_capacity(doc.len());
     styles.resize(doc.len(), None);
     let mut tree = StyledTree { styles };
     let initial = ComputedStyle::initial();
@@ -79,19 +83,19 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
                 left = path.pop().zip(matcher.leave());
             }
             // Siblings with equal subjects share a style. That is right only as long as nothing but the
-            // parent, the tag, the id and the classes decides it. Whatever adds attribute, sibling or
-            // structural selectors, `style=` or presentational attributes has to compare those here too.
+            // parent and the subject decides it. Whatever adds attribute, sibling or structural selectors
+            // has to compare those here too.
             let twin = left.filter(|((_, s), _)| *s == subject);
-            let (marks, style) = match twin.and_then(|((n, _), marks)| Some((marks, tree.get(n)?.clone()))) {
+            let twin = twin.and_then(|((n, _), marks)| Some((marks, tree.styles[n.index()].clone()?)));
+            let (marks, style) = match twin {
                 Some(same) => same,
                 None => {
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
-                    let mut style = parent.inherit_from();
-                    let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
                     let hits = matcher.hits(&subject);
-                    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
-                    cascade(&rules, &matcher.matched_rules(&hits), ctx, &mut families, in_flex, &mut style);
-                    (matcher.marks(&hits), style)
+                    let own = hints::own_declarations(&subject);
+                    let matched = matcher.matched_rules(&hits);
+                    let style = cascade(&rules, &matched, &own, parent, root_font_size, &mut families);
+                    (matcher.marks(&hits), Rc::new(style))
                 }
             };
             matcher.enter(marks);
@@ -126,7 +130,6 @@ mod tests {
     use starfish_css::{Combinator, SelectorPart, parse_stylesheet};
     use starfish_dom::NodeKind;
     use starfish_html::parse;
-    use std::rc::Rc;
 
     /// Find the first element with the given tag in document order.
     fn find(doc: &Document, tag: &str) -> NodeId {
@@ -957,10 +960,11 @@ mod tests {
         assert_eq!(border("border: 5px solid red; border: blue 2px"), (0.0, BorderStyle::None, blue()));
         assert_eq!(border("border: 2px solid red; border: 1px solid currentcolor"), (1.0, solid, green()));
         assert_eq!(border("border: 2px solid red; border-color: currentColor"), (2.0, solid, green()));
+        assert_eq!(border("border: 1px solid PapayaWhip"), (1.0, solid, Rgba { r: 255, g: 239, b: 213, a: 255 }));
         // A color the engine doesn't know must not cost the border.
         for color in [
-            "papayawhip", "RebeccaPurple", "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)",
-            "rgb(calc(1) 2 3)", "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "CanvasText", "ThreeDShadow", "hsl(1 2% 3%)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
+            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
@@ -974,11 +978,11 @@ mod tests {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
-        // Invalid, so the declaration before it stays. `inherit` is valid, but not supported.
+        // Invalid, so the declaration before it stays.
         for bad in [
             "-1px solid", "1 solid", "1px 2px solid", "1px, solid", "10% solid", "1px solid red blue",
             "bogus", "1px wavy", "solid none", "thin thick", "solid bogus red", "solid red papayawhip",
-            "solid currentcolor red", "initial solid", "inherit",
+            "solid currentcolor red", "initial solid",
             "foo(1)", "1px solid foo(1)", "url(x)", "linear-gradient(red, blue)", "1px solid rgb(1, 2)",
             "1px solid rgba(foo)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
             "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
@@ -1164,26 +1168,66 @@ mod tests {
         assert!(hits > 10_000, "{hits}");
     }
 
-    /// Siblings that differ only in another attribute share a style. If one of these starts to count,
-    /// the second <p> gets another style next to its twin than behind an element that is none.
+    /// The style of the last of two siblings, which another element may keep apart.
+    fn second(tag: &str, attrs: [&str; 2], between: &str) -> ComputedStyle {
+        let css = "p { width: 7px } b p { color: blue }";
+        let html = format!("<div><{tag} {}></{tag}>{between}<{tag} {}></{tag}></div>", attrs[0], attrs[1]);
+        let (doc, t) = style(&html, css);
+        let last = doc.last_child(find(&doc, "div")).unwrap();
+        assert_eq!(doc.tag_name(last), Some(tag), "{html}");
+        t.computed(last).clone()
+    }
+
+    /// If another attribute starts to count without being compared, the second <p> gets another style next
+    /// to its twin than behind an element that is none.
     #[test]
     fn a_shared_style_is_the_one_without_sharing() {
-        let css = "p { width: 7px } b p { color: blue }";
         for attr in [
             "style='color: red; display: inline'", "hidden", "align=center", "title=x", "lang=ko", "dir=rtl",
-            "data-x=1", "class=''", "id=x", "class=x", "",
+            "data-x=1", "class=''", "id=x", "class=x", "", "width=9", "type=square", "href=x", "color=red",
         ] {
-            let last = |between: &str| {
-                let (doc, t) = style(&format!("<p>a</p>{between}<p {attr}>b</p>"), css);
-                let mut n = doc.first_child(find(&doc, "body")).unwrap();
-                while let Some(next) = doc.next_sibling(n) {
-                    n = next;
-                }
-                assert_eq!(doc.tag_name(n), Some("p"));
-                t.computed(n).clone()
-            };
-            assert_eq!(last(""), last("<i></i>"), "{attr}");
+            for attrs in [["", attr], [attr, ""], [attr, attr]] {
+                assert_eq!(second("p", attrs, ""), second("p", attrs, "<i></i>"), "{attrs:?}");
+            }
         }
+    }
+
+    /// The same for the attributes that count: next to a sibling without it, or with another value.
+    #[test]
+    fn siblings_with_other_attributes_do_not_share() {
+        for (tag, attrs) in [
+            ("p", ["style='width: 1px'", "style='width: 2px'"]),
+            ("img", ["width=1", "width=2"]),
+            ("img", ["height=1", "height=2"]),
+            ("img", ["border=1", "border=2"]),
+            ("img", ["hspace=1", "hspace=2"]),
+            ("img", ["vspace=1", "vspace=2"]),
+            ("img", ["align=left", "align=right"]),
+            ("p", ["align=center", "align=right"]),
+            ("font", ["color=red", "color=blue"]),
+            ("font", ["size=1", "size=2"]),
+            ("font", ["face=A", "face=B"]),
+            ("ul", ["type=circle", "type=square"]),
+            ("a", ["name=x", "href=x"]),
+        ] {
+            let [first, other] = attrs;
+            for attrs in [["", other], [first, other]] {
+                let style = second(tag, attrs, "");
+                assert_eq!(style, second(tag, attrs, "<i></i>"), "{tag} {attrs:?}");
+                assert_ne!(style, second(tag, ["", attrs[0]], ""), "{tag} {attrs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_siblings_share_one_style() {
+        let (_, t) = style("<p style='width: 1px'>a</p>b<p style='width: 1px'>c</p><a href=1>d</a><a href=2>e</a>", "");
+        let styles: Vec<&Rc<ComputedStyle>> = t.styles.iter().flatten().collect();
+        // html, head, body and the four.
+        assert_eq!(styles.len(), 7);
+        assert!(Rc::ptr_eq(styles[3], styles[4]));
+        assert!(Rc::ptr_eq(styles[5], styles[6]));
+        assert!(!Rc::ptr_eq(styles[4], styles[5]));
     }
 
     #[test]

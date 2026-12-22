@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use starfish_css::{Combinator, Compound, Selector, SelectorPart, Specificity};
 use starfish_dom::{Document, NodeId};
 
+use crate::hints;
+
 /// Whether `element` (an element node) matches `selector`.
 pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     let mut path = vec![element];
@@ -29,13 +31,17 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     hit
 }
 
-/// What selectors ask of an element, looked up once. Siblings with equal ones match the same.
+/// All of an element that decides its style, looked up once. Siblings with equal ones share a style.
 #[derive(PartialEq)]
 pub(crate) struct Subject<'a> {
-    tag: &'a str,
+    pub tag: &'a str,
     id: Option<&'a str>,
     /// Sorted, each once.
     classes: Vec<&'a str>,
+    /// The `style` attribute.
+    pub style: Option<&'a str>,
+    /// The presentational attributes that count on this element, with their values.
+    pub hints: Vec<(&'static str, &'a str)>,
 }
 
 impl<'a> Subject<'a> {
@@ -44,17 +50,21 @@ impl<'a> Subject<'a> {
         let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
         classes.sort();
         classes.dedup();
+        let tag = doc.tag_name(element).unwrap_or("");
         Subject {
-            tag: doc.tag_name(element).unwrap_or(""),
+            tag,
             id: doc.get_attribute(element, "id"),
             classes,
+            style: doc.get_attribute(element, "style"),
+            hints: hints::attributes(doc, element, tag),
         }
     }
 }
 
 /// A compound of a selector. The one on its left is the step before it.
 struct Step<'a> {
-    compound: &'a Compound,
+    /// `None` if it asks for one thing, which the index has checked. That spares a look at the sheet.
+    compound: Option<&'a Compound>,
     /// Between it and the one on its left, `None` for the first.
     combinator: Option<&'a Combinator>,
     /// The rule and the specificity of the selector, if this is its last compound.
@@ -107,8 +117,9 @@ impl<'a> Matcher<'a> {
                 (_, _, Some(tag)) => self.by_tag.entry(tag).or_default(),
                 _ => &mut self.others,
             };
+            let parts = compound.ids.len() + compound.classes.len() + usize::from(compound.tag.is_some());
             steps.push(self.steps.len());
-            self.steps.push(Step { compound, combinator, ends: None });
+            self.steps.push(Step { compound: (parts > 1).then_some(compound), combinator, ends: None });
         }
         if let Some(last) = self.steps.last_mut() {
             last.ends = Some((rule, selector.specificity));
@@ -117,18 +128,20 @@ impl<'a> Matcher<'a> {
 
     /// The steps that match on `subject`, a child of the element entered last. Sorted.
     pub(crate) fn hits(&self, subject: &Subject) -> Vec<usize> {
-        let mut hits = Vec::new();
-        self.collect(subject, &self.others, &mut hits);
-        if let Some(steps) = self.by_tag.get(subject.tag) {
-            self.collect(subject, steps, &mut hits);
-        }
-        if let Some(steps) = subject.id.and_then(|id: &str| self.by_id.get(id)) {
-            self.collect(subject, steps, &mut hits);
-        }
+        let mut of_classes = Vec::new();
         for class in &subject.classes {
             if let Some(steps) = self.by_class.get(class) {
-                self.collect(subject, steps, &mut hits);
+                of_classes.extend_from_slice(steps);
             }
+        }
+        // To look at the steps in their own order is far faster than class by class if there are many, as
+        // neighbors are next to each other in memory.
+        of_classes.sort();
+        let tag = self.by_tag.get(subject.tag);
+        let id = subject.id.and_then(|id: &str| self.by_id.get(id));
+        let mut hits = Vec::new();
+        for steps in [Some(&of_classes), Some(&self.others), tag, id].into_iter().flatten() {
+            self.collect(subject, steps, &mut hits);
         }
         hits.sort();
         hits
@@ -143,7 +156,7 @@ impl<'a> Matcher<'a> {
                 Some(Combinator::Child) => parent.is_some_and(|p| p.here(i - 1)),
                 Some(Combinator::Descendant) => parent.is_some_and(|p| p.here(i - 1) || p.above(i - 1)),
             };
-            if left && compound_matches(subject, step.compound) {
+            if left && step.compound.is_none_or(|c| compound_matches(subject, c)) {
                 hits.push(i);
             }
         }

@@ -16,6 +16,16 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
     parser::parse(css)
 }
 
+/// Declarations without a `{}` around them, as in a `style` attribute. Never fails: it drops malformed ones.
+pub fn parse_declarations(css: &str) -> Vec<Declaration> {
+    parser::parse_declarations(css)
+}
+
+/// Classifies a value like [`Value::components`], for one more look at the `raw_args` of a function.
+pub fn parse_components(css: &str) -> Vec<Component> {
+    parser::parse_components(css)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,5 +796,64 @@ mod tests {
                 a: 0
             })]
         );
+    }
+
+    // --- declarations and values without a block ---
+
+    /// `name: raw`, with `!` for an important one.
+    fn declarations(css: &str) -> Vec<String> {
+        let mark = |d: &Declaration| if d.important { "!" } else { "" };
+        parse_declarations(css).iter().map(|d| format!("{}: {}{}", d.name, d.value.raw, mark(d))).collect()
+    }
+
+    #[test]
+    fn declaration_lists() {
+        for (css, want) in [
+            ("", vec![]),
+            ("x", vec![]),
+            (" COLOR : Red ;; width:5px/*", vec!["color: Red", "width: 5px"]),
+            ("color:red!important;width:5px\n", vec!["color: red!", "width: 5px"]),
+            // A `}` ends nothing, and is only part of what is dropped.
+            ("}color:red;width:5px", vec!["width: 5px"]),
+            ("color:red;}width:5px;height:6px", vec!["color: red", "height: 6px"]),
+            ("}}};width:5px", vec!["width: 5px"]),
+            ("width:}5px", vec!["width: }5px"]),
+            ("color:red !important}", vec!["color: red !important}"]),
+            // Neither a rule nor what looks like one declares anything.
+            ("{width:5px}", vec![]),
+            ("x{;width:5px", vec![]),
+            ("a{color:red};width:5px", vec!["width: 5px"]),
+            ("@media x{color:red} width:5px", vec!["width: 5px"]),
+            ("@x;width:5px", vec!["width: 5px"]),
+            ("(});width:5px", vec!["width: 5px"]),
+            ("-->;width:5px;<!-- height:6px", vec!["width: 5px"]),
+        ] {
+            assert_eq!(declarations(css), want, "{css:?}");
+        }
+    }
+
+    #[test]
+    fn declaration_lists_and_blocks_agree() {
+        for css in ["color: red; width: 5px", "a: b(;) c, 'd'; e: #fff", "a: url(x;y); b: 1", "x y: z; a: (b"] {
+            let sheet = parse_stylesheet(&format!("p {{{css}"));
+            assert_eq!(format!("{:?}", parse_declarations(css)), format!("{:?}", sheet.rules[0].declarations), "{css}");
+        }
+    }
+
+    #[test]
+    fn components_of_arguments() {
+        let sheet = parse_stylesheet("p { a: f(to left, rgb(1 2 3) 5%, 'x' g(2px, }), red) }");
+        let [Component::Function { raw_args, .. }] = &sheet.rules[0].declarations[0].value.components[..] else {
+            panic!("not one function");
+        };
+        let comps = parse_components(raw_args);
+        assert_eq!(comps.len(), 10);
+        assert_eq!(comps[..3], [Component::Keyword("to".into()), Component::Keyword("left".into()), Component::Comma]);
+        assert_eq!(comps[3], Component::Color(Rgba { r: 1, g: 2, b: 3, a: 255 }));
+        assert_eq!(comps[4], Component::Dimension { value: 5.0, unit: "%".into() });
+        assert_eq!(comps[7], Component::Function { name: "g".into(), raw_args: "2px, }".into() });
+        for (css, want) in [("", 0), ("  ", 0), ("/*", 0), ("f(", 1), ("a}b;c", 5), ("{ x", 2)] {
+            assert_eq!(parse_components(css).len(), want, "{css:?}");
+        }
     }
 }
