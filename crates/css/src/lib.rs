@@ -630,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_closer_costs_the_next_rule() {
+        // CSS Syntax 3 and Chrome; starfish-rs skips the `}` and the `;`.
+        for stray in ["}", ";", "}}}", "} ;", ")", "]"] {
+            assert_eq!(
+                outline(&format!("p{{a:b}}{stray} q{{c:d}} b{{e:f}}{stray}")),
+                ["p:a", "b:e"],
+                "{stray}"
+            );
+        }
+        assert_eq!(outline("} @x {q{c:d}} b{e:f}"), ["b:e"]);
+        assert_eq!(outline("@x {q{c:d}}} b{e:f} p{a:b}"), ["p:a"]);
+        assert_eq!(outline("p{a:b};"), ["p:a"]);
+    }
+
+    #[test]
     fn brackets_hide_what_is_inside() {
         // During recovery.
         assert_eq!(
