@@ -952,9 +952,10 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 확인: `G e2m3`과 6.2절에서 FLEX가 여는 페이지
 
 **FX** (약 750줄) — 배경·모서리·그림자·마커를 명령으로
-- 소유: `crates/paint/src/{display,effects,raster,lib}.rs`
+- 소유: `crates/paint/src/{display,effects,raster,lib}.rs`; `crates/raster/src/mask.rs`(아래 고리만)
 - 의존: ORDER, EFFECTS, INLINE
 - 내용: 3.6절의 "상자 하나", "마커", 각도 → 방향, 그라디언트의 위치 풀기(오늘 `paint/src/gradient.rs:23-45`)
+  - 고리의 안쪽 반지름은 줄이지 않는다(CSS). 지금 `Mask::new`는 구멍의 반지름도 줄여서, 테두리가 반지름보다 두껍고 남은 높이가 작으면 구멍이 바깥 호를 뚫는다: 100×60 상자에 `border-radius: 30px; border-width: 35px 1px 1px`이면 아래 모서리의 1px 선이 사라진다(Chrome은 그린다)
 - 테스트 14: `marker_emits_bullet_glyph`(바꿈), `decimal_marker_emits_number_glyph`, `gradient_div_emits_gradient_rect_not_fillrect_bg`, `box_shadow_emitted_before_background`, `rounded_bg_emits_fillrect_with_radius`, `gradient_to_bottom_varies_top_to_bottom`, `gradient_to_right_varies_left_to_right`, `rounded_corner_is_background_through`, `box_shadow_paints_dark_pixels_at_offset`, `box_shadow_blur_is_a_gradient`, `rounded_border_no_bg_interior_is_canvas`, `rounded_border_opaque_bg_interior_is_bg`, `thick_border_on_small_box_no_panic`, `huge_box_shadow_blur_does_not_panic`. 새로: `sin_cos` 표(0, 45, 90, 180, 270, 음수, 1e9)
 - 확인: `G e2m5`와 6.2절에서 FX가 여는 페이지
 
@@ -1143,7 +1144,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 512겹: row flex, column flex, **`flex-wrap: wrap` column**, 가운데 맞춘 column과 row의 교대(아이템 1개와 3개씩), inline-block, `absolute`, 글자 옆 float | 각 2초 | 200 MB |
 | 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
-| `blur` 100px 그림자 1,000개, 800 × 600 | 10초 | 100 MB |
+| 100 × 60 상자의 `blur` 100px 그림자 1,000개, 800 × 600 페이지(페이지만 한 상자면 11~16초로 잰 적이 있고 한도에 넣지 않는다) | 10초 | 100 MB |
 | 40 Mpx PNG 하나, 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
 | 100 Mpx 어치 이미지 | 15초 | 1.3 GB |
 
