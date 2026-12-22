@@ -704,6 +704,21 @@ mod tests {
     }
 
     #[test]
+    fn nul_in_text() {
+        assert_body("a\0b<p>\0</p>", "(element body\n      \"ab\"\n      (element p))");
+        assert_body("\0", "(element body)");
+        assert_body(
+            "<svg>a\0<![CDATA[\0]]><desc>b\0<p>\0",
+            "(element body
+      (element svg
+        \"a\u{fffd}\u{fffd}\"
+        (element desc
+          \"b\"
+          (element p))))",
+        );
+    }
+
+    #[test]
     fn every_tag_that_ends_svg() {
         // HTML 13.2.6.5, all but `font`.
         for tag in [

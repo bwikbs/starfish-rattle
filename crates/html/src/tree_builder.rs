@@ -499,6 +499,12 @@ impl TreeBuilder {
             self.open.pop();
         }
         match token {
+            // A NUL is nothing in HTML.
+            Token::Character('\0') => {
+                if self.in_svg(&self.open) {
+                    self.insert_text(char::REPLACEMENT_CHARACTER);
+                }
+            }
             Token::Character(c) => self.insert_text(c),
             Token::Comment(data) => {
                 let parent = self.current();

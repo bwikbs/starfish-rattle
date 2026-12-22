@@ -60,6 +60,11 @@ pub(crate) fn keep_first_of_each_name(attrs: &mut Vec<Attr>) {
     attrs.retain(|a| seen.insert(a.name.clone()));
 }
 
+/// What the standard puts in the place of a NUL.
+fn no_nul(c: char) -> char {
+    if c == '\0' { char::REPLACEMENT_CHARACTER } else { c }
+}
+
 impl<'a> Tokenizer<'a> {
     pub fn new(input: &'a str) -> Tokenizer<'a> {
         Tokenizer {
@@ -120,7 +125,10 @@ impl<'a> Tokenizer<'a> {
             let (c, second) = self.consume_char_reference(false);
             self.pending = second;
             Token::Character(c)
+        } else if matches!(self.mode, TokenizerMode::RawText | TokenizerMode::RcData) {
+            Token::Character(no_nul(c))
         } else {
+            // The tree builder knows what to do with a NUL in the rest.
             Token::Character(c)
         }
     }
@@ -176,7 +184,7 @@ impl<'a> Tokenizer<'a> {
             if c.is_ascii_whitespace() || c == '/' || c == '>' {
                 break;
             }
-            name.push(c.to_ascii_lowercase());
+            name.push(no_nul(c).to_ascii_lowercase());
             self.next_char();
         }
 
@@ -247,7 +255,7 @@ impl<'a> Tokenizer<'a> {
             if c.is_ascii_whitespace() || c == '=' || c == '/' || c == '>' {
                 break;
             }
-            name.push(c.to_ascii_lowercase());
+            name.push(no_nul(c).to_ascii_lowercase());
             self.next_char();
         }
 
@@ -291,7 +299,7 @@ impl<'a> Tokenizer<'a> {
                 value.push(c);
                 value.extend(second);
             } else {
-                value.push(c);
+                value.push(no_nul(c));
                 self.next_char();
             }
         }
@@ -310,7 +318,7 @@ impl<'a> Tokenizer<'a> {
                 value.push(c);
                 value.extend(second);
             } else {
-                value.push(c);
+                value.push(no_nul(c));
                 self.next_char();
             }
         }
@@ -343,7 +351,7 @@ impl<'a> Tokenizer<'a> {
                 break;
             }
             match self.next_char() {
-                Some(c) => data.push(c),
+                Some(c) => data.push(no_nul(c)),
                 None => break, // unterminated at EOF
             }
         }
@@ -358,7 +366,7 @@ impl<'a> Tokenizer<'a> {
                 self.next_char();
                 break;
             }
-            data.push(c);
+            data.push(no_nul(c));
             self.next_char();
         }
         Token::Comment(data)
@@ -372,7 +380,7 @@ impl<'a> Tokenizer<'a> {
             if c.is_ascii_whitespace() || c == '>' {
                 break;
             }
-            name.push(c.to_ascii_lowercase());
+            name.push(no_nul(c).to_ascii_lowercase());
             self.next_char();
         }
         // discard the rest up to '>'
@@ -723,6 +731,29 @@ mod tests {
             assert!(
                 matches!(toks[toks.len() - 2], Token::StartTag { ref name, .. } if name == "b")
             );
+        }
+    }
+
+    #[test]
+    fn nul_is_replaced_but_in_plain_text() {
+        assert_eq!(
+            tokens("a\0<b\0 c\0='\0' d=\0></b\0><!--\0--><!\0>"),
+            vec![
+                Token::Character('a'),
+                Token::Character('\0'),
+                Token::StartTag {
+                    name: "b\u{fffd}".into(),
+                    attrs: vec![attr("c\u{fffd}", "\u{fffd}"), attr("d", "\u{fffd}")],
+                    self_closing: false,
+                },
+                Token::EndTag { name: "b\u{fffd}".into() },
+                Token::Comment("\u{fffd}".into()),
+                Token::Comment("\u{fffd}".into()),
+                Token::Eof
+            ]
+        );
+        for name in ["style", "title"] {
+            assert_eq!(rawtext_body(&tokens(&format!("<{name}>a\0</{name}>"))), "a\u{fffd}");
         }
     }
 
