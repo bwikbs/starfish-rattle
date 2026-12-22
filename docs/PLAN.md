@@ -932,7 +932,7 @@ impl TextMeasurer for FontMeasurer<'_> {
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics;
 }
 
-/// 전위 순서로 박스마다 배경 → 테두리(4변) → 텍스트. 맨 앞에 캔버스 배경
+/// 전위 순서로 모든 박스의 배경 → 테두리(4변), 그 뒤에 전위 순서로 모든 텍스트(CSS 2 부록 E). 맨 앞에 캔버스 배경
 /// (`canvas` = 픽셀 버퍼의 (폭, 높이)).
 pub fn build_display_list(tree: &BoxTree, doc: &Document, styled: &StyledTree, fonts: &FontDb, canvas: (f32, f32)) -> Vec<PaintCmd>;
 
