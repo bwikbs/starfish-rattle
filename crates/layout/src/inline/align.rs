@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use starfish_dom::NodeId;
-use starfish_style::{ComputedStyle, StyledTree};
+use starfish_style::{ComputedStyle, LineHeight, StyledTree};
 
 use super::run::{Piece, Word};
 use super::used_line_height;
@@ -20,6 +20,21 @@ pub(super) fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
     let line_height = used_line_height(style, lm);
     let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
     (above, line_height - above)
+}
+
+/// What the fallback face takes above and below the baseline if it draws some of `word`. A given line
+/// height holds for all faces.
+// Not in the `Inline` of the word, which is for all the lines that box is on.
+pub(super) fn fallback_extent<M: TextMeasurer>(word: &Word, cx: &Cx<M>) -> Option<(f32, f32)> {
+    let Piece::Text(text) = &word.piece else {
+        return None;
+    };
+    let style = style_of(cx.styled, word.style);
+    if style.line_height != LineHeight::Normal {
+        return None;
+    }
+    let metrics = cx.m.fallback_metrics(text, &FontQuery::of(&style))?;
+    Some(extent(&style, &metrics))
 }
 
 /// What an inline box, or the container of the lines, gives the words in it.
@@ -156,4 +171,75 @@ pub(super) fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &Styl
     // What it cuts does not count (CSS 2.1 §10.8.1).
     let baseline = baseline.filter(|_| is_flex(tree, id, styled) || !clips(tree, id, styled));
     baseline.map_or(d.margin_box().height, |b| d.margin.top + b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boxtree::BoxKind;
+    use crate::{DefaultMeasurer, ImageSizes, Viewport};
+
+    /// The metrics of DejaVu Sans at 16px, and of D2Coding for Hangul. Others are scaled from them.
+    struct TwoFaces;
+    impl TextMeasurer for TwoFaces {
+        fn measure(&self, text: &str, font: &FontQuery) -> f32 {
+            DefaultMeasurer.measure(text, font)
+        }
+        fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
+            metrics(font.size / 16.0, 15.0, 0.0)
+        }
+        fn fallback_metrics(&self, text: &str, font: &FontQuery) -> Option<LineMetrics> {
+            let is_used = text.contains('\u{ac00}');
+            is_used.then(|| metrics(font.size / 16.0, 14.0, 1.0))
+        }
+    }
+
+    fn metrics(scale: f32, ascent: f32, line_gap: f32) -> LineMetrics {
+        LineMetrics {
+            ascent: ascent * scale,
+            descent: 4.0 * scale,
+            line_gap: line_gap * scale,
+            x_height: 0.0,
+        }
+    }
+
+    /// At 16px as measured in Chrome with these faces.
+    #[test]
+    fn the_fallback_face_counts_in_the_lines_it_is_on() {
+        // The baseline of each line, and its height.
+        let cases: [(&str, &[(f32, f32)]); 9] = [
+            ("a", &[(15.0, 19.0)]),
+            // 14 and 5 of its own.
+            ("\u{ac00}", &[(15.0, 20.0)]),
+            ("a <b>b\u{ac00}</b>", &[(15.0, 20.0)]),
+            // Not in the other lines of the same text.
+            (
+                "<b>a\n\u{ac00}\nb</b>",
+                &[(15.0, 19.0), (15.0, 20.0), (15.0, 19.0)],
+            ),
+            // Its half leading is 1 px here: 29 and 9.
+            ("a <b style=font-size:32px>\u{ac00}</b>", &[(30.0, 39.0)]),
+            // The line height of its own element is what matters.
+            ("<b style=line-height:19px>\u{ac00}</b>", &[(15.0, 19.0)]),
+            ("<b style=line-height:1>\u{ac00}</b>", &[(15.0, 19.0)]),
+            ("<p style=line-height:2px>\u{ac00}</p>", &[(6.0, 2.0)]),
+            (
+                "<p style=line-height:2px>a<b style=line-height:normal>\u{ac00}</b></p>",
+                &[(15.0, 20.0)],
+            ),
+        ];
+        for (html, want) in cases {
+            let doc = starfish_html::parse(&format!("<body>{html}</body>"));
+            let css = "body{font-size:16px;white-space:pre}";
+            let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
+            let (viewport, images) = (Viewport::from_width(400.0), ImageSizes::new());
+            let tree = crate::layout(&doc, &styled, viewport, &images, &TwoFaces);
+            let boxes = tree.preorder().into_iter().map(|id| tree.get(id));
+            let lines = boxes.filter(|b| b.kind == BoxKind::LineBox);
+            let got: Vec<_> = lines
+                .map(|b| (b.baseline, b.dimensions.content.height))
+                .collect();
+            assert_eq!(got, want, "{html}");
+        }
+    }
 }
