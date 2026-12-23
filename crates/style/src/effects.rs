@@ -42,14 +42,14 @@ pub(crate) fn apply(
             let image = match comps {
                 [c] if is_word(c, "none") => Some(None),
                 [Component::Function { name, raw_args }] if name == "linear-gradient" => {
-                    gradient_of(raw_args, units).map(Some)
+                    gradient_of(raw_args, units, style.color).map(Some)
                 }
                 _ => None,
             };
             set(&mut style.background_image, image.map(|g| g.map(Rc::new)))
         }
         "background" => {
-            let Some((color, image)) = background_of(comps, units) else { return false };
+            let Some((color, image)) = background_of(comps, units, style.color) else { return false };
             set_background_color(style, color.unwrap_or(Some(TRANSPARENT)));
             style.background_image = image.map(Rc::new);
             true
@@ -77,19 +77,24 @@ fn set_background_color(style: &mut ComputedStyle, color: Option<Rgba>) {
 
 /// The color, as in [`color_or_current`], and the gradient of `background`. A valid value with an image that is
 /// not drawn has only its color. Without one it is dropped, so that the fallback before it stays.
-fn background_of(comps: &[Component], units: &Units) -> Option<(Option<Option<Rgba>>, Option<LinearGradient>)> {
+/// `current` is currentColor.
+fn background_of(
+    comps: &[Component],
+    units: &Units,
+    current: Rgba,
+) -> Option<(Option<Option<Rgba>>, Option<LinearGradient>)> {
     if comps.len() > MAX_BACKGROUND {
         return None;
     }
     let mut layers = comps.split(|c| *c == Component::Comma);
-    let mut layer = layer_of(layers.next()?, units)?;
+    let mut layer = layer_of(layers.next()?, units, current)?;
     for next in layers {
         // Only the last layer may have a color.
         if layer.color.is_some() {
             return None;
         }
         let lost = layer.lost || layer.gradient.is_some();
-        layer = layer_of(next, units)?;
+        layer = layer_of(next, units, current)?;
         layer.lost |= lost || layer.gradient.is_some();
         layer.gradient = None;
     }
@@ -108,7 +113,7 @@ struct Layer {
 }
 
 /// `<image> || <position> [/ <size>]? || <repeat> || <attachment> || <box> || <box> || <color>`.
-fn layer_of(comps: &[Component], units: &Units) -> Option<Layer> {
+fn layer_of(comps: &[Component], units: &Units, current: Rgba) -> Option<Layer> {
     if comps.is_empty() {
         return None;
     }
@@ -127,7 +132,7 @@ fn layer_of(comps: &[Component], units: &Units) -> Option<Layer> {
         } else if !image && let Component::Function { name, raw_args } = c && name == "linear-gradient" {
             image = true;
             // shortcut: an invalid one passes too, as `gradient_of` does not tell it from one that it can't read.
-            layer.gradient = gradient_of(raw_args, units);
+            layer.gradient = gradient_of(raw_args, units, current);
             layer.lost = layer.gradient.is_none();
         } else if !image && is_other_image(c) {
             image = true;
@@ -238,9 +243,10 @@ fn position_len(comps: &[Component], units: &Units) -> Option<usize> {
 }
 
 /// `[<angle> | to <side or corner>]? , <stop> , <stop>..`
-// shortcut: `currentcolor`, a hint such as `red, 30%, blue`, `in oklab` and a single stop without two
-// positions make the gradient invalid; add each when a page needs it.
-fn gradient_of(raw_args: &str, units: &Units) -> Option<LinearGradient> {
+// shortcut: a hint such as `red, 30%, blue`, `in oklab` and a single stop without two
+// positions make the gradient invalid; add each when a page needs it. A child that inherits a gradient with
+// currentColor has the color of its parent there.
+fn gradient_of(raw_args: &str, units: &Units, current: Rgba) -> Option<LinearGradient> {
     if raw_args.len() > MAX_GRADIENT {
         return None;
     }
@@ -253,14 +259,15 @@ fn gradient_of(raw_args: &str, units: &Units) -> Option<LinearGradient> {
     }
     let mut stops = Vec::new();
     for part in parts {
-        let [Component::Color(color), places @ ..] = part else { return None };
+        let [color, places @ ..] = part else { return None };
+        let color = color_or_current(color)?.unwrap_or(current);
         let place = |c: &Component| length(c, units);
         match places {
-            [] => stops.push(GradientStop { color: *color, pos: None }),
-            [a] => stops.push(GradientStop { color: *color, pos: Some(place(a)?) }),
+            [] => stops.push(GradientStop { color, pos: None }),
+            [a] => stops.push(GradientStop { color, pos: Some(place(a)?) }),
             [a, b] => {
-                stops.push(GradientStop { color: *color, pos: Some(place(a)?) });
-                stops.push(GradientStop { color: *color, pos: Some(place(b)?) });
+                stops.push(GradientStop { color, pos: Some(place(a)?) });
+                stops.push(GradientStop { color, pos: Some(place(b)?) });
             }
             _ => return None,
         }

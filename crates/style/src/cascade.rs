@@ -10,8 +10,8 @@ use crate::computed::{
 };
 use crate::effects;
 use crate::properties::{
-    Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, fit_font_size,
-    font_family_of, font_of, font_size_of, is_word, line_height_of, single, unset,
+    Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths,
+    color_or_current, fit_font_size, font_family_of, font_of, font_size_of, is_word, line_height_of, single, unset,
 };
 use crate::values::Units;
 use crate::vars::{VarCache, has_var};
@@ -117,6 +117,7 @@ pub(crate) fn cascade(
 
     // Apply font-size first so `em` on other lengths resolves against this
     // element's own computed font-size, and the family with it, on which the size depends.
+    // The color too, which is the currentColor of the others.
     let mut result = parent.inherit_from();
     let style = &mut result;
     let mut pending = Pending::default();
@@ -141,8 +142,16 @@ pub(crate) fn cascade(
     }
     for m in &matched {
         let Declaration { name, value, .. } = m.declaration;
+        let sets_color = matches!(name.as_str(), "color" | "all");
+        if sets_color && !apply_wide_keyword(style, "color", value, parent, &mut pending) {
+            match single(&value.components, color_or_current) {
+                Some(color) if name == "color" => style.color = color.unwrap_or(parent.color),
+                _ if m.has_var => style.color = parent.color,
+                _ => {}
+            }
+        }
         let (sets_size, sets_family) = match name.as_str() {
-            "font" => (true, true),
+            "font" | "all" => (true, true),
             "font-size" => (true, false),
             "font-family" => (false, true),
             _ => continue,
@@ -155,6 +164,7 @@ pub(crate) fn cascade(
         let (size, family) = match name.as_str() {
             "font" => read_font(m, &of_parent, &of_parent, families, vars).map(|font| (font.size, font.family)).unzip(),
             "font-size" => (single(&value.components, |c| font_size_of(c, &of_parent)), None),
+            "all" => (None, None),
             _ => (None, read_family(m, &value.raw, families, vars)),
         };
         if m.has_var && sets_size && size.is_none() {
@@ -176,7 +186,7 @@ pub(crate) fn cascade(
     for width in border_widths(style) {
         *width = MEDIUM;
     }
-    for m in matched.iter().filter(|m| !matches!(m.declaration.name.as_str(), "font-size" | "font-family")) {
+    for m in matched.iter().filter(|m| !matches!(m.declaration.name.as_str(), "color" | "font-size" | "font-family")) {
         let Declaration { name, value, .. } = m.declaration;
         if apply_wide_keyword(style, name, value, parent, &mut pending) {
             continue;
@@ -309,6 +319,7 @@ fn line_width(px: f32) -> f32 {
 /// `hidden` has a computed width of 0.
 fn finish_borders(style: &mut ComputedStyle, pending: &Pending) {
     style.border_color = pending.border_color.map(|color| color.unwrap_or(style.color));
+    style.border_is_current_color = pending.border_color.map(|color| color.is_none());
     let lines = style.border_style;
     for (width, line) in border_widths(style).into_iter().zip(lines) {
         *width = if line == BorderStyle::None { 0.0 } else { line_width(*width) };
