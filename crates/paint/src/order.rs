@@ -1,13 +1,18 @@
 // Ported from starfish-rs crates/paint/src/order.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 // One loop sorts the boxes, where that file goes over each stacking context three times. The opacity
 // of inline elements is not from it: starfish-rs paints them opaque.
-//! The order in which the boxes of a page are painted (CSS 2.1 Appendix E, without `z-index`).
+//! The order in which the boxes of a page are painted (CSS 2.1 Appendix E).
 
 use starfish_dom::{Document, NodeId};
 use starfish_layout::{BoxId, BoxKind, BoxTree, LayoutBox, Level};
 use starfish_style::{ComputedStyle, Display, Position, StyledTree};
 
+use crate::clip::Clips;
+
 pub(crate) enum Step {
+    /// What follows is cut to the padding box of this box, and by all that cuts that. Only if it is not
+    /// what it was, and before the `Open` of a box that is cut.
+    Clip(Option<BoxId>),
     /// What follows up to its `Close` is one picture of this opacity, which is below 1.
     Open(f32),
     Close,
@@ -28,8 +33,9 @@ struct Group {
     floats: Vec<Item>,
     /// The words, inline-blocks, images and flex items.
     inlines: Vec<Item>,
-    /// If the box is a stacking context: what is positioned or translucent in it.
-    raised: Vec<Item>,
+    /// If the box is a stacking context: what is positioned, translucent or has a `z-index` in it, with
+    /// that, which is 0 for `auto`.
+    raised: Vec<(i32, Item)>,
 }
 
 impl Group {
@@ -44,14 +50,21 @@ impl Group {
         f(Step::Paint(self.id, 1.0));
     }
 
-    /// Moves what comes after the blocks onto the stack `todo`.
-    fn put_rest(&mut self, todo: &mut Vec<Option<Item>>) {
+    /// Moves what comes after the box itself onto the stack `todo`. This is the group `n`.
+    fn put_rest(&mut self, n: usize, todo: &mut Vec<Option<Item>>) {
         if self.opacity < 1.0 {
             todo.push(None);
         }
-        for list in [&mut self.raised, &mut self.inlines, &mut self.floats] {
+        let mut below = std::mem::take(&mut self.raised);
+        // Those with the same one stay in document order.
+        below.sort_by_key(|(z, _)| *z);
+        let above = below.split_off(below.partition_point(|(z, _)| *z < 0));
+        todo.extend(above.into_iter().rev().map(|(_, item)| Some(item)));
+        for list in [&mut self.inlines, &mut self.floats] {
             todo.extend(std::mem::take(list).into_iter().rev().map(Some));
         }
+        todo.push(Some(Item::Blocks(n)));
+        todo.extend(below.into_iter().rev().map(|(_, item)| Some(item)));
     }
 }
 
@@ -59,13 +72,33 @@ impl Group {
 enum Item {
     /// An index into the groups.
     Group(usize),
+    /// The blocks of a group.
+    Blocks(usize),
     /// A word or a marker, and the opacity of the inline elements around it.
     Word(BoxId, f32),
     Picture(BoxId),
 }
 
 /// Calls `f` with each step, from the root on.
-pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, mut f: impl FnMut(Step)) {
+pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, clips: &Clips, mut f: impl FnMut(Step)) {
+    let mut clip = None;
+    // The `Open` before the box that it is for, which tells what cuts both.
+    let mut open = None;
+    let mut f = |step: Step| match step {
+        Step::Open(_) => open = Some(step),
+        Step::Paint(id, _) | Step::Picture(id) => {
+            let by = clips.of(id);
+            if by != clip {
+                clip = by;
+                f(Step::Clip(by));
+            }
+            if let Some(open) = open.take() {
+                f(open);
+            }
+            f(step);
+        }
+        _ => f(step),
+    };
     let opacity = own_style(tree.get(tree.root()), styled).map_or(1.0, |s| s.opacity);
     let root = Group::new(tree.root(), opacity);
     root.begin(&mut f);
@@ -73,7 +106,7 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, mut f: i
     let mut groups = sort(root, tree, doc, styled, &mut f);
     // What is to come, the last one first. `None` closes a picture.
     let mut todo = Vec::new();
-    groups[0].put_rest(&mut todo);
+    groups[0].put_rest(0, &mut todo);
     while let Some(item) = todo.pop() {
         match item {
             None => f(Step::Close),
@@ -82,10 +115,12 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, mut f: i
             Some(Item::Group(n)) => {
                 let group = &mut groups[n];
                 group.begin(&mut f);
-                for id in std::mem::take(&mut group.blocks) {
+                group.put_rest(n, &mut todo);
+            }
+            Some(Item::Blocks(n)) => {
+                for id in std::mem::take(&mut groups[n].blocks) {
                     f(Step::Paint(id, 1.0));
                 }
-                group.put_rest(&mut todo);
             }
         }
     }
@@ -102,7 +137,7 @@ struct Spot {
 }
 
 /// Puts each box into the list that it is painted from, in document order, but for the blocks of `root`:
-/// those are painted. `root` is the first group.
+/// those are painted, unless something may have to go below them. `root` is the first group.
 fn sort(
     root: Group,
     tree: &BoxTree,
@@ -111,6 +146,8 @@ fn sort(
     f: &mut impl FnMut(Step),
 ) -> Vec<Group> {
     let inlines = Inlines::new(tree, doc, styled);
+    let below = |i: usize| styled.get(NodeId::from_index(i)).is_some_and(|s| s.z_index.is_some_and(|z| z < 0));
+    let has_below = (0..doc.len()).any(below);
     let b = tree.get(root.id);
     let mut groups = vec![root];
     let mut stack = Vec::new();
@@ -121,31 +158,37 @@ fn sort(
             // shortcut: a translucent inline element is taken apart into its words and boxes, so where
             // these overlap they show through each other; make it a group when layout keeps a box for it.
             let inline = inlines.at(b.style.node());
-            let list = if inline.is_raised { &mut groups[context].raised } else { &mut groups[group].inlines };
-            list.push(Item::Word(id, inline.opacity));
+            let item = Item::Word(id, inline.opacity);
+            if inline.is_raised {
+                groups[context].raised.push((inline.z.unwrap_or(0), item));
+            } else {
+                groups[group].inlines.push(item);
+            }
             continue;
         }
         let style = own_style(b, styled);
         if let Some(s) = style {
             let inline = doc.parent(b.style.node()).map_or(Inline::NONE, |p| inlines.at(p));
             let opacity = s.opacity * inline.opacity;
-            let is_context = opacity < 1.0 || s.position == Position::Fixed;
+            // That of an inline element around it holds it, too.
+            let z = inline.z.or(s.z_index.filter(|_| is_item || s.position != Position::Static));
+            let is_context = opacity < 1.0 || s.position == Position::Fixed || z.is_some();
             let is_raised = is_context || inline.is_raised || s.position != Position::Static;
             if b.kind != BoxKind::InlineBlock && b.level == Level::Block && !is_raised && !is_item {
                 match group {
-                    0 => f(Step::Paint(id, 1.0)),
+                    0 if !has_below => f(Step::Paint(id, 1.0)),
                     _ => groups[group].blocks.push(id),
                 }
             } else {
                 let new = groups.len();
-                let list = if is_raised {
-                    &mut groups[context].raised
+                let item = Item::Group(new);
+                if is_raised {
+                    groups[context].raised.push((z.unwrap_or(0), item));
                 } else if b.level == Level::Float {
-                    &mut groups[group].floats
+                    groups[group].floats.push(item);
                 } else {
-                    &mut groups[group].inlines
-                };
-                list.push(Item::Group(new));
+                    groups[group].inlines.push(item);
+                }
                 groups.push(Group::new(id, opacity));
                 group = new;
                 if is_context {
@@ -182,10 +225,13 @@ struct Inline {
     opacity: f32,
     /// One of them is positioned or translucent.
     is_raised: bool,
+    /// The `z-index` of the outermost one that is a stacking context.
+    // shortcut: the order of those in it is that of the document; make it a group when layout keeps a box for it.
+    z: Option<i32>,
 }
 
 impl Inline {
-    const NONE: Inline = Inline { opacity: 1.0, is_raised: false };
+    const NONE: Inline = Inline { opacity: 1.0, is_raised: false, z: None };
 }
 
 /// The inline elements of a page. Layout leaves no box for them.
@@ -214,8 +260,12 @@ impl Inlines {
         while let Some(node) = stack.pop() {
             if let (false, Some(s)) = (has_box[node.index()], styled.get(node)) {
                 let around = doc.parent(node).map_or(Inline::NONE, |p| of_node[p.index()]);
-                of_node[node.index()] =
-                    Inline { opacity: around.opacity * s.opacity, is_raised: around.is_raised || raises(s) };
+                let z = s.z_index.filter(|_| s.position != Position::Static);
+                of_node[node.index()] = Inline {
+                    opacity: around.opacity * s.opacity,
+                    is_raised: around.is_raised || raises(s),
+                    z: around.z.or(z).or((s.opacity < 1.0).then_some(0)),
+                };
             }
             let mut child = doc.first_child(node);
             while let Some(c) = child {
@@ -241,7 +291,8 @@ mod tests {
         let css = format!(".b{{display:inline-block;width:9px;height:9px}} .r{{position:relative}} {css}");
         let (doc, styled, tree) = page(html, &css, 400.0, &fonts());
         let mut out = Vec::new();
-        walk(&tree, &doc, &styled, |step| match step {
+        walk(&tree, &doc, &styled, &Clips::new(&tree, &doc, &styled), |step| match step {
+            Step::Clip(_) => panic!("nothing cuts"),
             Step::Open(opacity) => out.push(format!("({opacity}")),
             Step::Close => out.push(")".to_string()),
             Step::Picture(id) => {
@@ -324,6 +375,50 @@ mod tests {
     #[test]
     fn the_root_is_a_stacking_context() {
         assert_eq!(order("<div id=a class=r>one</div>two", "html{opacity:.5}"), "(0.5 two #a one )");
+    }
+
+    #[test]
+    fn boxes_go_by_their_z_index() {
+        let boxes = |css: &str| order("<i id=a></i><i id=b></i><i id=c></i><p id=p>one</p><i id=d></i>", &format!("i{{position:absolute}} {css}"));
+        assert_eq!(boxes(""), "#p one #a #b #c #d");
+        // Those below 0 are below the blocks, and 0 is `auto`.
+        assert_eq!(boxes("#a{z-index:2} #b{z-index:1} #c{z-index:0} #d{z-index:-1}"), "#d #p one #c #b #a");
+        assert_eq!(boxes("#a{z-index:-1} #b{z-index:-2} #c{z-index:-1}"), "#b #a #c #p one #d");
+        assert_eq!(boxes("#a{z-index:2147483647} #d{z-index:-2147483648} #b{z-index:1}"), "#d #p one #c #b #a");
+        // It is only for what is positioned.
+        assert_eq!(boxes("#a,#p{position:static;z-index:-1}"), "#p one #b #c #d");
+    }
+
+    #[test]
+    fn a_box_below_its_context_is_over_the_background_of_that() {
+        let html = |css: &str| {
+            let html = "<div id=e>zero</div><div id=a class=r><i id=b style='position:absolute;z-index:-1'></i><p id=c>one</p></div>";
+            order(html, &format!("#a{{{css}}}"))
+        };
+        assert_eq!(html(""), "#b #e zero #a #c one");
+        for css in ["z-index:0", "opacity:.99", "position:fixed"] {
+            let got = html(css);
+            assert!(got.contains("#a #b #c one"), "{css}: {got}");
+        }
+        // All that is in a context goes where that goes.
+        let nested = "<div id=a class=r style='z-index:1'><p id=b class=r style='z-index:99'></p></div><div id=c class=r style='z-index:2'></div>";
+        assert_eq!(order(nested, ""), "#a #b #c");
+        assert_eq!(order(nested, "#a{position:static}"), "#a #c #b");
+    }
+
+    #[test]
+    fn flex_items_have_a_z_index() {
+        let html = "<div id=f><p id=a>one</p><p id=b>two<i id=e class=b style='z-index:-9'></i></p><p id=c><i id=d class='b r' style='z-index:9'></i></p></div>";
+        let css = |css: &str| order(html, &format!("#f{{display:flex}} {css}"));
+        assert_eq!(css("#a{z-index:1} #b{z-index:-1}"), "#b two #e #f #c #a one #d");
+        assert_eq!(css("#c{z-index:0}"), "#f #a one #b two #e #c #d");
+        assert_eq!(css("#f{display:block} #a{z-index:1}"), "#f #a #b #c one two #e #d");
+    }
+
+    #[test]
+    fn inline_elements_with_a_z_index() {
+        let html = "one <span class=r style='z-index:-1'>two <b class=r style='z-index:5'>three <i id=a class='b r' style='z-index:7'></i></b></span>                    <span class=r><b class=r style='z-index:-2'>four</b></span><p id=p></p>";
+        assert_eq!(order(html, ""), "four two three #a #p one");
     }
 
     #[test]

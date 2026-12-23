@@ -572,6 +572,27 @@ fn automatic_minimum_sizes() {
             "<flex;flex-direction:column;height:30px><height:10px>a</><min-height:0>b<br>c</></>",
             "0 0 400 30, 0 0 400 10, 0 10 400 20",
         ),
+        // What is cut has none, an image neither, but for its `min-width`.
+        (
+            "<flex;width:60px><overflow:hidden>aaaaa bb</><>cc dd</></>",
+            "0 0 60 40, 0 0 36.9 40, 36.9 0 23.1 40",
+        ),
+        (
+            "<flex;width:60px><width:90px;overflow:hidden>aaaaa</><flex:none>cc dd</></>",
+            "0 0 60 20, 0 0 10 20, 10 0 50 20",
+        ),
+        (
+            "<flex;width:60px><width:90px;overflow:hidden;min-width:20px>a</><flex:none>cc dd</></>",
+            "0 0 60 20, 0 0 20 20, 20 0 50 20",
+        ),
+        (
+            "<flex;width:60px><i width:40px;height:20px;overflow:hidden><flex:none>cc dd</></>",
+            "0 0 60 20, 0 0 10 20, 10 0 50 20",
+        ),
+        (
+            "<flex;flex-direction:column;height:30px><overflow:hidden>a</><flex:none>b</></>",
+            "0 0 400 30, 0 0 400 10, 0 10 400 20",
+        ),
         // A percentage of a height that is not known is no minimum at all.
         (
             "<flex;flex-direction:column;max-height:20px><min-height:50%><height:30px></></><flex:none>b</></>",

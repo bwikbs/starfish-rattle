@@ -9,8 +9,9 @@ use starfish_font::{FontDb, FontSpec};
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
 use starfish_style::{ComputedStyle, Display, LinearGradient, Rgba, StyledTree};
 
+use crate::clip::Clips;
 use crate::decoration::{Decorations, OVER_TEXT, UNDER_TEXT};
-use crate::effects::{emit_box, emit_marker};
+use crate::effects::{content_corners, emit_box, emit_marker};
 use crate::font_of;
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
@@ -45,7 +46,11 @@ pub enum PaintCmd {
     Gradient { rect: Rect, corners: Corners, gradient: LinearGradient },
     /// The shadow of the border box `rect`. Nothing is painted where that box is.
     Shadow { rect: Rect, corners: Corners, color: Rgba, blur: f32, spread: f32, offset: (f32, f32) },
-    Image { dest: Rect, image: ImageId },
+    /// `corners` are those of `dest`, which is inside the border and the padding.
+    Image { dest: Rect, corners: Corners, image: ImageId },
+    /// What follows is painted only inside `rect`, if there is one, and inside all of `round`, up to the next `Clip`.
+    /// It has no end of its own, and layers do not matter to it. `rect` is on whole pixels and in all of `round`.
+    Clip { rect: Option<Rect>, round: Vec<(Rect, Corners)> },
     /// What follows up to its `PopLayer` is painted as one picture, and that with this opacity.
     PushLayer { opacity: f32 },
     PopLayer,
@@ -63,10 +68,24 @@ pub fn build_display_list(
     let mut out = Vec::new();
     let mut decorations = Decorations::new(tree, fonts, canvas);
     let source = canvas_source(doc, styled, tree.get(tree.root()).style.node());
-    walk(tree, doc, styled, |step| match step {
+    let clips = Clips::new(tree, doc, styled);
+    let is_visible = |b: &LayoutBox| styled.get(b.style.node()).is_none_or(|s| s.visible);
+    walk(tree, doc, styled, &clips, |step| match step {
+        Step::Clip(by) => {
+            // Nothing was painted with the one before.
+            if matches!(out.last(), Some(PaintCmd::Clip { .. })) {
+                out.pop();
+            }
+            out.push(clips.command(by));
+        }
         Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
         Step::Close => out.push(PaintCmd::PopLayer),
-        Step::Picture(id) => emit_image(tree.get(id), images, &mut out),
+        Step::Picture(id) => {
+            let b = tree.get(id);
+            if let Some(style) = own_style(b, styled).filter(|s| s.visible) {
+                emit_image(b, style, images, &mut out);
+            }
+        }
         Step::Paint(id, opacity) => {
             let b = tree.get(id);
             // Here, as the opacity of the root is that of the canvas, too.
@@ -81,6 +100,9 @@ pub fn build_display_list(
                     let corners = Corners::default();
                     out.push(PaintCmd::Gradient { rect, corners, gradient: gradient.clone() });
                 }
+            }
+            if !is_visible(b) {
+                return;
             }
             if let Some(style) = own_style(b, styled) {
                 emit_box(tree, b, style, source != Some(b.style.node()), &mut out);
@@ -118,13 +140,13 @@ fn canvas_source(doc: &Document, styled: &StyledTree, root: NodeId) -> Option<No
 }
 
 /// The image, or a thin gray frame for a broken one.
-fn emit_image(b: &LayoutBox, images: &ImageStore, out: &mut Vec<PaintCmd>) {
+fn emit_image(b: &LayoutBox, style: &ComputedStyle, images: &ImageStore, out: &mut Vec<PaintCmd>) {
     let dest = b.dimensions.content;
     if dest.width <= 0.0 || dest.height <= 0.0 {
         return;
     }
     if let Some(image) = images.of_node(b.style.node()) {
-        out.push(PaintCmd::Image { dest, image });
+        out.push(PaintCmd::Image { dest, corners: content_corners(b, style), image });
         return;
     }
     let (right, bottom) = (dest.x + dest.width - 1.0, dest.y + dest.height - 1.0);
@@ -413,13 +435,42 @@ mod tests {
             fill(0.0, 0.0, 22.0, 12.0, RED),
             fill(0.0, 12.0, 22.0, 12.0, RED),
             fill(0.0, 24.0, 2.0, 12.0, RED),
-            PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), image },
+            PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), corners: Corners::default(), image },
             fill(1.0, 13.0, 20.0, 1.0, gray),
             fill(1.0, 22.0, 20.0, 1.0, gray),
             fill(1.0, 13.0, 1.0, 10.0, gray),
             fill(20.0, 13.0, 1.0, 10.0, gray),
         ];
         assert_eq!(cmds, expected);
+    }
+
+    #[test]
+    fn the_corners_of_an_image_are_inside_its_padding() {
+        let fonts = fonts();
+        let css = "img{border-radius:9px 9px 2px;border:3px solid;padding:2px 0 0}";
+        let (doc, styled, tree) = page("<img src=a width=20 height=10>", css, 800.0, &fonts);
+        let node = (0..doc.len()).map(NodeId::from_index).find(|n| doc.tag_name(*n) == Some("img")).unwrap();
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(1, 1, vec![9; 4]).unwrap());
+        images.assign(node, image);
+        let cmds = build_display_list(&tree, &doc, &styled, &fonts, &images, (800.0, 600.0));
+        let corners = cmds.iter().find_map(|c| if let PaintCmd::Image { corners, .. } = c { Some(*corners) } else { None });
+        // The border box is 18 px high, so that 9 px fit twice.
+        assert_eq!(corners, Some(Corners { x: [6.0, 6.0, 0.0, 6.0], y: [4.0, 4.0, 0.0, 6.0] }));
+    }
+
+    #[test]
+    fn what_is_not_visible_is_not_painted_but_what_is_in_it() {
+        let html = "<div id=a><u>one<b id=b>two</b></u><img src=x width=9 height=9><ul><li>three</ul></div>";
+        let hidden = "#a{visibility:hidden;background:#ff0000;border:1px solid}";
+        assert_eq!(list(html, hidden), []);
+        // The line is that of the hidden <u>.
+        let cmds = list(html, &format!("{hidden} #b{{visibility:visible}}"));
+        assert!(matches!(&cmds[..], [PaintCmd::FillRect { .. }, PaintCmd::GlyphRun { text, .. }] if text == "two"), "{cmds:?}");
+        // The canvas is not in the element that it takes its background from.
+        let cmds = list("one", "body{visibility:hidden;background:#ff0000}");
+        assert_eq!(fills(&cmds), [(rect(0.0, 0.0, 800.0, 600.0), RED)]);
+        assert_eq!(cmds.len(), 1);
     }
 
     #[test]
