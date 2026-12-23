@@ -1,13 +1,13 @@
 // Ported from starfish-rs crates/layout/src/intrinsic.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! The widths of a box's content.
 
-use starfish_style::{Clear, FlexWrap, Float};
+use starfish_style::{BoxSizing, Clear, FlexWrap, Float, Length};
 
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxTree, Level, is_flex, own_context, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
-use crate::sizes::{edges, resolve_if_known};
+use crate::sizes::{Limits, edges, resolve_if_known, width_limits};
 
 /// The min-content and max-content width of the content box (CSS Sizing 3 §5.1). `min <= max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +110,8 @@ fn side_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Side {
 
 /// The `(min, max)` widths of the items of a flex container: in a row their sum with the gaps, but
 /// for `min` only if they cannot wrap, and else the widest one.
+// shortcut: a column that wraps counts as one line; its lines depend on heights, which are not
+// known here.
 fn flex_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> (f32, f32) {
     let (in_row, wraps, gap) = flex_row(tree, id, cx);
     let (mut min, mut max) = (0.0f32, 0.0f32);
@@ -120,8 +122,21 @@ fn flex_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> (f
             continue;
         }
         let (narrow, wide) = outer_widths(tree, child, cx);
+        let of_basis = in_row.then(|| basis_of(tree, child, cx)).flatten();
+        let (flexed, wide) = match of_basis {
+            Some(basis) => {
+                let content = match tree.get(child).kind {
+                    // shortcut: that of an image with a `width` can be less, by its ratio; use
+                    // `replaced_size` without it when pages need it.
+                    BoxKind::Image => f32::INFINITY,
+                    _ => content_widths(tree, child, cx).min,
+                };
+                (basis.limit(narrow, content), basis.limit(wide, content))
+            }
+            None => (narrow, wide),
+        };
         if in_row && !wraps {
-            min += gap_before + narrow;
+            min += gap_before + flexed;
         } else {
             min = min.max(narrow);
         }
@@ -133,6 +148,63 @@ fn flex_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> (f
         gap_before = gap;
     }
     (min, max)
+}
+
+/// What a `flex-basis` in px says about the width of an item.
+struct Basis {
+    /// Of the content box, and what is around this.
+    width: f32,
+    outside: f32,
+    grows: bool,
+    shrinks: bool,
+    limits: Limits,
+    /// Its minimum is `auto`.
+    auto_min: bool,
+}
+
+impl Basis {
+    /// The width `outer` of an item in the widths of its container (CSS Flexbox 1 §9.9.3): no more
+    /// than the basis if it does not grow, and no less if it does not shrink, within its limits.
+    /// `content` is the min-content width, for the automatic minimum.
+    fn limit(&self, outer: f32, content: f32) -> f32 {
+        let mut width = outer - self.outside;
+        let min = if self.auto_min {
+            let own = self.limits.size.unwrap_or(f32::INFINITY);
+            content.min(own).min(self.limits.max).min(width)
+        } else {
+            self.limits.min
+        };
+        if !self.grows {
+            width = width.min(self.width);
+        }
+        if !self.shrinks {
+            width = width.max(self.width);
+        }
+        width.min(self.limits.max).max(min) + self.outside
+    }
+}
+
+/// `None` for a basis that is not in px: percentages count as `content`.
+// Apart from what nests: a style takes a lot of stack.
+fn basis_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Option<Basis> {
+    let style = style_of(cx.styled, tree.get(id).style);
+    let Length::Px(basis) = style.flex_basis else {
+        return None;
+    };
+    let d = edges(&style, 0.0);
+    let pb = d.border_box().width;
+    let inside = match style.box_sizing {
+        BoxSizing::ContentBox => 0.0,
+        BoxSizing::BorderBox => pb,
+    };
+    Some(Basis {
+        width: (basis - inside).max(0.0),
+        outside: d.margin_box().width,
+        grows: style.flex_grow > 0.0,
+        shrinks: style.flex_shrink > 0.0,
+        limits: width_limits(&style, None, pb),
+        auto_min: style.min_width == Length::Auto,
+    })
 }
 
 /// Whether the items are in a row, whether they wrap, and the gap between two of them.

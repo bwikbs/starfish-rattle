@@ -224,3 +224,150 @@ fn flex_items() {
         ),
     ]);
 }
+
+/// An item is no wider than its basis if it does not grow, and no narrower if it does not shrink.
+#[test]
+fn a_flex_basis_limits_an_item() {
+    check(&[
+        (
+            "<display:flex><flex-basis:60px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            60,
+        ),
+        (
+            "<display:flex><flex-basis:20px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex><flex-basis:20px;min-width:0><float:left;width:40px></><float:left;width:30px></></></>",
+            20,
+            20,
+        ),
+        (
+            "<display:flex><flex-basis:90px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            70,
+        ),
+        (
+            "<display:flex><flex-basis:90px;flex-shrink:0><float:left;width:40px></><float:left;width:30px></></></>",
+            90,
+            90,
+        ),
+        (
+            "<display:flex><flex-basis:20px;flex-grow:1><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            70,
+        ),
+        (
+            "<display:flex><flex:1><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            70,
+        ),
+        (
+            "<display:flex><flex:1 1 0px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            70,
+        ),
+        (
+            "<display:flex><flex-basis:50%;width:90px><float:left;width:40px></><float:left;width:30px></></></>",
+            90,
+            90,
+        ),
+        (
+            "<display:flex><flex-basis:60px;width:90px><float:left;width:40px></><float:left;width:30px></></></>",
+            60,
+            60,
+        ),
+        (
+            "<display:flex><flex-basis:20px;width:30px><float:left;width:40px></><float:left;width:30px></></></>",
+            30,
+            30,
+        ),
+        (
+            "<display:flex><flex-basis:60px;max-width:30px><float:left;width:40px></><float:left;width:30px></></></>",
+            30,
+            30,
+        ),
+        (
+            "<display:flex><flex-basis:20px;min-width:80px><float:left;width:40px></><float:left;width:30px></></></>",
+            80,
+            80,
+        ),
+        (
+            "<display:flex><flex-basis:60px;margin:0 5px;padding:0 3px><float:left;width:40px></><float:left;width:30px></></></>",
+            56,
+            76,
+        ),
+        (
+            "<display:flex><flex-basis:60px;margin:0 5px;padding:0 3px;box-sizing:border-box><float:left;width:40px></><float:left;width:30px></></></>",
+            56,
+            70,
+        ),
+        (
+            "<display:flex;flex-wrap:wrap><flex-basis:60px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            60,
+        ),
+        (
+            "<display:flex;flex-wrap:wrap><flex-basis:20px;min-width:0><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex;flex-wrap:wrap><flex-basis:90px;flex-shrink:0><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            90,
+        ),
+        (
+            "<display:flex;flex-direction:column><flex-basis:20px><float:left;width:40px></><float:left;width:30px></></></>",
+            40,
+            70,
+        ),
+        (
+            "<display:flex><flex-basis:60px><float:left;width:40px></><float:left;width:30px></></><width:30px></><flex:none;width:9px></></>",
+            79,
+            99,
+        ),
+        (
+            "<display:flex><i flex-basis:20px><i flex-basis:60px;flex-shrink:0></>",
+            100,
+            100,
+        ),
+    ]);
+}
+
+#[test]
+fn widths_that_negative_margins_take() {
+    check(&[
+        (
+            "<float:left;width:40px></><float:left;width:30px;margin-left:-50px></><float:left;width:30px></>",
+            40,
+            70,
+        ),
+        (
+            "<float:left;width:30px;margin-left:-50px></><float:left;width:40px></>",
+            40,
+            40,
+        ),
+        (
+            "<float:left;width:40px></><float:right;width:30px;margin-right:-50px></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex;flex-wrap:wrap><width:40px></><width:10px;margin-left:-30px></></>",
+            40,
+            40,
+        ),
+    ]);
+}
+
+#[test]
+fn an_image_with_a_minimum() {
+    check(&[
+        ("<i display:block;width:50%;min-width:30px>", 30, 40),
+        ("<i display:block;max-width:50%;min-width:60px>", 60, 60),
+        ("<display:flex><i width:50%;min-width:30px></>", 30, 40),
+    ]);
+}
