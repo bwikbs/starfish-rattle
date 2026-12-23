@@ -2,21 +2,29 @@
 //! CSS source text to a stylesheet model. No cascade, no computed values and no selector matching.
 
 pub mod color;
+mod media;
 pub mod model;
 mod parser;
 pub mod selector;
 pub mod tokenizer;
 
 pub use color::parse_color;
+pub use media::{Media, media_matches};
 pub use model::{Component, Declaration, Rgba, Rule, Stylesheet, Value};
 pub use selector::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorPart, Specificity,
 };
 
-/// Never fails: it skips at-rules and drops malformed rules and declarations.
+/// [`parse_stylesheet_for`] the default [`Media`].
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
+    parse_stylesheet_for(css, &Media::default())
+}
+
+/// Never fails: it skips at-rules and drops malformed rules and declarations. But the rules in an `@media`
+/// that is true of `media` are as if they were not in one.
+pub fn parse_stylesheet_for(css: &str, media: &Media) -> Stylesheet {
     // CSS Syntax 3, 3.3. In a page the HTML tokenizer has done it.
-    parser::parse(&css.replace('\0', "\u{fffd}"))
+    parser::parse(&css.replace('\0', "\u{fffd}"), media)
 }
 
 /// Declarations without a `{}` around them, as in a `style` attribute. Never fails: it drops malformed ones.
@@ -27,6 +35,20 @@ pub fn parse_declarations(css: &str) -> Vec<Declaration> {
 /// Classifies a value like [`Value::components`], for one more look at the `raw_args` of a function.
 pub fn parse_components(css: &str) -> Vec<Component> {
     parser::parse_components(css)
+}
+
+/// How many px a unit is that is the same everywhere. `unit` is lowercase.
+pub fn absolute_unit(unit: &str) -> Option<f32> {
+    Some(match unit {
+        "px" => 1.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -553,9 +575,48 @@ mod tests {
 
     #[test]
     fn at_rule_block_skipped() {
-        let sheet = parse_stylesheet("@media screen { p { color: red } } div { color: blue }");
+        // Not `@media screen`, as starfish-rs has it: that one is true.
+        let sheet = parse_stylesheet("@supports (a: b) { p { color: red } } div { color: blue }");
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "div");
+    }
+
+    /// As Chrome has it, but for the rules around those in the blocks.
+    #[test]
+    fn media_blocks_lie_open_or_are_skipped() {
+        for (css, want) in [
+            ("a{} @media all{b{} c{}} d{}", "a b c d"),
+            ("a{} @media print{b{} c{}} d{}", "a d"),
+            ("@MEDIA all{a{}}", "a"),
+            ("@media{a{}} b{}", "a b"),
+            ("@media (width:800px) and (height:600px){a{}} b{}", "a b"),
+            ("@media all{@media all{a{}} b{}} c{}", "a b c"),
+            ("@media all{@media print{a{}} b{}} c{}", "b c"),
+            ("@media print{@media all{a{}} b{}} c{}", "c"),
+            ("@media all{@supports (a:b){a{}} b{}} c{}", "b c"),
+            ("@media all;b{}", "b"),
+            ("@media all b{} c{}", "c"),
+            ("@media all{a{}", "a"),
+            // The `}` of the block ends what is not finished in it.
+            ("@media all{a} b{}", "b"),
+            ("@media all{@import 'x'} b{}", "b"),
+            ("@media all{@media all} b{} c{}", "b c"),
+            ("@media all{@import 'x'; b{}} c{}", "b c"),
+            ("@media all{a[}]b{} c{}} d{}", "c d"),
+            // One too many is a part of the next rule, as is a `;`.
+            ("@media all{a{}}} b{} c{}", "a c"),
+            ("@media all{a{} } } b{} c{}", "a c"),
+            ("@media all{a:b;c{} d{}} e{}", "d e"),
+            ("@media (((all{a{}} b{}", ""),
+        ] {
+            let rules = parse_stylesheet(css).rules;
+            let names: Vec<String> = rules.iter().map(|r: &Rule| fmt_selector(&r.selectors[0])).collect();
+            assert_eq!(names.join(" "), want, "{css:?}");
+        }
+        let narrow = Media { width: 400.0, height: 300.0 };
+        for (media, want) in [(&narrow, 1), (&Media::default(), 0)] {
+            assert_eq!(parse_stylesheet_for("@media (max-width:400px){a{}}", media).rules.len(), want);
+        }
     }
 
     #[test]
@@ -1101,6 +1162,23 @@ mod tests {
             ("-->;width:5px;<!-- height:6px", vec!["width: 5px"]),
         ] {
             assert_eq!(declarations(css), want, "{css:?}");
+        }
+    }
+
+    #[test]
+    fn custom_properties_keep_what_others_do_not() {
+        for (css, want) in [
+            ("--X:1;--x:2;COLOR:red", vec!["--X: 1", "--x: 2", "color: red"]),
+            ("--x:;--y: ;--z: !important;color:", vec!["--x: ", "--y: ", "--z: !"]),
+            ("--x:{a:b;c};color:red", vec!["--x: {a:b;c}", "color: red"]),
+            ("--x:a{b}c", vec!["--x: a{b}c"]),
+            ("--x", vec![]),
+            ("--x 1;color:red", vec!["color: red"]),
+        ] {
+            assert_eq!(declarations(css), want, "{css:?}");
+            // In a block too.
+            let rules = parse_stylesheet(&format!("p{{{css}}}q{{}}")).rules;
+            assert_eq!((rules.len(), rules[0].declarations.len()), (2, want.len()), "{css:?}");
         }
     }
 

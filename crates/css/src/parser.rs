@@ -2,6 +2,7 @@
 //! Tokens to [`Stylesheet`]. It recovers from malformed input as CSS error handling asks.
 
 use crate::color;
+use crate::media::{Media, media_matches};
 use crate::model::{Component, Declaration, Rule, Stylesheet, Value};
 use crate::selector::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorBuilder, Specificity,
@@ -9,15 +10,15 @@ use crate::selector::{
 use crate::tokenizer::{Token, Tokenizer};
 
 /// A token and the bytes `start..end` it covers in the source.
-struct Spanned {
-    tok: Token,
+pub(crate) struct Spanned {
+    pub tok: Token,
     start: usize,
     end: usize,
 }
 
-pub(crate) fn parse(css: &str) -> Stylesheet {
+pub(crate) fn parse(css: &str, media: &Media) -> Stylesheet {
     Stylesheet {
-        rules: Parser::new(css, true).parse_rule_list(),
+        rules: Parser::new(css, true).parse_rule_list(media),
     }
 }
 
@@ -30,7 +31,7 @@ pub(crate) fn parse_components(css: &str) -> Vec<Component> {
     parser.classify_components(&parser.toks[..parser.toks.len() - 1])
 }
 
-fn tokenize(css: &str) -> Vec<Spanned> {
+pub(crate) fn tokenize(css: &str) -> Vec<Spanned> {
     let mut tokenizer = Tokenizer::new(css);
     let mut toks: Vec<Spanned> = Vec::new();
     loop {
@@ -56,11 +57,13 @@ struct Parser<'a> {
     pos: usize,
     /// Whether declarations are in a `{}` block, which a `}` ends. In a list without one a `}` is only an error.
     in_block: bool,
+    /// How many `@media` blocks the cursor is in.
+    open: usize,
 }
 
 impl<'a> Parser<'a> {
     fn new(css: &'a str, in_block: bool) -> Parser<'a> {
-        Parser { css, toks: tokenize(css), pos: 0, in_block }
+        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0 }
     }
 
     fn peek(&self) -> &Token {
@@ -80,12 +83,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_rule_list(&mut self) -> Vec<Rule> {
+    fn parse_rule_list(&mut self, media: &Media) -> Vec<Rule> {
         let mut rules = Vec::new();
         loop {
             match self.peek() {
                 Token::Eof => return rules,
-                Token::AtKeyword(_) => self.skip_at_rule(),
+                Token::AtKeyword(_) => self.at_rule(media),
+                Token::RightBrace if self.open > 0 => {
+                    self.open -= 1;
+                    self.bump();
+                }
                 // `<!--` and `-->` are nothing here, but part of whatever they are in elsewhere.
                 Token::Whitespace | Token::Cdo | Token::Cdc => self.bump(),
                 // Also from a stray `}` or `;`, which costs the rule after it (CSS Syntax 3, 5.5.3).
@@ -99,13 +106,23 @@ impl<'a> Parser<'a> {
         self.pos += component_len(&self.toks[self.pos..]).0;
     }
 
-    /// Skips to the end of the at-rule's `;` or block.
-    fn skip_at_rule(&mut self) {
+    /// Enters the block of an `@media` that is true, and skips any other at-rule with its `;` or block.
+    fn at_rule(&mut self, media: &Media) {
+        let is_media = matches!(self.peek(), Token::AtKeyword(name) if name.eq_ignore_ascii_case("media"));
+        self.bump();
+        let start = self.toks[self.pos].start;
         loop {
             match self.peek() {
                 Token::Eof => return,
+                Token::RightBrace if self.open > 0 => return,
                 Token::Semicolon => return self.bump(),
-                Token::LeftBrace => return self.skip_component(),
+                Token::LeftBrace => {
+                    if is_media && media_matches(&self.css[start..self.toks[self.pos].start], media) {
+                        self.open += 1;
+                        return self.bump();
+                    }
+                    return self.skip_component();
+                }
                 _ => self.skip_component(),
             }
         }
@@ -114,7 +131,7 @@ impl<'a> Parser<'a> {
     fn parse_qualified_rule(&mut self) -> Option<Rule> {
         let start = self.pos;
         while *self.peek() != Token::LeftBrace {
-            if *self.peek() == Token::Eof {
+            if *self.peek() == Token::Eof || (*self.peek() == Token::RightBrace && self.open > 0) {
                 return None;
             }
             self.skip_component();
@@ -153,6 +170,7 @@ impl<'a> Parser<'a> {
     /// Stops on the `;` or `}` that ends the declaration, or after the block of a nested rule.
     fn parse_declaration(&mut self) -> Option<Declaration> {
         let name = match self.peek() {
+            Token::Ident(name) if name.starts_with("--") => name.clone(),
             Token::Ident(name) => name.to_ascii_lowercase(),
             _ => {
                 self.recover_declaration();
@@ -167,13 +185,15 @@ impl<'a> Parser<'a> {
         }
         self.bump();
 
+        // A custom property has a name with a case, and can have any value, also none or a block.
+        let custom = name.starts_with("--");
         let start = self.pos;
         loop {
             match self.peek() {
                 Token::Eof | Token::Semicolon => break,
                 Token::RightBrace if self.in_block => break,
                 // A nested rule, as in `a:hover { .. }`.
-                Token::LeftBrace => {
+                Token::LeftBrace if !custom => {
                     self.recover_declaration();
                     return None;
                 }
@@ -181,7 +201,7 @@ impl<'a> Parser<'a> {
             }
         }
         let (value, important) = self.build_value(&self.toks[start..self.pos]);
-        if value.raw.is_empty() {
+        if value.raw.is_empty() && !custom {
             return None;
         }
         Some(Declaration {
@@ -294,7 +314,7 @@ impl<'a> Parser<'a> {
 
 /// How many tokens the first component value has, and whether it is closed: it is one token, or a
 /// block or function with all that is inside. Only its own closer ends a block, so `[ ( ] ) ]` is one.
-fn component_len(toks: &[Spanned]) -> (usize, bool) {
+pub(crate) fn component_len(toks: &[Spanned]) -> (usize, bool) {
     let mut closers: Vec<Token> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         match &t.tok {
@@ -316,7 +336,7 @@ fn component_len(toks: &[Spanned]) -> (usize, bool) {
 }
 
 /// The parts between the commas that are in no block or function.
-fn split_commas(toks: &[Spanned]) -> Vec<&[Spanned]> {
+pub(crate) fn split_commas(toks: &[Spanned]) -> Vec<&[Spanned]> {
     let mut out = Vec::new();
     let (mut start, mut i) = (0, 0);
     while i < toks.len() {
@@ -664,7 +684,7 @@ fn an_plus_b(raw: &str) -> Option<(i32, i32)> {
     Some((a, b))
 }
 
-fn trim_whitespace(mut toks: &[Spanned]) -> &[Spanned] {
+pub(crate) fn trim_whitespace(mut toks: &[Spanned]) -> &[Spanned] {
     while let [
         Spanned {
             tok: Token::Whitespace,
