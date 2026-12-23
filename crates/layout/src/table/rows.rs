@@ -313,3 +313,26 @@ fn share_height(sections: &mut [Section], height: f32, spacing: f32) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_that_have_room_take_nothing_of_the_limit() {
+        let row = || Row {
+            height: 0.0,
+            gap: 0.0,
+            above: 0.0,
+            percent: None,
+            is_fixed: false,
+            starts_span: false,
+        };
+        let mut rows: Vec<Row> = (0..2000).map(|_| row()).collect();
+        // Only the first of the equal ones has to grow its rows.
+        let mut spans = vec![(0..2, 10.0); MAX_WORK / 2000 + 2];
+        spans.push((0..3, 50.0));
+        grow_spanned(&mut rows, spans, 0.0);
+        assert_eq!(extent(&rows[..3], 0.0), 50.0);
+    }
+}
