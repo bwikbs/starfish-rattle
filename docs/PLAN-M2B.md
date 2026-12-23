@@ -2,9 +2,9 @@
 
 M2 다음의 묶음이다. **보통 웹 페이지가 M2 뒤에도 가장 눈에 띄게 틀리는 것**을 재어 순서를 매기고, 위에서부터 M2보다 조금 작은 크기까지 담았다. [PLAN.md](PLAN.md)의 전제(0절), 크레이트 규약(2.3절), 완료 기준(4.1절), 리뷰 체크리스트(7절)와 [PLAN-M2.md](PLAN-M2.md)의 약속(3.4절), 표기를 그대로 쓰고 여기에는 더해지는 것만 적는다.
 
-- 기준 코드: `main`(ef8da60, M2의 flex·장식·마커까지 병합됨). 레퍼런스는 starfish-rs `8866dd1` 하나다. `1a56606`은 쓰지 않는다: 여기 있는 기능이 거기에는 거의 없다.
+- 기준 코드: M2를 닫은 `main`(57f9db5)에 PR #42(칠하기 예산)와 #43(`font-size` 낱말, `<small>`·`<big>`)을 합친 것. 웨이브 0 전에 둘 다 병합되어 있어야 한다. 레퍼런스는 starfish-rs `8866dd1` 하나다. `1a56606`은 쓰지 않는다: 여기 있는 기능이 거기에는 거의 없다.
 - **(측정)** 은 이 계획을 쓰면서 이 PC에서 돌려 본 것(2026-12-23, Chrome 159), **(추정)** 은 돌려 보지 않은 것이다.
-- 3절의 시그니처는 본문을 `todo!()`로 둔 상태로 rustc 1.95.0 `cargo test`와 `tool/rattle.sh check`를 모두 통과했다(측정). 지금 크레이트에 의존하는 시험 크레이트에 바뀔 타입을 따로 적어서 확인한 것이고, 크레이트 안의 타입을 실제로 바꿔 보지는 않았다. `CustomProps::get`과 `may_break`는 본문까지 써서 두 컴파일러로 시험했다.
+- 3절의 시그니처는 두 컴파일러로 확인했다(측정): STYLE2의 뼈대(새 필드, `Length::Calc`, `Display`와 `TextAlign`의 새 값, `LineMetrics`, `FontQuery`, `LayoutBox`)는 기준 코드의 사본에 **실제로 넣어** 워크스페이스 전체가 rustc 1.95.0과 `tool/rattle.sh check`를 통과했고 M2의 게이트 결과도 CUT만 넣은 것과 같았으며(크레이트의 시험은 고치지 않아 돌리지 못했다), 나머지는 그 위의 시험 크레이트에 본문 없이 적어 통과했다. `CustomProps::get`과 `may_break`는 본문까지 써서 두 컴파일러로 시험했다.
 
 ## 1. 무엇이 가장 틀려 보이는가
 
@@ -13,7 +13,7 @@ M2 다음의 묶음이다. **보통 웹 페이지가 M2 뒤에도 가장 눈에 
 이 PC에 있는, 사람이 읽으라고 만든 HTML 385개를 모았다: 웹 기사의 사본 124개(이하 "기사"), 설치된 소프트웨어의 문서 186개("문서"), 작업 폴더의 보고서·도구 화면·견본 75개("작업"). 엔진 시험 페이지와 겹치는 것은 뺐고, 같은 폴더에서는 몇 개씩만 골랐다. 스크립트를 지우고 로컬 스타일시트를 문서 안에 넣은 뒤 Chrome에서 폭 800, 높이 2,400px까지 찍었다. 그리고 **기능을 하나씩 없앤 같은 페이지**를 다시 찍어 비교했다(3,330장). 선언이 적힌 수가 아니라 화면이 바뀐 페이지를 센 것이다.
 
 - **바뀜**: 채널 차 16을 넘는 픽셀이 0.05 % 이상인 페이지의 비율. **크게**: 그런 픽셀이 5 % 이상인 페이지의 비율. **행**: 글이나 그림이 있던 픽셀 행 가운데 사라진 비율의 평균(위에서 밀려나기만 한 행은 세지 않는다). 셋 다 기사·문서·작업의 비율을 같은 무게로 평균했다(문서가 많아 한쪽으로 쏠리는 것을 막으려고).
-- 한계: 한 번에 하나만 뺐으므로 겹치는 효과는 모른다. 기사의 71 %는 스타일시트가 원격에 있어 없는 채로 쟀으므로 CSS 기능은 실제보다 적게 나온다. 글꼴의 차이는 뺐다(DejaVu Sans로 바꾸면 거의 모든 페이지가 달라진다). 재지 않은 것: `fit-content` 같은 크기 낱말(11쪽에 적혀 있음), quirks 모드, 엔진에 이미 있는 기능의 버그. 스크립트와 결과는 이 PC의 `/home/bwikbs/.cache/rattle-review/m2b-plan/m`에 있다.
+- 한계: 한 번에 하나만 뺐으므로 겹치는 효과는 모른다. 기사의 71 %는 스타일시트가 원격에 있어 없는 채로 쟀으므로 CSS 기능은 실제보다 적게 나온다. 글꼴의 차이는 뺐다(DejaVu Sans로 바꾸면 거의 모든 페이지가 달라진다). 재지 않은 것: `fit-content` 같은 크기 낱말(11쪽에 적혀 있음), quirks 모드, 엔진에 이미 있는 기능의 버그. 스크립트와 결과, CUT과 STYLE2 뼈대의 시험판(`cut.diff`, `skeleton.diff`)은 이 PC의 `/home/bwikbs/.cache/rattle-review/m2b-plan/m`에 있다. 그림은 다시 만들 수 있어 지웠다.
 
 ### 1.2 순위
 
@@ -52,6 +52,16 @@ M2 다음의 묶음이다. **보통 웹 페이지가 M2 뒤에도 가장 눈에 
 | 30 | `inherit`, `unset`이 안 듣는 속성 | 9 | 3 | 1.2 | STYLE2 |
 | 31 | `vertical-align`(표 말고) | 7 | 3 | 0.7 | VALIGN |
 
+독립 검증(V-M2)이 알려 준 것을 같은 방법으로 따로 쟀다(행은 재지 않음):
+
+| 기능 | 바뀜 % | 크게 % | 패키지 |
+|---|---:|---:|---|
+| 높이가 남는 `<button>`의 글을 세로 가운데에 | 5 | 5 | FORM |
+| 인라인의 좌우 마진(메뉴의 간격. 11번에 이미 들어 있음) | 5 | 1 | LINES |
+| `<center>`, `align=center`·`right` 안의 블록 | 3 | 2 | STYLE2, SELECT, TABLE |
+| `<sub>`, `<sup>`의 글자 크기 | 2 | 1 | STYLE2 |
+| `border-radius`가 있는 `<img>`: 10쪽에 있으나 그림이 원격이라 대부분 비어 있어 이 방법으로는 잴 수 없다. V-M2에서 사람이 본 10쪽 가운데 5쪽 | – | – | ORDER2 |
+
 1 % 아래: `radial-gradient` 등 0.7, `text-shadow` 0.5, 그림자 여러 개·`inset` 0.4, `background: url()` 0.3, `text-indent` 0.3, `visibility` 0.2, `overflow-wrap`·`word-break` 0.2, `sticky` 0.1, `text-transform` 0.1. 화면에서 0.05 %를 넘게 바뀐 페이지가 셋 이하인 것: 점선·파선 테두리, `text-overflow`, `object-fit`, `order`·`align-content`, `text-align: end`, `lower-alpha` 등의 마커, `inside`, 다단. **적힌 횟수와 보이는 것은 다르다**: `text-overflow`는 86쪽에, `position: sticky`는 61쪽에, 점선 테두리는 74쪽에 적혀 있다.
 
 측정이 가정을 뒤집은 것:
@@ -62,7 +72,18 @@ M2 다음의 묶음이다. **보통 웹 페이지가 M2 뒤에도 가장 눈에 
 
 손으로 쓴 네 쪽(내비게이션이 있는 기사, 상품 카드, 가입 폼, 도움말)을 오늘의 엔진, starfish-rs, Chrome으로 그려 보았다. starfish-rs는 네 쪽 모두 Chrome과 거의 같은 배치다. 오늘의 엔진에서 틀린 것은 심한 순서로: 내비게이션이 본문 위에 겹침(`overflow: hidden`이 float를 감싸지 않음), 입력란과 "보내기" 단추가 보이지 않음, 표가 한 문단으로 이어짐, `<pre>`가 한 줄, 카드가 세로로 쌓임(grid), 흰 글자만 남은 배지(인라인 배경), 밑줄·인용 막대가 없음(한 변의 테두리), `*, *::before { box-sizing }`를 통째로 잃어 넘친 단추. 순위와 맞는다.
 
-### 1.3 넣으면 얼마나 나아지는가
+### 1.3 길이를 1/64px로 자르기
+
+Chrome은 모든 길이를 1/64px의 정수배로 자르고, 우리와 starfish-rs는 자르지 않는다. V-M2에서 Chrome과 다른 무작위 페이지 551개 가운데 357개의 원인이다. **두 곳만 잘라 보았다**(측정, 9줄): `sizes::resolve`가 돌려주는 px와 `used_line_height`. V-M2의 무작위 페이지 240개에서:
+
+| | 자르기 전 | 자른 뒤 |
+|---|---:|---:|
+| Chrome과 같음 | 143 | **207** |
+| 같던 것이 달라짐 | | 0 |
+
+M2의 게이트 59쪽은 그림이 모두 그대로 통과하고, 디스플레이 벡터는 셋(`demo`, `e2m1`, `bgpx`)만 달라진다. 차이는 모두 1/64px 자르기에서 온 소수부다. 이 묶음의 골든이 전부 Chrome이므로 맨 먼저 하는 것이 싸다: 뒤로 미루면 모든 패키지가 1px 어긋난 원인을 따로 찾는다. 그래서 **CUT을 웨이브 0에 둔다**(7.1절의 결정 1). 값은 "M2의 벡터는 starfish-rs와 비트까지 같다"를 세 쪽에서 잃는 것이다.
+
+### 1.4 넣으면 얼마나 나아지는가
 
 측정한 기능 가운데 **빠진 것이 하나도 없는** 페이지의 비율(링크된 시트는 있다고 치고, 글꼴은 빼고):
 
@@ -86,7 +107,11 @@ M2 다음의 묶음이다. **보통 웹 페이지가 M2 뒤에도 가장 눈에 
 | 셀렉터 | `[a]`와 연산자 6종과 ` i`, `+`, `~`, `:root`, `:empty`, `:first-`·`:last-`·`:only-`·`:nth-`·`:nth-last-`의 `child`와 `of-type`, `:not()`·`:is()`·`:where()`(복합 셀렉터의 목록), `:link`·`:any-link`, `:checked`, `:disabled`, `:enabled`, `::before`, `::after`(콜론 하나도). 들을 수 없는 것(`:hover`, `:focus`, `:visited`, `:target`, `:has()` …)은 **문법에는 맞고 언제나 맞지 않는다** |
 | 값 | `var()`와 `--*`, `calc()`(길이와 `%`의 합도), `min()`·`max()`·`clamp()`(px끼리나 `%`끼리), `vw vh vmin vmax ex ch`와 `dvh`류, `font-size` 낱말, `inherit`·`initial`·`unset`을 모든 지원 속성에 |
 | `@media` | `<media-query-list>`: `screen`, `all`, `not`, `only`, `and`, `or`, `,`; `width`·`height`(`min-`, `max-`, 범위 문법), `orientation`, `prefers-*`, `hover`, `pointer`. `<style media>`도 |
-| 테두리 | 변마다의 폭·모양·색: `border-top` 등, `border-top-style`·`-color` 등, `border-style`·`border-color`의 1~4값; `dashed`, `dotted`, `double` |
+| 테두리 | 변마다의 폭·유무·색: `border-top` 등, `border-top-style`·`-color` 등, `border-style`·`border-color`의 1~4값. 그리는 모양은 실선 하나다 |
+| 정렬 | `<center>`, `align=`이 있는 `<div>`·`<p>`·`<h1>`~`<h6>`: 안의 블록과 표도 옮긴다. `<table align>` |
+| 이미지 | `border-radius`가 있는 `<img>`의 그림을 둥글게 |
+| 대체 글꼴 | DejaVu에 없는 글자를 TrueType 글꼴 하나에서: 한글, 한자, 가나 |
+| 좌표 | 길이와 줄 높이를 1/64px로 자름 |
 | 글꼴과 글 | `font`, `font-style`, 고정폭 글꼴, `letter-spacing`, `text-transform`, `text-indent`, `white-space` 5종, 탭, `overflow-wrap`(`word-wrap`), `word-break`, `text-align: start`·`end` |
 | 인라인 상자 | 배경, 테두리, 둥근 모서리, 그림자, 좌우 마진과 패딩, 줄마다의 조각 |
 | 세로 맞춤 | `vertical-align` 8낱말과 길이·`%`, 셀에서는 `top`·`middle`·`bottom`·`baseline` |
@@ -100,19 +125,33 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 ### 2.2 넣지 않는 것과 이유
 
 - **grid, transform(M4), 인라인 SVG.** 각각 바뀜 8, 4, 16 %. grid는 레이아웃 방식 하나(starfish-rs에서 약 1,700줄)이고, SVG는 경로 래스터와 자기 속성 표가 필요한 별개의 일이다. 남는 것 가운데 가장 큰 것이 SVG이므로 다음 묶음의 첫 후보로 적는다.
-- **CJK 글리프.** 20쪽에 한글이 있고 오늘은 모두 빈 네모다(측정). 이 PC의 한글 글꼴은 CFF 윤곽의 `.ttc`(Noto Sans CJK)뿐이고 `crates/ttf`는 `glyf`만 읽는다. TrueType인 Droid Sans Fallback에는 한글이 없다. 7.1절의 결정 1.
+- **파선·점선·이중선과 모서리의 대각선(처음 계획의 BORDER, 약 400줄).** 새로 넣은 것(CUT, FALLBACK, 1.2절의 넷)만큼 뺐다. 근거: 화면이 0.05 % 넘게 바뀐 페이지가 0쪽, 한 픽셀이라도 바뀐 것이 10쪽(3 %)이다. 선언은 읽고 실선으로 그린다.
+- **CFF 글꼴.** 이 PC의 한글 글꼴은 거의 다 CFF 윤곽의 `.ttc`(Noto Sans CJK)이고 `crates/ttf`는 `glyf`만 읽는다. 다음 묶음의 후보다(2.3절).
 - **세리프 글꼴.** 글꼴을 적지 않은 페이지는 Chrome에서 세리프체다. 여기서는 레퍼런스의 M1 골든처럼 DejaVu Sans로 그린다.
 - 1.2절에서 화면이 거의 바뀌지 않은 것: `text-overflow`, `sticky`(무효값이라 `static`이 된다), `list-style-position`, `lower-alpha` 등, `text-decoration`의 색·모양, `align-content`, `order`, `object-fit`, 다단, `text-shadow`, 그림자 여러 개, radial·conic, `background: url()`, 새 색 함수.
 - `@import`, `<link>`, `@font-face`(M3와 그 뒤), `@supports`·`@layer`·`@container`(블록을 건너뛴다), `counter()`, `::first-letter`, `::marker`, `word-spacing`, `hyphens`, `caption-side`, `direction`.
 
-**알면서 두는 차이**(한 줄에 하나씩. 패키지는 새로 찾은 것을 PLAN-M2.md 1.2절처럼 여기에 더한다):
+### 2.3 다음 묶음의 후보
+
+| 후보 | 크기(추정) | 근거 |
+|---|---:|---|
+| 인라인 SVG(도형, 경로, `viewBox`, 표현 속성) | 3,000줄 | 기사의 25 %. 남는 것 가운데 가장 크다 |
+| CFF 글꼴과 `.ttc` | 1,000줄 | Type 2 문자열 해석기 400, CFF 표와 CID 키 200, `.ttc`와 3차 곡선 100, 깨진 입력을 포함한 시험 300. Noto Sans CJK를 읽게 된다 |
+| grid, transform | 2,500줄 | 바뀜 8 %, 4 %(M4) |
+| 테두리의 모양과 모서리 | 400줄 | 위 |
+
+### 2.4 알면서 두는 차이
+
+(한 줄에 하나씩. 패키지는 새로 찾은 것을 PLAN-M2.md 1.2절처럼 여기에 더한다.)
 
 - `overflow: auto`와 `scroll`은 `hidden`으로 그린다. 스크롤바가 없고 자리도 차지하지 않는다(Chrome의 `--hide-scrollbars`와 같다. starfish-rs는 막대를 그린다).
 - `<html>`의 `overflow`와, `<html>`이 `visible`일 때 `<body>`의 것은 뷰포트의 것이므로 아무것도 자르지 않는다. 그림은 언제나 페이지 전체다.
 - `hover`와 `pointer`는 `none`이다(headless Chrome과 같다). `prefers-color-scheme`은 `light`, `prefers-reduced-motion`은 `no-preference`다. 뷰포트의 높이는 지금처럼 폭의 3/4다.
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
-- `groove`, `ridge`, `inset`, `outset`은 실선이다. 변마다 다른 둥근 테두리의 파선은 각진 테두리처럼 그린다.
+- 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선이 아니라 위아래 변의 것이고, 그래서 크기 0인 상자로 만든 삼각형(9쪽)은 네모로 보인다. 둥근 테두리의 색이 변마다 다르면 가장 넓은 변의 색 하나로 그린다.
+- 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
+- 소수 폭에 꼭 맞는 글, flex에서 나눈 몫은 1/64px로 자르지 않는다(1.3절의 표에서 남은 차이의 일부).
 - 투명하거나 `z-index`가 있는 인라인은 PLAN-M2.md 3.6절대로 낱말과 조각마다 따로 그린다.
 - 사용자 영역(U+E000–F8FF)의 글자는 글꼴에 없으면 폭 0으로 그리지 않는다. 아이콘 글꼴을 쓰는 페이지(16쪽)에서 빈 네모보다 낫다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
@@ -196,13 +235,19 @@ pub enum Length {
     /// `percent %`와 `px`의 합. 둘 가운데 하나뿐이면 `Px`나 `Percent`로 만든다.
     Calc { percent: f32, px: f32 },
 }
+impl Length {
+    /// 기준이 있어야 풀리는가: `Percent`나 `Calc`. `matches!(l, Length::Percent(_))`를 대신한다.
+    pub fn has_percent(self) -> bool;
+}
+/// 뒤의 셋은 `<center>`와 `align=`의 것(Chrome의 `-webkit-center` 등): 글은 앞의 셋과 같고, 폭이 남고 `auto` 마진이 없는
+/// 블록 자식도 그쪽으로 옮긴다. 상속하며, 저자의 `text-align`이 보통 값으로 되돌린다.
+pub enum TextAlign { Left, Right, Center, Justify, LeftBlocks, RightBlocks, CenterBlocks }
 
 pub enum Display {
     Block, Inline, InlineBlock, Flex, InlineFlex, None,       // M2
     Table, InlineTable, TableCaption, TableHeaderGroup, TableRowGroup, TableFooterGroup, TableRow, TableCell,
     TableColumnGroup, TableColumn,
 }
-pub enum BorderStyle { None, Solid, Dashed, Dotted, Double }
 pub enum WhiteSpace { Normal, Nowrap, Pre, PreWrap, PreLine }
 impl WhiteSpace {
     pub fn keeps_spaces(self) -> bool;      // Pre, PreWrap
@@ -225,7 +270,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 `ComputedStyle`에서 바뀌는 필드와 새 필드(주석은 초기값):
 
 ```rust
-pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나)
+pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
 pub vertical_align: VerticalAlign,      // Baseline
@@ -265,8 +310,18 @@ impl CustomProps { pub fn get(&self, name: &str) -> Option<&str>; }
 /// 값 하나와 그 안의 치환 결과의 한도(바이트).
 pub(crate) const MAX_VALUE: usize = 64 * 1024;
 /// `raw`의 `var()`를 모두 푼다. `None`은 "계산할 때 무효": 그 속성은 `unset`이 된다.
-/// 만든 바이트를 `budget`(페이지 전체에 16 MiB)에서 빼고, 모자라면 `None`이다.
-pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, budget: &mut usize) -> Option<String>;
+/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다.
+pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, spent: &mut usize) -> Option<String>;
+/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 결과. 페이지에 하나이고 `spent`도 여기 있다.
+#[derive(Default)]
+pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Vec<Component>>>)>, spent: usize }
+impl VarCache {
+    pub(crate) fn components(&mut self, place: Option<usize>, raw: &str, props: Option<&Rc<CustomProps>>) -> Option<Rc<Vec<Component>>>;
+}
+// cascade.rs의 `cascade()`: `root_font_size: f32` 대신 `units: Units`를, 그리고 `families` 뒤에 `vars: &mut VarCache`를 받는다.
+// VALUES가 둘 다 배선한다(VARS 전에는 `VarCache`를 쓰지 않는다).
+// properties.rs: 그 속성이 값을 받았는가를 돌려준다. `effects::apply`도 같다.
+pub(crate) fn apply_declaration(..) -> bool;
 
 // ---- generate.rs ----
 pub(crate) struct Generated { pub of: NodeId, pub first: bool, pub text: String, pub style: Rc<ComputedStyle> }
@@ -274,11 +329,14 @@ pub(crate) struct Generated { pub of: NodeId, pub first: bool, pub text: String,
 pub(crate) fn generate(doc: &mut Document, made: Vec<Generated>, styles: &mut Vec<Option<Rc<ComputedStyle>>>);
 ```
 
-- **생성된 상자는 진짜 DOM 노드다.** 이름이 `::before`나 `::after`인 요소와 그 안의 글자 노드를 첫 자식과 마지막 자식으로 넣는다. 셀렉터는 이미 다 맞춘 뒤라 영향이 없고, HTML에서는 그런 이름이 나올 수 없다. 레이아웃과 페인트는 상자의 스타일을 언제나 `NodeId`로 찾으므로 `BoxStyleRef`에 갈래를 더하지 않아도 되고 고칠 코드가 없다. 폼의 `value`도 같은 길로 글자가 된다.
-- **`var()`가 든 선언**은 cascade에서 이긴 뒤에 풀어 `parse_components`로 다시 읽는다. 결과는 (선언의 번호, `CustomProps`의 `Rc`가 같은지)로 기억해서 모든 요소가 `:root`의 것을 나눠 쓰는 보통 페이지에서는 선언마다 한 번만 읽는다. `font-size`를 먼저 적용하는 순서는 그대로다.
-- **형제 공유.** `Subject`가 비교하는 것에, 시트의 어느 셀렉터가 보는 속성들의 값과(그런 셀렉터가 있을 때만) 형제 사이의 자리, 앞 형제에서 온 표시를 더한다. 구조 셀렉터가 있는 페이지에서 공유가 줄어드는 것은 받아들인다.
+- **생성된 상자는 진짜 DOM 노드다.** 이름이 `::before`나 `::after`인 요소와 그 안의 글자 노드를 첫 자식과 마지막 자식으로 넣는다. 셀렉터는 이미 다 맞춘 뒤라 영향이 없고, HTML에서는 그런 이름이 나올 수 없다. 이 노드의 번호는 문서 순서가 아니고(끝에 붙는다), `dump style`에는 줄이 는다. 레이아웃과 페인트는 상자의 스타일을 언제나 `NodeId`로 찾으므로 `BoxStyleRef`에 갈래를 더하지 않아도 되고 고칠 코드가 없다. 폼의 `value`도 같은 길로 글자가 된다.
+- **`var()`가 든 선언**은 cascade에서 이긴 뒤에 풀어 `parse_components`로 다시 읽는다. 결과는 `VarCache`가 (선언의 번호, `CustomProps`의 `Rc`가 같은지)로 기억해서 모든 요소가 `:root`의 것을 나눠 쓰는 보통 페이지에서는 선언마다 한 번만 읽는다. `font-size`를 먼저 적용하는 순서는 그대로다.
+- **푼 값이 틀려도 `unset`이다.** `substitute`가 `None`일 때만이 아니라, 푼 결과를 속성이 받지 않을 때도 그렇다: `color: red; color: var(--w); --w: 10px`은 빨강이 아니라 물려받은 색이다(Chrome에서 측정). 그래서 `apply_declaration`과 `effects::apply`가 받았는지를 돌려준다. `var()`가 없는 틀린 선언은 지금처럼 버린다.
+- **`CustomProps`는 물려받은 것과 같은 값을 담지 않는다.** 푼 값이 `around`의 것과 같으면 `own`에 넣지 않고, 남는 것이 없으면 부모의 `Rc`를 그대로 쓴다. `* { --tw-…: … }`로 50개를 정하는 흔한 모양에서 요소마다 목록이 생기면 요소 10만 개에 557 MB다(리뷰의 측정). `own`은 이름순이고 이분 탐색한다.
+- `parser.rs`는 이름이 `--`로 시작하는 선언에서 세 가지를 다르게 한다(지금은 셋 다 틀리다): 이름의 대소문자를 지키고, 빈 값 `--x: ;`를 남기고, 값 안의 `{}`를 받는다.
+- **형제 공유.** `Subject`가 비교하는 것에, 시트의 어느 셀렉터가 보는 속성들의 값과(그런 셀렉터가 있을 때만) 형제 사이의 자리, 앞 형제에서 온 표시, 비었는지(`:empty`)를 더한다. 저마다 그런 셀렉터가 있을 때만이다. **UA 시트에는 구조 셀렉터를 쓰지 않는다**: 모든 페이지에서 공유가 준다. 스타일을 나눠 쓰는 형제도 `attr()`의 글은 요소마다 따로 읽는다. 구조 셀렉터가 있는 페이지에서 공유가 줄어드는 것은 받아들인다.
 - `+`와 `~`는 지금의 비트 표시(`Marks`)에 "바로 앞 형제"와 "앞 형제 가운데 하나"의 두 줄을 더해 푼다. 되돌아가 찾지 않으므로 비용은 여전히 요소 × 복합 셀렉터다. 형제 사이의 번호는 부모마다 한 번에 센다.
-- **메모리.** `ComputedStyle`은 320바이트에서 504바이트(rustc 496)가 된다(측정). `Length`가 8에서 12바이트가 되는 몫이 100이다. 요소 10만 개가 저마다 다른 스타일을 갖는 페이지는 지금 401 MB이고(측정) 약 18 MB, 5 %가 는다. 그래서 필드를 `Rc`로 묶지 않는다: 접근하는 곳을 모두 바꾸는 값에 비해 얻는 것이 적다. `size_of::<ComputedStyle>() <= 512`를 시험으로 두고, 넘기려면 먼저 묶는다.
+- **메모리.** `ComputedStyle`은 320바이트에서 504바이트(rustc 496)가 된다(측정: 필드를 실제로 넣은 사본에서). `Length`가 8에서 12바이트가 되는 몫이 100이다. 요소 10만 개가 저마다 다른 스타일을 갖는 페이지는 지금 401 MB이고(측정) 약 18 MB, 5 %가 는다. 그래서 필드를 `Rc`로 묶지 않는다: 접근하는 곳을 모두 바꾸는 값에 비해 얻는 것이 적다. `size_of::<ComputedStyle>() <= 512`를 시험으로 두고, 넘기려면 먼저 묶는다.
 
 ### 3.4 `starfish_font`, `starfish_raster`, `starfish_paint`, `starfish_engine`
 
@@ -286,7 +344,7 @@ pub(crate) fn generate(doc: &mut Document, made: Vec<Generated>, styles: &mut Ve
 // starfish_font
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontSpec { pub mono: bool, pub weight: u16, pub italic: bool, pub size: f32, pub letter_spacing: f32 }
-pub enum FaceId { Regular, Bold, Mono, MonoBold }
+pub enum FaceId { Regular, Bold, Mono, MonoBold, Fallback }     // Fallback은 FALLBACK이 더한다
 
 /// 목록에서 처음 나온 아는 이름이 고정폭인가: `monospace`, `ui-monospace`, `Courier`, `Courier New`, `Consolas`, `Menlo`,
 /// `Monaco`, `DejaVu Sans Mono`. `sans-serif`, `serif`, `DejaVu Sans` 등이 먼저면 아니다.
@@ -305,31 +363,32 @@ impl FontDb {
     // `italic`이면 윤곽을 `x += y / 4`로 기울인다(레퍼런스와 Chrome의 합성 이탤릭).
     pub fn glyph_outline(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<(Vec<PathSeg>, f32)>;
     pub fn rasterize_indexed_glyph(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> GlyphBitmap;
+    pub fn glyph_box(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<[f32; 4]>;
+
+    // ---- FALLBACK ----
+    /// 다른 면에 없는 글자를 그릴 면.
+    pub fn with_fallback(self, data: Vec<u8>) -> Result<FontDb, FaceError>;
+    /// `text`에 대체 면으로 그리는 글자가 있으면 그 면의 메트릭.
+    pub fn fallback_metrics(&self, text: &str, font: &FontSpec) -> Option<FontMetrics>;
 }
 ```
 
-`letter_spacing`이 0이 아니면 합자를 만들지 않고 글자마다 뒤에 더한다. 고정폭 파일이 없으면 보통 면으로 그린다. `cli`의 인자는 늘지 않는다: 고정폭은 기본 경로(`/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf`, `-Bold`)에서만 찾는다.
+`letter_spacing`이 0이 아니면 합자를 만들지 않고 글자마다 뒤에 더한다. 고정폭 파일이 없으면 보통 면으로 그린다. `cli`의 인자는 늘지 않는다: 고정폭은 기본 경로(`/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf`, `-Bold`)에서만 찾는다. `decoration.rs`가 면을 `bool`로 기억하는 곳은 `FaceId`로 바꾼다.
 
 ```rust
 // starfish_raster
 impl Pixmap {
-    /// 그 뒤의 그리기를 이 안으로 자른다(페이지 좌표. `None`이면 버퍼 전체). `round`가 있으면 그 coverage를 곱한다.
+    /// 그 뒤의 그리기를 이 안으로 자른다(페이지 좌표. `None`이면 버퍼 전체). `round`의 coverage를 모두 곱한다.
     /// 모든 그리기가 `paint_area`를 지나므로 거기 한 곳에서 한다. `clip()`은 버퍼와 이것의 겹친 곳이다.
-    pub fn set_clip(&mut self, clip: Option<[i32; 4]>, round: Option<Mask>);
-}
-impl Mask {
-    /// 볼록한 다각형. 테두리의 모서리를 대각선으로 자르는 데 쓴다.
-    pub fn polygon(points: &[(f32, f32)], clip: [i32; 4]) -> Option<Mask>;
+    /// 마스크는 **모서리의 네모 넷에만** 만든다: 그 밖의 coverage는 255다.
+    pub fn set_clip(&mut self, clip: Option<[i32; 4]>, round: Vec<RoundRect>);
 }
 
 // starfish_paint
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BorderSide { pub width: f32, pub style: BorderStyle, pub color: Rgba }
-
 pub enum PaintCmd {
     GlyphRun { origin: (f32, f32), text: String, font: FontSpec, color: Rgba, ascent: f32 },    // 바뀜
-    /// 폭이 있는 변들의 모양이나 색이 서로 다르거나, 실선이 아닌 변이 있는 테두리. 그 밖에는 M2의 `FillRect`나 `FillRing`이다.
-    Border { rect: Rect, corners: Corners, sides: [BorderSide; 4] },
+    /// `corners`는 그림(content 상자)의 모서리. 테두리와 패딩의 안쪽 반지름이다.
+    Image { dest: Rect, corners: Corners, image: ImageId },                                      // 바뀜
     /// 여기부터는 이 안에만 그린다. **짝이 없는 상태 변경**이다: 다음 `Clip`이 대신한다. `rect`는 모든 조상의
     /// 겹친 곳, `round`는 그 가운데 둥근 것들(많아야 8. 더 많으면 바깥 것부터 각진 것으로 본다).
     Clip { rect: Option<Rect>, round: Vec<(Rect, Corners)> },
@@ -338,20 +397,27 @@ pub enum PaintCmd {
 
 // order.rs
 pub(crate) enum Step {
-    Open(f32), Close, Paint(BoxId, f32),        // M2
+    Open(f32), Close, Paint(BoxId, f32), Picture(BoxId),        // M2
     /// 다음 것들은 이 상자의 패딩 상자와, 그 상자를 자르는 모든 것으로 잘린다. 앞의 것과 다를 때만 나온다.
     Clip(Option<BoxId>),
 }
 
 // starfish_engine
-pub struct FontPaths<'a> { pub regular: &'a str, pub bold: Option<&'a str>, pub mono: Option<&'a str>, pub mono_bold: Option<&'a str> }
+pub struct FontPaths<'a> {
+    pub regular: &'a str, pub bold: Option<&'a str>, pub mono: Option<&'a str>, pub mono_bold: Option<&'a str>,
+    pub fallback: Option<&'a str>,      // FALLBACK
+}
+/// 대체 글꼴을 찾는 자리, 앞의 것이 먼저(4절의 FALLBACK).
+pub const FALLBACK_PATHS: &[&str];
 pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String>;
 ```
 
 - **자르기는 스택이 아니라 상태다.** 그리는 순서는 상자의 겹침과 다르다: `overflow: hidden` 안의 `absolute`는 컨테이닝 블록이 밖이면 잘리지 않고, 안의 `relative`는 나중에 따로 그려진다. 그래서 `sort`가 상자마다 자기를 자르는 상자를 정해 두고(흐름 안의 것은 부모의 것, `absolute`는 가장 가까운 위치 지정된 조상의 것, `fixed`는 없음) 바뀔 때만 명령을 낸다. 한 줄로 이어지므로 512겹이어도 상자마다 O(1)이다.
+- **자르기와 칠하기 예산**(PR #42의 `LIMITS.work`). `cost()`는 페이지가 아니라 **지금 자르는 사각형** 안의 픽셀을 세므로 잘린 것은 싸진다. `Clip` 자체도 센다: 모서리의 네모 넷의 픽셀마다 4 ns. 예산을 넘으면 각진 것으로 자른다. 페이지 전체를 덮는 마스크를 만들면(800 × 20,000에 21 ms, 리뷰의 측정) 둥근 상자 안의 둥근 카드 1만 개에 약 210초라서, 모서리에만 만드는 것과 예산에 넣는 것이 둘 다 필요하다.
+- **둥근 이미지**는 `Image`를 그리기 앞뒤에 그 모서리로 잠깐 자르는 것이다. 새 그리기 코드가 없다.
 - 레이어의 버퍼에도 같은 상태를 건다. 레이어 안의 것은 이미 잘려 있으므로 합성할 때는 자르지 않는다.
 - **그리는 순서**(PLAN-M2.md 3.6절에 더해지는 것): `z_index`가 있고 위치 지정되었거나 flex 아이템인 상자는 쌓임 맥락이다. 맥락의 목록을 `z-index`로 안정 정렬해서 음수는 맥락 자신의 배경 다음, 블록들 앞에, `auto`와 0은 지금의 자리에, 양수는 그 뒤에 그린다. `visible`이 `false`인 상자는 배경·테두리·글자를 건너뛰되 자식은 본다.
-- **디스플레이 덤프.** 새 줄 `B`(테두리), `C`(자르기), 그리고 보통이 아닌 글꼴의 글자는 `T` 대신 `U`. 똑바른 DejaVu Sans의 줄은 M1과 바이트까지 같아서 M1·M2의 벡터가 그대로 통과한다.
+- **디스플레이 덤프.** 새 줄 `C`(자르기), 둥근 이미지의 `I` 뒤에 모서리 8개, 그리고 보통이 아닌 글꼴의 글자는 `T` 대신 `U`. 똑바른 DejaVu Sans의 줄은 형식이 M1과 같아서 M1·M2의 벡터가 그대로 쓰인다(CUT이 다시 만드는 셋 포함).
 
 ### 3.5 `starfish_layout`
 
@@ -363,6 +429,8 @@ pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String>;
 pub struct LayoutBox {
     // M2의 필드들
     /// 인라인 조각: 왼쪽 끝과 오른쪽 끝이 여기 있는가. 그 밖의 상자는 `[true, true]`. 모서리와 테두리를 이것으로 정한다.
+    /// **배치 전의** `InlineBox`에서도 뜻이 있다: 블록이 쪼갠 인라인이 자리를 차지하면 `build_children`이 앞에
+    /// `[true, false]`, 뒤에 `[false, true]`인 빈 상자를 하나씩 남긴다.
     pub ends: [bool; 2],
     pub part: Option<TablePart>,
     /// 붙은 테두리 모델에서 셀이 그릴 테두리. 있으면 스타일의 것 대신 쓴다.
@@ -371,10 +439,18 @@ pub struct LayoutBox {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePart { Table, Caption, Group, Row, Cell }
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CellBorders { pub width: [f32; 4], pub style: [BorderStyle; 4], pub color: [Rgba; 4] }
+pub struct CellBorders { pub width: [f32; 4], pub color: [Rgba; 4] }
 
 pub struct FontQuery<'a> { pub family: &'a [String], pub weight: FontWeight, pub italic: bool, pub size: f32, pub letter_spacing: f32 }
 pub struct LineMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
+
+pub trait TextMeasurer {
+    // M2의 `measure`, `line_metrics`. 새 메서드는 기본 본문이 있어 시험의 구현을 고치지 않아도 된다.
+    /// FALLBACK: `line-height: normal`인 줄은 이것도 담는다. 기본은 `None`.
+    fn fallback_metrics(&self, text: &str, font: &FontQuery) -> Option<LineMetrics>;
+    /// BREAK: `text`를 한 번 shaping 했을 때 글자마다의 폭(커닝 포함, 합자는 첫 글자에). 기본은 글자마다 `measure`.
+    fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32>;
+}
 ```
 
 파일 사이의 이음매. LINES가 `inline.rs`를 아래 다섯 파일로 나누면서 만들고 임시 본문으로 채운다. **임시 본문의 결과를 시험이 못박지 않는다**(M2에서 임시 값을 적은 시험이 다음 패키지를 막았다): 시험에 넣는 것은 최종 동작뿐이고, 아직 틀린 것은 시험하지 않는다.
@@ -393,7 +469,7 @@ pub struct LineMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, p
 pub(crate) fn transform(text: &str, how: TextTransform, after_letter: bool) -> String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bit<'a> { Word(&'a str), Space, Newline }
-/// 글자 노드 하나를 조각으로. 보존하는 공백은 `Word`의 끝에 붙고(탭도), 접는 공백은 `Space` 하나다.
+/// 글자 노드 하나를 조각으로. 보존하는 공백은 `Word`의 끝에 붙고, 접는 공백은 `Space` 하나다. 탭은 혼자 `Word("\t")`다.
 pub(crate) fn split<'a>(text: &'a str, how: WhiteSpace, out: &mut Vec<Bit<'a>>);
 
 // ---- linebreak.rs ----
@@ -401,7 +477,9 @@ pub(crate) fn split<'a>(text: &'a str, how: WhiteSpace, out: &mut Vec<Bit<'a>>);
 pub(crate) fn may_break(before: Option<char>, a: char, b: char, how: WordBreak) -> bool;
 
 // ---- inline/run.rs ----
-pub(crate) enum Piece { Text(String), Atom(BoxId, f32), Break }
+/// `Break(None)`은 보존된 줄바꿈, `Break(Some(clear))`는 `<br>`: `clear`는 `<br>`만 듣고, 줄 높이에 드는 인라인도
+/// 앞의 것은 글자의 것, 뒤의 것은 `<br>`의 부모다. 앞뒤는 언제나 `can_break`다.
+pub(crate) enum Piece { Text(String), Atom(BoxId, f32), Break(Option<Clear>) }
 pub(crate) struct Word {
     pub piece: Piece, pub style: BoxStyleRef, pub space_before: Option<BoxStyleRef>, pub inline: usize,
     pub space: f32, pub x: f32, pub width: f32,     // M2
@@ -410,6 +488,8 @@ pub(crate) struct Word {
     /// `width` 가운데 끝에 있는 보존된 공백. 줄 끝을 넘어도 된다.
     pub hang: f32,
 }
+// 탭의 폭은 줄 안의 `x`를 아는 `add_words`와 `inline_widths`가 정한다. `TextRun::text`에는 탭도 줄바꿈도 없다(글꼴에 있는
+// 빈 네모가 그려진다). 탭의 `TextRun`은 글이 빈 채로 폭만 갖는다.
 #[derive(Clone, Copy)]
 pub(crate) enum What {
     /// 인라인 상자의 시작과 끝. `edge`는 그쪽의 마진 + 테두리 + 패딩이고 줄에서 그만큼 자리를 차지한다.
@@ -434,9 +514,18 @@ pub(crate) struct Inline {
 
 // ---- table.rs ----
 /// 표 격자의 `(min, max)` 폭. `content_widths`가 부른다. 배치하지 않는다.
-pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> ContentWidths;
+/// `height`는 `content_widths`의 것과 같은 뜻이다. `Memo::reads_height`는 표, 묶음, 행, 셀을 지나 전해진다.
+pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, height: Option<f32>, cx: &Cx<M>) -> ContentWidths;
 /// `layout_flex`와 같은 자리에서 같은 뜻으로 부른다. content x, y, 폭은 정해져 있다.
 pub(crate) fn layout_table<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, limits: Limits, pass: Pass, cx: &Cx<M>) -> Content;
+// ---- block.rs ----
+// `Given`에 한 필드가 는다. `Default`가 `None`이라 다른 곳은 그대로다.
+//     /// 안의 `%` 높이의 기준. 상자의 높이는 정하지 않는다. 있으면 `limits.size` 대신 자식의 `cb_height`가 된다.
+//     pub basis: Option<f32>,
+/// 표의 폭을 재야 하므로 `&mut`가 된다. `margins.rs`의 `leading`과 `least_size`도 따라 바뀐다.
+pub(crate) fn box_size<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb_width: f32, given: Given, cx: &Cx<M>) -> BoxSize;
+/// 놓은 상자의 내용(흐름 안의 자식, float, 줄)을 `dy`만큼 내린다. 셀의 `vertical-align`과 `<button>`이 쓴다.
+pub(crate) fn align_content(tree: &mut BoxTree, id: BoxId, dy: f32);
 // ---- table/collapse.rs ----
 /// 붙은 테두리를 다투어 셀마다 `borders`를 채운다. 표를 만든 직후, 폭을 재기 전에 한 번.
 pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &StyledTree);
@@ -444,13 +533,18 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 
 약속(PLAN-M2.md 3.4절의 1~13에 이어서):
 
-14. **표는 셀을 한 번 재고 한 번 놓는다.** 열의 폭은 `content_widths`만으로 정하고, 정해진 폭에서 셀마다 `measure(MeasureContent)`를 한 번 부르고(높이와 첫 기준선이 같이 나온다), `Place`에서 `Given { width, height }`로 한 번 놓는다. 그래서 약속 3의 상한(잰 상자 ≤ 상자 × 깊이)이 표에도 그대로다. starfish-rs는 셀을 세 번 배치하고 겹침을 깊이로 막는다. 여기서는 그 한도가 필요 없다.
-15. **셀의 높이는 행의 높이, 내용의 자리는 옮겨서.** `vertical-align`은 놓은 뒤 셀의 자식을 `translate`한다. 셀은 `Given::height`를 받지만, 셀이나 행에 `height`가 없으면 안의 백분율 높이는 auto다(flex의 column과 같은 처리).
+14. **표는 셀을 한 번 재고 한 번 놓는다.** 열의 폭은 `content_widths`만으로 정하고, 정해진 폭에서 셀마다 `layout_block`을 `Given { pass: MeasureContent, width, basis }`로 한 번(높이와 첫 기준선이 같이 나온다), `Place`에서 `Given { width, basis }`로 한 번 부른 뒤 `content.height`에 행의 높이를 적는다. `Memo::measured`는 쓰지 않는다. 그래서 약속 3의 상한(잰 상자 ≤ 상자 × 깊이)이 표에도 그대로다. starfish-rs는 셀을 세 번 배치하고 겹침을 깊이로 막는다. 여기서는 그 한도가 필요 없다.
+15. **셀 안의 `%` 높이는 셀에 px `height`가 있거나 표에 정해진 높이가 있을 때만 푼다.** 행과 행 묶음의 `height`, 셀의 `%` `height`로는 풀지 않는다(auto). Chrome에서 측정: 안의 `height: 50%`가 셀 80px에서 40, `rowspan=2`인 셀에서도 40, 표 80px에서는 늘어난 셀의 절반(패딩과 간격이 없으면 40), 행이나 묶음만 80px이면 0. 셀의 `height`는 최소일 뿐이라 `Given::height`로 넘길 수 없다: `<td style="height:80px;padding:0"><img style="height:100%"></td>`는 이미지 80, 셀 85다. 그래서 `Given`에 `basis`를 더한다. 잴 때는 셀의 `height`(표만 높이가 있으면 `None`), 놓을 때는 늘어난 높이다. `vertical-align`은 놓은 뒤 `align_content`로 한다.
 16. **폭이 auto인 표는 블록이어도 가득 채우지 않는다.** `box_size`가 `table_widths(..).fit(남은 폭)`을 지정된 폭처럼 쓰고 나머지(auto 마진, 한도)는 블록과 같다. 지정한 폭도 `min`보다 작아지지 않는다.
-17. **표 부분의 상자.** `Table`의 자식은 `Caption`, `Group`, `Row`와 위치 지정된 상자뿐이고 `Group`의 자식은 `Row`, `Row`의 자식은 `Cell`이다. 없는 것은 `Anonymous`로 만든다(CSS 2.1 §17.2.1). 열은 상자를 만들지 않고 DOM에서 읽는다. 행과 묶음의 배경은 셀마다 그 셀의 자리에만 칠한다(Chrome. starfish-rs는 셀 사이의 틈에도 칠한다, 측정).
-18. **조각은 그릴 것이 있는 인라인에만 만든다**(배경, 그라디언트, 테두리, 그림자). 폭만 있는 것은 자리만 차지한다. 줄을 놓을 때 아직 닫히지 않은 인라인의 목록에서 만들고, 한 페이지에 500,000개를 넘으면 더 만들지 않는다(약 70 MB). 블록이 쪼갠 인라인은 DOM에서 앞뒤를 보고 첫 조각과 마지막 조각을 안다.
-19. **`own_context`에 `Overflow::Hidden`, 표와 셀이 더해진다.** `<html>`과, `<html>`이 `visible`일 때의 `<body>`는 뺀다. `Overflow::Hidden`인 flex 아이템의 자동 최소 크기는 0이다. `page_height()`는 잘려서 보이지 않는 것을 세지 않는다.
-20. **낱말을 글자로 쪼갤 때 다시 재지 않는다.** `overflow-wrap`과 `word-break: break-all`은 앞에서부터 글자마다의 폭을 더해 가며 자리를 찾는다. 줄마다 남은 글을 다시 재면 글자 수의 제곱이다.
+17. **표 부분의 상자.** `Table`의 자식은 `Caption`, `Group`, `Row`와 위치 지정된 상자뿐이고 `Group`의 자식은 `Row`, `Row`의 자식은 `Cell`이다. 없는 것은 `Anonymous`로 만든다(CSS 2.1 §17.2.1). 열은 상자를 만들지 않고 DOM에서 읽는다. 행과 묶음의 배경은 셀마다 그 셀의 자리에만 칠한다(Chrome. starfish-rs는 셀 사이의 틈에도 칠한다, 측정). **캡션은 표의 테두리 밖에 있지만 상자는 `Table`의 자식이다:** `Table`의 `dimensions.content.height`는 캡션의 높이를 포함하고, 페인트는 맨 위에서 `Caption` 자식들의 높이를 뺀 사각형에 배경과 테두리를 그린다(`effects.rs`).
+18. **조각은 그릴 것이 있는 인라인에만 만든다**(배경, 그라디언트, 테두리, 그림자). 폭만 있는 것은 자리만 차지한다. 줄을 놓을 때 아직 닫히지 않은 인라인의 목록에서 만들고, 한 페이지에 500,000개를 넘으면 더 만들지 않는다(약 75 MB). 블록이 쪼갠 인라인의 처음과 끝은 상자를 만들 때 남긴 빈 `InlineBox`(`ends`)로 안다. DOM에서 앞뒤를 찾으면 블록 10만 개가 쪼갠 `<b>` 하나에서 제곱이 된다. 가운데 조각은 약속 7처럼 DOM의 조상에서 온다.
+19. **`own_context`에 `Overflow::Hidden`, 표와 셀이 더해진다.** `<html>`과, `<html>`이 `visible`일 때의 `<body>`는 뺀다. `Overflow::Hidden`인 flex 아이템의 자동 최소 크기는 0이다. `page_height()`는 잘려서 보이지 않는 것을 세지 않는다. `overflow`가 `Hidden`인 inline-block의 기준선은 아래 마진 변이다(`atom_baseline`. Chrome에서 높이 30px인 것이 든 줄이 35px, `visible`이면 30px).
+20. **낱말을 쪼갤 때 다시 재지 않는다.** 나눌 수 있는 자리마다의 폭은 낱말 전체를 한 번 잰 `char_widths`의 합이다. 줄마다 남은 글을 다시 재면 글자 수의 제곱이다.
+21. **나누지 않은 자리는 보이지 않는다.** 공백 없이 이어지고 같은 줄에 놓인, 같은 글자 노드의 조각들은 놓을 때 `TextRun` 하나로 합치고 폭도 합친 글로 한 번 잰다. 그러지 않으면 `starfish-rs`, `inline-blocks`, `top-right`가 두 줄이 되어 M1·M2의 벡터 넷(`demo`, `e2m1`, `e2m2`, `e2m5`)이 깨지고, `-` 너머의 커닝을 잃는다(측정: 16px 굵은 글자의 `x-Y`가 26.2px, 나누면 28.5px).
+22. **글이 없는 인라인도 좌우의 `edge`가 0이 아니면 줄을 만든다**(Chrome: `padding: 5px`나 `margin-left: 5px`인 빈 `<span>`은 한 줄, 위아래 테두리뿐이면 0). `takes_a_line`도 그렇게 답한다.
+23. **원자 상자도 자기 `Inline`을 하나 갖는다.** 이미지와 inline-block의 `vertical-align: top`·`bottom`이 `Anchor`로 가리킬 번호가 그것이다.
+24. **`CenterBlocks`·`RightBlocks`는 놓는 쪽이 듣는다.** 블록 반복이 자식의 가로 마진을 나눌 때(`share_margins`) 부모의 `text_align`이 그 둘이면, `auto` 마진이 없는 자식의 남는 폭을 왼쪽 마진에 절반이나 전부 준다. 폭이 auto라 가득 찬 블록은 옮길 것이 없고, 안쪽 블록은 상속으로 듣는다(측정). `<table align=center>`는 양쪽 auto 마진이다.
+25. **1/64px.** `sizes::resolve`(와 그것을 쓰는 함수들)가 돌려주는 px와 `used_line_height`는 0 쪽으로 자른 1/64의 정수배다(`sizes::cut`). 새로 길이를 푸는 곳(표의 열, `calc()`, `vertical-align`, `text-indent`)은 `resolve`를 지나게 한다.
 
 `may_break`가 답할 것(Chrome 159에서 앞뒤 글자를 `a`, `1`, `가`로 바꿔 가며 측정):
 
@@ -470,18 +564,27 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 
 **모든 패키지의 PR에는 적대적인 입력의 시험이 있다**(6.3절의 표에서 자기 줄). M2에서 이것이 없던 PR이 가장 많이 되돌아왔다.
 
+### 웨이브 0
+
+**CUT** (약 120줄) — 길이를 1/64px로
+- 소유: `crates/layout/src/{sizes,inline}.rs`와 값이 바뀌는 시험, `tests/vectors/**`, `tool/{ref-golden,gate-m2}.sh`
+- 의존: PR #42, #43
+- 내용: 약속 25. 1.3절의 시험판 그대로다. 디스플레이 벡터 셋(`demo`, `e2m1`, `bgpx`)과 `demo-layout.txt`는 우리 출력으로 다시 만들고, `m2-pages.txt`에 그 셋이 `cut`임을 적어 `ref-golden.sh`가 덮어쓰지 않게 한다. 새 벡터와 starfish-rs 벡터의 좌표가 1/16px 안에서 같은지를 게이트가 한 번 더 본다. 1/64의 배수가 아닌 값을 적은 시험 여섯(`crates/{engine,layout,paint}`)의 기대값을 고친다
+- 새 테스트: 음수, `33.333%`, 큰 값(2¹⁸ 위에서는 `f32`가 1/64을 담지 못한다)
+- 확인: M2의 골든 59쪽의 **그림이 그대로**
+
 ### 웨이브 1
 
 **TOOL2** (약 550줄, 대부분 페이지) — 기준
 - 소유: `tool/**`, `tests/{fixtures,golden}/m2b/**`
 - 의존: 없음
-- 내용: `tool/m2b-pages.txt`, 6.2절의 페이지 21개와 손으로 쓴 네 쪽(1.2절), Chrome 골든, `gate-m2.sh`와 `chrome-diff.sh`가 두 목록을 다 읽게. 초안이 `/home/bwikbs/.cache/rattle-review/m2b-plan/{pr,typical}/*.html`에 있다. **어떤 패키지도 자기 페이지가 저장소에 있기 전에는 시작하지 않는다**
+- 내용: `tool/m2b-pages.txt`, 6.2절의 페이지 22개와 손으로 쓴 네 쪽(1.2절), 골든의 글자가 모두 DejaVu Sans에 있는지 보는 검사, Chrome 골든, `gate-m2.sh`와 `chrome-diff.sh`가 두 목록을 다 읽게. 초안이 `/home/bwikbs/.cache/rattle-review/m2b-plan/m/drafts/`에 있다. **어떤 패키지도 자기 페이지가 저장소에 있기 전에는 시작하지 않는다**
 - 확인: M2의 게이트가 그대로 통과; 새 페이지는 `skip`으로 두고 여는 패키지가 푼다
 
 **STYLE2** (약 950줄) — 새 필드 전부와 간단한 속성의 파싱. 임계 경로의 첫째
-- 소유: `crates/style/src/{computed,properties,effects,cascade,lib,ua,values}.rs`, `crates/style/tests/m2b.rs`; 컴파일을 위해 `crates/layout/src/{sizes,boxtree}.rs`(`Length::Calc`를 푸는 갈래와 `Display`의 새 값을 블록으로 잇는 갈래만), `crates/paint/src/effects.rs`(변마다 자기 색의 `FillRect`), `crates/engine/src/dump.rs`
-- 의존: 없음
-- 내용: 3.3절의 타입과 필드, 덤프, `Units`(뷰포트는 800 × 600으로 둔다), `font`, 변마다의 테두리, `font-size` 낱말, `z-index` 등 한 낱말짜리 속성 전부, 모든 지원 속성의 `inherit`·`initial`·`unset`(이름마다의 표 대신 필드를 부모나 초기값에서 옮기는 함수 하나), `--*`는 버린다, UA 시트에서 셀렉터가 필요 없는 것. 스켈레톤(필드와 초기값)을 먼저 병합해 웨이브 2가 시작하게 한다
+- 소유: `crates/style/src/{computed,properties,effects,cascade,lib,ua,values}.rs`, `crates/style/tests/m2b.rs`; 컴파일을 위해 `crates/layout/src/{sizes,boxtree}.rs`(`Length::Calc`를 푸는 갈래와 `Display`의 새 값을 블록으로 잇는 갈래만), `crates/paint/src/{effects,lib}.rs`(변마다 자기 색의 `FillRect`), `crates/engine/src/dump.rs`, `crates/layout/src/{measure,lib,inline,block,intrinsic,flex,absolute}.rs`와 `crates/layout/tests/{inline,flex,vectors}.rs`(아래의 뼈대에 필요한 줄만)
+- 의존: CUT
+- 내용: 3.3절의 타입과 필드, 덤프, `Units`(뷰포트는 800 × 600으로 둔다), `font`, 변마다의 테두리, `font-size` 낱말, `z-index` 등 한 낱말짜리 속성 전부, 모든 지원 속성의 `inherit`·`initial`·`unset`(이름마다의 표 대신 필드를 부모나 초기값에서 옮기는 함수 하나), `--*`는 버린다, 파선 등의 모양은 `Solid`로, UA 시트에서 셀렉터가 필요 없는 것. `<sub>`·`<sup>`의 `font-size: smaller`(`<small>`과 `font-size` 낱말은 PR #43에 있다), `<center>`의 `CenterBlocks`. **뼈대를 먼저 병합해 웨이브 2가 시작하게 한다:** `ComputedStyle`의 필드와 초기값, `Length::Calc`, `LineMetrics::x_height`(FONT2 전에는 0), `FontQuery`의 새 필드, `TextMeasurer`의 기본 메서드 둘. 이것을 실제로 넣어 보니 위에 적은 파일들이 컴파일되지 않거나 조용히 틀린다(측정). `matches!(l, Length::Percent(_))`는 `inline.rs`, `boxtree.rs`에 있고 모두 `has_percent()`로 바꾼다. `sizes::resolve_if_known`도 `Calc`를 모르는 기준에서 `None`으로 푼다
 - 테스트: `font_shorthand_*`(7), `border_side_*`(4), `border_style_none_side_has_no_width`, `visibility_*`(4), `white_space_values_and_inherit`, `text_transform_values_and_inherit`, `border_spacing_*`, `border_collapse_values`, `vertical_align_values_and_ua_defaults`. 새로: 크기 512바이트, 모든 속성 × 전역 낱말 셋의 표
 - 확인: `G bside`; M1·M2의 벡터가 그대로
 
@@ -497,14 +600,14 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 **SELECT** (약 950줄) — 셀렉터
 - 소유: `crates/css/src/{selector,parser,model}.rs`, `crates/style/src/{matching,lib,ua,hints}.rs`, `crates/style/tests/selectors.rs`
 - 의존: STYLE2
-- 내용: 3.2절, 3.3절의 형제 공유와 `+`·`~`. 링크의 모양을 `hints.rs`에서 UA의 `:link`로 옮기고, `[hidden]`과 `<dialog>`, `<details>`
+- 내용: 3.2절, 3.3절의 형제 공유와 `+`·`~`. 링크의 모양을 `hints.rs`에서 UA의 `:link`로 옮기고, `[hidden]`과 `<dialog>`. `align=`은 `hints.rs`에서 `LeftBlocks` 등으로
 - 테스트: `attr_*`(4), `pseudo_*`(css 크레이트의 21 가운데 여기 있는 것), `sibling_combinators`, `of_type_and_last_pseudos`, `is_attr_keys_the_cache`, `where_zero_specificity_loses`. 새로: 공유하는 페이지와 공유를 끈 페이지의 스타일이 같음(무작위 3,000개)
 - 확인: `G sel`
 
 **LINES** (약 850줄) — 줄 배치를 나누고 공백과 인라인의 자리
-- 소유: `crates/layout/src/{inline,text,linebreak,boxtree,lib}.rs`, `crates/layout/src/inline/**`, `crates/layout/tests/{inline,text}.rs`
-- 의존: STYLE2
-- 내용: **첫 커밋은 `inline.rs`를 옮기기만 한다**(행동의 차이 0, 리뷰어가 `git diff --color-moved`로 본다). 그다음 `white-space`, 탭, `text-transform`, `text-indent`, `Open`·`Close`의 `edge`(자리만 차지하고 그리지 않는다), `LayoutBox::ends`, 약속 19의 `own_context`와 `page_height`. `may_break`는 언제나 `false`인 임시 본문
+- 소유: `crates/layout/src/{inline,text,linebreak,boxtree,margins,lib}.rs`, `crates/layout/src/inline/**`, `crates/layout/tests/{inline,text}.rs`
+- 의존: STYLE2, TREE(`G ws`의 `<pre>`)
+- 내용: **첫 커밋은 `inline.rs`를 옮기기만 한다**(행동의 차이 0, 리뷰어가 `git diff --color-moved`로 본다). 그다음 `white-space`, 탭, `text-transform`, `text-indent`, `Open`·`Close`의 `edge`(자리만 차지하고 그리지 않는다), `LayoutBox::ends`와 쪼갠 인라인의 양 끝(약속 18), 약속 19와 22, 닫힌 `<details>`(첫 `<summary>` 말고는 상자를 만들지 않는다. 맨 글자는 셀렉터로 숨길 수 없다). `may_break`는 언제나 `false`인 임시 본문
 - 테스트: `pre_*`(6), `nowrap_*`(2), `tab_advances_to_tab_stop_in_pre`, `text_indent_shifts_first_line_only`, `text_transform_uppercase_in_box`, `inline_box_fragment_per_line_and_padding_takes_space`의 폭 부분. 새로: `lines_measure_as_they_are_placed`에 새 속성을 섞은 무작위 페이지
 - 확인: `G ws`, `G spacing`의 뒤 넷
 
@@ -517,41 +620,64 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 
 ### 웨이브 3
 
-**VALUES** (약 850줄) — `calc()`, 뷰포트 단위, `@media`
-- 소유: `crates/css/src/{media,parser,lib}.rs`, `crates/style/src/{values,vars,properties,effects,lib}.rs`, `crates/engine/src/lib.rs`
-- 의존: SELECT(같은 `parser.rs`와 `lib.rs`), FONT2(`engine`)
-- 내용: `media.rs`, `style_page`와 `Media`의 배선, `<style media>`, `values.rs`의 함수들. `vars.rs`는 `None`을 돌려주는 틀만
-- 테스트: `calc_*`(8), `media_*`(css의 9와 style의 3). 새로: 괄호 32겹의 한도, 0으로 나누기, `1e38 * 1e38`
-- 확인: `G calc`, `G media`
+**FALLBACK** (약 220줄) — DejaVu에 없는 글자. FONT2 바로 뒤
+- 소유: `crates/font/**`, `crates/layout/src/{measure.rs,inline/align.rs,inline.rs}`, `crates/paint/src/lib.rs`, `crates/engine/src/lib.rs`, `crates/cli/src/main.rs`
+- 의존: FONT2, LINES
+- 내용: 리뷰어의 시험판(`crates/font`에 31줄)을 옮긴다: `shape`이 글을 면이 바뀌는 곳에서 잘라 따로 shaping 한다. 보통 면에 있는 글자는 언제나 보통 면이다
+  - **찾는 순서**(`FALLBACK_PATHS`, 처음 있는 것 하나): `/usr/share/fonts/truetype/nanum/NanumGothic.ttf`(Debian·Ubuntu), `/usr/share/fonts/nanum/NanumGothic.ttf`와 `/usr/share/fonts/nanum-gothic-fonts/NanumGothic.ttf`(Fedora), `/usr/share/fonts/TTF/NanumGothic.ttf`(Arch), `/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf`, `/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf`, `/usr/share/fonts/truetype/baekmuk/gulim.ttf`, 끝으로 `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`(한자와 가나만, 한글 없음). 앞의 것일수록 한글이 확실하다. 이 PC에는 마지막 것만 있다. 앞의 일곱 경로는 배포판의 관례를 적은 것이고 확인하지 못했다. 사용자 폴더는 뒤지지 않는다(환경 변수에 기대지 않는다, PLAN.md 7절 9)
+  - **명령행**: `--font-fallback PATH`. 적었는데 읽을 수 없으면 오류, 안 적었는데 없으면 조용히 지금처럼 빈 네모. 이 PC에서 한글을 보려면 `--font-fallback ~/.local/share/fonts/D2Coding-Ver1.3.2-20180524.ttf`다
+  - **줄 높이**: `line-height: normal`인 줄에는 대체 면의 `ascent`와 `descent`(각각 반올림)도 들어간다. 기준선에 맞춘 것이므로 줄은 `max(ascent) + max(descent)`다. Chrome에서 확인: DejaVu Sans 16px(19px)에 D2Coding을 섞으면 20, Droid Sans Fallback은 21, Noto Sans CJK는 24다. 리뷰의 "24px"은 글꼴이 Noto라서이고, 맞출 것은 수가 아니라 이 규칙이다. `line-height`를 적은 줄은 바뀌지 않는다
+  - **바뀌지 않는 것**: DejaVu에 있는 글자뿐인 페이지는 대체 글꼴이 있든 없든 덤프와 그림이 같다. 골든과 벡터의 글자는 모두 그렇다(TOOL2의 검사)
+- 시험은 한글 글꼴이 없는 PC에서도 돈다: 보통 면에 DejaVu Sans **Mono**, 대체 면에 DejaVu Sans를 넣고 Mono에 없는 글자(`U+05D0`)를 쓴다. 섞인 글의 면과 `cluster`, 줄 높이, 밑줄, 대체 면에도 없는 글자, 깨진 파일, 경로가 없을 때. 한글 그림의 골든은 만들지 않는다
+- 라이선스: 글꼴 파일은 저장소에 넣지 않으므로 `NOTICE`가 바뀌지 않는다
+- 확인: `cargo test -p starfish_font`; 골든 전부를 `--font-fallback` 있고 없고 두 번
+
 
 **TABLE** (약 1,000줄) — 표의 상자와 배치. 임계 경로는 아니지만 가장 크다
-- 소유: `crates/layout/src/{table,boxtree,block,intrinsic,lib}.rs`, `crates/layout/tests/table.rs`, `crates/style/src/{ua,hints}.rs`
+- 소유: `crates/layout/src/{table,boxtree,block,margins,intrinsic,lib}.rs`, `crates/layout/tests/table.rs`, `crates/style/src/{ua,hints}.rs`, `crates/paint/src/effects.rs`(약속 17의 캡션과 행의 배경)
 - 의존: LINES(`boxtree.rs`), TREE, SELECT(`ua.rs`)
-- 내용: 약속 14~17. 자동 배치는 `8866dd1`의 `distribute`·`preferred`(CSS Tables 3 §4)를 옮기고, 셀을 세 번 배치하는 부분은 옮기지 않는다. `borders`는 아직 `None`이고 붙은 테두리는 간격 0으로만 듣는다. 표현 속성 `border`, `cellpadding`, `cellspacing`, `width`, `height`, `bgcolor`, `align`, `valign`, `nowrap`
-- 테스트: `table_*`(30 가운데 `caption_side_bottom`을 뺀 것), `nested_table_in_cell`, `block_img_in_table_cell_measures_tight`. 새로: 잰 셀의 수(약속 14), 512겹(두 빌드), 약속 11의 스택
-- 확인: `G table1`, `G table3`
+- 내용: 약속 14~17과 24. 자동 배치는 `8866dd1`의 `distribute`·`preferred`(CSS Tables 3 §4)를 옮기고, 셀을 세 번 배치하는 부분은 옮기지 않는다. `borders`는 아직 `None`이고 붙은 테두리는 간격 0으로만 듣는다. 표현 속성 `border`, `cellpadding`, `cellspacing`, `width`, `height`, `bgcolor`, `align`(표는 마진, 셀은 `CenterBlocks` 등), `valign`, `nowrap`
+- 테스트: `table_*`(30 가운데 `caption_side_bottom`을 뺀 것), `nested_table_in_cell`, `block_img_in_table_cell_measures_tight`. 새로: 잰 셀의 수(약속 14), 약속 15의 일곱 경우, `<center>` 안의 블록·표·안쪽 블록, 512겹(두 빌드), 약속 11의 스택
+- 확인: `G table1`, `G table3`, `G center`
 
-**ORDER2** (약 750줄) — 자르기, `z-index`, `visibility`
+**ORDER2** (약 820줄) — 자르기, `z-index`, `visibility`
 - 소유: `crates/raster/**`, `crates/paint/src/{order,display,raster}.rs`, `crates/layout/src/flex.rs`(약속 19의 한 줄), `crates/engine/src/dump.rs`
 - 의존: FONT2(`display.rs`), LINES(`own_context`)
-- 내용: 3.4절의 `Clip`과 순서
+- 내용: 3.4절의 `Clip`과 순서, 칠하기 예산에 자르기를 넣음, 둥근 이미지(약 70줄: 자르기가 있으면 그림 앞뒤에 `set_clip` 한 번씩이다. 깨진 이미지의 테두리는 각진 채로 둔다)
 - 테스트: `overflow_goes_by_the_axis`(스크롤을 뺀 부분). 새로: 컨테이닝 블록이 밖인 `absolute`, `fixed`, 레이어 안의 자르기, 둥근 자르기 둘, 음수 `z-index`와 배경, 512겹
-- 확인: `G over`, `G zidx`
+- 확인: `G over`, `G zidx`, `G rimg`
 
 ### 웨이브 4
 
-**VARS** (약 500줄) — `var()`
-- 소유: `crates/style/src/{vars,cascade,properties}.rs`, `crates/style/tests/vars.rs`
-- 의존: VALUES
-- 테스트: `var_cycles_names_empty_nested_and_keywords`, `css_wide_keywords_on_custom_properties`. 새로: 두 배로 부푸는 30단계, 순환, 한도의 경계
-- 확인: `G vars`
+**VALUES** (약 900줄) — `calc()`, 뷰포트 단위, `@media`
+- 소유: `crates/css/src/{media,parser,lib}.rs`, `crates/style/src/{values,vars,cascade,properties,effects,lib}.rs`, `crates/engine/src/lib.rs`
+- 의존: SELECT(같은 `parser.rs`와 `lib.rs`), FALLBACK(`engine/src/lib.rs`)
+- 내용: `media.rs`, `style_page`와 `Media`의 배선, `<style media>`, `values.rs`의 함수들. `parser.rs`의 `--*` 세 규칙(3.3절), `cascade()`의 `units`와 `VarCache`. `vars.rs`는 `None`을 돌려주는 틀만
+- 테스트: `calc_*`(8), `media_*`(css의 9와 style의 3). 새로: 괄호 32겹의 한도, 0으로 나누기, `1e38 * 1e38`
+- 확인: `G calc`, `G media`
 
 **INLINEBOX** (약 800줄) — 인라인 상자를 그림. 임계 경로
 - 소유: `crates/layout/src/{inline.rs,inline/place.rs}`, `crates/layout/tests/inline.rs`, `crates/paint/src/{order,effects}.rs`
-- 의존: LINES, ORDER2
+- 의존: LINES, ORDER2, TABLE(`effects.rs`와 셀 안의 시험), FALLBACK(`inline.rs`)
 - 내용: 약속 18, `ends`와 모서리, 투명하고 `relative`인 인라인의 조각(낱말과 같은 길), 줄 맞춤과 조각. 조각의 세로 자리는 글꼴의 상자(`ascent + descent`)에 패딩과 테두리를 더한 것이고 줄 높이와 상관없다
 - 테스트: `inline_box_fragment_per_line_and_padding_takes_space`, `inline_box_edges_survive_relayout_in_table_cell`, `split_inline_has_start_edge_first_and_end_edge_last`, `inline_decoration_moves_with_vertical_align`은 VALIGN으로
 - 확인: `G ibox`, `G iblk`
+
+### 웨이브 5
+
+**BREAK** (약 600줄) — 줄을 나누는 곳
+- 소유: `crates/layout/src/{linebreak.rs,inline.rs,measure.rs,inline/run.rs,inline/widths.rs,inline/place.rs}`, `crates/paint/src/lib.rs`(`char_widths`), `crates/layout/tests/break.rs`
+- 의존: INLINEBOX
+- 내용: 3.5절의 표, `word-break`, `overflow-wrap`(`anywhere`만 최소 폭을 줄인다), 약속 20과 21. M1·M2의 골든과 벡터는 하나도 바뀌지 않아야 한다(그 페이지들에서 `-` 뒤로 나뉘는 줄이 없음을 PR에서 확인하고, 있으면 Chrome 골든으로 바꾼다)
+- 테스트: `word_break_break_all_splits_word`, `overflow_wrap_break_word_breaks_overlong`, `break_all_rules_and_a_space_in_a_span`, `cjk_*`(5). 새로: 위 표를 그대로, 나누지 않은 `x-Y`의 폭과 덤프 한 줄, 나눈 `x-`와 `Y`
+- 확인: `G brk`; 손으로 쓴 네 쪽 전부
+
+**VARS** (약 500줄) — `var()`
+- 소유: `crates/style/src/{vars,cascade,properties,effects}.rs`, `crates/style/tests/vars.rs`
+- 의존: VALUES
+- 내용: 3.3절. 틀린 결과의 `unset`, 물려받은 것과 같은 값을 담지 않기
+- 테스트: `var_cycles_names_empty_nested_and_keywords`, `css_wide_keywords_on_custom_properties`. 새로: 두 배로 부푸는 30단계, 순환, 한도의 경계
+- 확인: `G vars`
 
 **PSEUDO** (약 500줄) — 생성된 내용
 - 소유: `crates/style/src/{generate,lib,matching,ua}.rs`, `crates/style/tests/generated.rs`
@@ -560,42 +686,27 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 - 테스트: `pseudo_*`(style의 17 가운데 `url()`과 여기 없는 의사 요소를 뺀 것), `q_before_after_use_quotes`
 - 확인: `G gen`
 
-### 웨이브 5
+### 웨이브 6
 
 **VALIGN** (약 450줄) — 세로 맞춤
 - 소유: `crates/layout/src/{inline.rs,inline/align.rs,inline/place.rs}`, `crates/layout/tests/valign.rs`
-- 의존: INLINEBOX
-- 내용: `Anchor`와 `rise`(오늘 `inline.rs:3519-3782`의 식). `top`·`bottom`은 다른 것이 정한 줄 높이에 맞춘 뒤 줄을 늘린다
+- 의존: BREAK(`inline.rs`), INLINEBOX
+- 내용: 약속 23, `Anchor`와 `rise`(오늘 `inline.rs:3519-3782`의 식). `top`·`bottom`은 다른 것이 정한 줄 높이에 맞춘 뒤 줄을 늘린다
 - 테스트: `sup_raised_and_sub_lowered`, `img_vertical_align_middle_centered_on_x_height`, `vertical_align_top_and_bottom_align_to_line_box`, `raised_box_makes_line_taller`, `nested_inline_ancestor_shifts_accumulate`, `text_top_and_text_bottom`, `percentage_vertical_align_and_following_line_shift`, `inline_decoration_moves_with_vertical_align`
 - 확인: `G valign`(레퍼런스가 Chrome과 1~3px 다르다. Chrome을 따른다)
 
 **COLLAPSE** (약 450줄) — 붙은 테두리
 - 소유: `crates/layout/src/{table.rs,table/collapse.rs}`, `crates/layout/tests/table.rs`, `crates/paint/src/effects.rs`
 - 의존: TABLE, INLINEBOX(`effects.rs`)
-- 내용: CSS 2.1 §17.6.2의 다툼(넓은 것, 모양, 셀 > 행 > 묶음 > 표). 이긴 선의 절반씩이 두 셀의 테두리 폭이 되고 홀수 픽셀은 왼쪽·위 셀이 갖는다. 선은 이긴 셀이 한 번만 그린다
+- 내용: CSS 2.1 §17.6.2의 다툼(넓은 것, 다음은 셀 > 행 > 묶음 > 표. 모양은 하나뿐이라 보지 않는다). 이긴 선의 절반씩이 두 셀의 테두리 폭이 되고 홀수 픽셀은 왼쪽·위 셀이 갖는다. 선은 이긴 셀이 한 번만 그린다
 - 확인: `G table2`
 
-**FORM** (약 550줄) — 폼 컨트롤
-- 소유: `crates/style/src/{generate,ua,hints}.rs`, `crates/style/tests/form.rs`
-- 의존: PSEUDO, TABLE(`ua.rs`)
-- 내용: UA 시트(`input`, `button`, `select`, `textarea`, `fieldset`, `legend`: 13.333px, 1px `#767676`, 단추 배경 `#efefef`)와 글: `value`, 없으면 회색 `placeholder`, `password`는 `•`, `submit`·`reset`의 기본 글, `select`는 고른 `option`, 빈 입력란에는 줄 높이를 만들 U+200B. `size`·`cols`·`rows`의 폭과 높이. 체크된 상자는 배경 `#0075ff`. 레이아웃은 고치지 않는다
+**FORM** (약 600줄) — 폼 컨트롤
+- 소유: `crates/style/src/{generate,ua,hints}.rs`, `crates/style/tests/form.rs`, `crates/layout/src/block.rs`
+- 의존: PSEUDO, TABLE(`ua.rs`, `align_content`)
+- 내용: UA 시트(`input`, `button`, `select`, `textarea`, `fieldset`, `legend`: 13.333px, 1px `#767676`, 단추 배경 `#efefef`)와 글: `value`, 없으면 회색 `placeholder`, `password`는 `•`, `submit`·`reset`의 기본 글, `select`는 고른 `option`, 빈 입력란에는 줄 높이를 만들 U+200B. `size`·`cols`·`rows`의 폭과 높이. 체크된 상자는 배경 `#0075ff`. 레이아웃은 한 곳만 고친다: `<button>`과 단추인 `<input>`의 내용이 상자보다 낮으면 `align_content`로 가운데에 둔다(1.2절에서 5 %)
 - 새 테스트: `type`마다 하나, `hidden`, 사용자의 `border: 0`과 `padding`이 이김
 - 확인: `G form`(상자만 비교한다)
-
-### 웨이브 6
-
-**BREAK** (약 500줄) — 줄을 나누는 곳
-- 소유: `crates/layout/src/{linebreak.rs,inline.rs,inline/run.rs,inline/widths.rs}`, `crates/layout/tests/break.rs`
-- 의존: VALIGN
-- 내용: 3.5절의 표, `word-break`, `overflow-wrap`(`anywhere`만 최소 폭을 줄인다), 약속 20. M1·M2의 골든에서 줄이 바뀌는 페이지가 있으면 Chrome으로 다시 만들고 PR에 적는다
-- 테스트: `word_break_break_all_splits_word`, `overflow_wrap_break_word_breaks_overlong`, `break_all_rules_and_a_space_in_a_span`, `cjk_*`(5). 새로: 위 표를 그대로
-- 확인: `G brk`; 손으로 쓴 네 쪽 전부
-
-**BORDER** (약 400줄) — 변마다 다른 테두리의 모서리, 파선과 점선
-- 소유: `crates/raster/src/mask.rs`, `crates/paint/src/{effects,display,raster}.rs`, `crates/engine/src/dump.rs`
-- 의존: COLLAPSE
-- 내용: `Mask::polygon`과 `PaintCmd::Border`. 모서리는 안팎의 꼭짓점을 잇는 선으로 자른다(크기 0인 상자의 삼각형도 이것으로 나온다). 파선의 길이는 오늘 `border.rs`의 `dash`·`squares`
-- 확인: `G bdash`, `G bround`
 
 구현이 아닌 일: **V-GATE**(병합마다), **V-M2B**(끝에 6절 전부와 README, 그리고 1절의 측정을 우리 그림으로 다시).
 
@@ -606,20 +717,25 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 | 파일 | 순서 |
 |---|---|
 | `style/src/lib.rs` | STYLE2 → SELECT → VALUES → PSEUDO |
-| `style/src/properties.rs` | STYLE2 → VALUES → VARS |
+| `style/src/{properties,effects,cascade}.rs` | STYLE2 → VALUES → VARS |
 | `style/src/{ua,hints}.rs` | STYLE2(`ua`) → SELECT → TABLE → PSEUDO(`ua`) → FORM |
 | `style/src/matching.rs` | SELECT → PSEUDO |
 | `css/src/parser.rs` | SELECT → VALUES |
-| `layout/src/boxtree.rs` | STYLE2(갈래 하나) → LINES → TABLE |
-| `layout/src/inline.rs`, `inline/place.rs` | LINES → INLINEBOX → VALIGN → BREAK(`inline.rs`) |
+| `layout/src/{sizes,intrinsic,flex,absolute}.rs` | CUT(`sizes`) → STYLE2 → TABLE(`intrinsic`), ORDER2(`flex`) |
+| `layout/src/{block,margins}.rs` | STYLE2(`block`), LINES(`margins`) → TABLE → FORM(`block`) |
+| `layout/src/boxtree.rs`, `lib.rs` | STYLE2 → LINES → TABLE |
+| `layout/src/inline.rs` | CUT → STYLE2 → LINES → FALLBACK → INLINEBOX → BREAK → VALIGN |
+| `layout/src/inline/place.rs` | LINES → INLINEBOX → BREAK → VALIGN |
+| `layout/src/inline/align.rs` | LINES → FALLBACK → VALIGN |
+| `layout/src/measure.rs` | STYLE2 → FONT2 → FALLBACK → BREAK |
 | `layout/src/table.rs` | TABLE → COLLAPSE |
-| `paint/src/display.rs`, `raster.rs` | FONT2 → ORDER2 → BORDER |
-| `paint/src/effects.rs` | STYLE2 → INLINEBOX → COLLAPSE → BORDER |
+| `font/**`, `cli/src/main.rs` | FONT2 → FALLBACK |
+| `paint/src/lib.rs` | STYLE2 → FONT2 → FALLBACK → BREAK |
+| `paint/src/display.rs`, `raster.rs` | FONT2 → ORDER2 |
+| `paint/src/effects.rs` | STYLE2 → TABLE → INLINEBOX → COLLAPSE |
 | `paint/src/order.rs` | ORDER2 → INLINEBOX |
-| `engine/src/lib.rs` | FONT2 → VALUES |
-| `engine/src/dump.rs` | STYLE2 → FONT2 → ORDER2 → BORDER |
-| `layout/src/lib.rs` | LINES → TABLE |
-| `style/src/cascade.rs` | STYLE2 → VARS |
+| `engine/src/lib.rs` | FONT2 → FALLBACK → VALUES |
+| `engine/src/dump.rs` | STYLE2 → FONT2 → ORDER2 |
 
 `docs/PLAN.md`와 이 문서는 오케스트레이터만 고친다.
 
@@ -627,27 +743,28 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 
 ### 5.1 웨이브
 
-| 웨이브 | 패키지 | 다 되면 빠진 것이 없는 페이지(1.3절) |
+| 웨이브 | 패키지 | 다 되면 빠진 것이 없는 페이지(1.4절) |
 |---|---|---:|
+| 0 | CUT | 10 % |
 | 1 | TOOL2, STYLE2, TREE | 10 % |
 | 2 | SELECT, LINES, FONT2 | 22 % |
-| 3 | VALUES, TABLE, ORDER2 | 33 % |
-| 4 | VARS, INLINEBOX, PSEUDO | 41 % |
-| 5 | VALIGN, COLLAPSE, FORM | 55 % |
-| 6 | BREAK, BORDER | 74 % |
+| 3 | FALLBACK, TABLE, ORDER2 | 31 % |
+| 4 | VALUES, INLINEBOX, (빈자리 하나) | 39 % |
+| 5 | BREAK, VARS, PSEUDO | 53 % |
+| 6 | VALIGN, COLLAPSE, FORM | 74 % |
 | 7 | V-M2B | |
 
 ```
-STYLE2 ─┬► LINES ─┬────────► INLINEBOX ─► VALIGN ─► BREAK ─► V-M2B
-        │         └► TABLE ─► COLLAPSE ─► BORDER ───────────┤
-        ├► FONT2 ─► ORDER2 ─► (INLINEBOX, BORDER)           │
-        └► SELECT ─► VALUES ─┬► VARS ───────────────────────┤
-TREE ─► TABLE                └► PSEUDO ─► FORM ─────────────┘
+CUT ─► STYLE2 ─┬► LINES ─┬► TABLE ──┬► INLINEBOX ─► BREAK ─► VALIGN ─► V-M2B
+               │         ├► ORDER2 ─┤       └► COLLAPSE ─────────────┤
+               ├► FONT2 ─┴► FALLBACK ─► VALUES ─┬► VARS ─────────────┤
+               └► SELECT ─► (TABLE, VALUES)     └► PSEUDO ─► FORM ───┘
+TREE ─► (LINES의 게이트, TABLE)
 ```
 
-패키지 17개, 약 11,200줄(M2는 18개, 13,500줄), 동시에 셋까지. 임계 경로는 STYLE2 → LINES → INLINEBOX → VALIGN → BREAK이고(약 3,550줄) INLINEBOX는 ORDER2도 기다린다. 웨이브는 장벽이 아니다.
+패키지 18개, 약 11,400줄(M2는 18개, 13,500줄), 동시에 셋까지. 임계 경로는 CUT → STYLE2 → LINES → TABLE → INLINEBOX → BREAK → VALIGN의 일곱이다(약 4,800줄). 웨이브는 장벽이 아니다. FALLBACK을 FONT2 바로 뒤에 두면서 VALUES가 한 웨이브 뒤로 갔다(둘 다 `engine/src/lib.rs`를 고친다). `var()`와 `@media`를 더 일찍 보고 싶으면 둘을 맞바꾸면 되고, 다른 것은 바뀌지 않는다.
 
-일정이 밀리면 뺄 순서: BORDER(파선·점선 때문에 한 픽셀이라도 바뀌는 페이지가 3 %이고, STYLE2가 이미 실선으로 그린다), VALIGN(3점), BREAK의 CJK, COLLAPSE. FONT2, TABLE, LINES, SELECT는 빼지 않는다.
+일정이 밀리면 뺄 순서: VALIGN(74 % 가운데 3점. BREAK 뒤로 옮긴 까닭도 이것이다), BREAK의 CJK, COLLAPSE. FONT2, TABLE, LINES, SELECT는 빼지 않는다. 처음 계획의 BORDER는 이미 뺐다(2.2절).
 
 ### 5.2 M3와의 순서
 
@@ -658,17 +775,17 @@ TREE ─► TABLE                └► PSEUDO ─► FORM ───────
 
 | M3의 일(rs §6.3) | 언제 | 겹치는 파일 |
 |---|---|---|
-| R3-a URL, R3-b base64, R3-d 인코딩 판별 | 웨이브 1부터 빈자리에 | 없음(새 크레이트) |
+| R3-a URL, R3-b base64, R3-d 인코딩 판별 | 웨이브 4의 빈자리, 또는 그 전에라도 자리가 나면 | 없음(새 크레이트) |
 | R3-c 로더, R3-f HTTP | 그다음, M2B와 나란히 | 없음 |
-| R3-e `<link>`, `@import`, 이미지를 로더로 | VALUES 뒤(`Media`, `media_matches`가 필요) | `engine/src/lib.rs`(VALUES 뒤로 M2B는 고치지 않는다), `css/src/parser.rs`(`@import`) |
+| R3-e `<link>`, `@import`, 이미지를 로더로 | VALUES 뒤(`Media`, `media_matches`가 필요). M2B의 마지막 웨이브와 나란히 | `engine/src/lib.rs`(VALUES 뒤로 M2B는 고치지 않는다), `css/src/parser.rs`(`@import`) |
 
-M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 250줄)을 거기에 두면 M2B가 끝날 때 문서 페이지가 온전히 보인다.
+R3-e의 파일 부분(약 250줄)까지 되면 문서 페이지가 온전히 보인다.
 
 ## 6. 검증
 
 ### 6.1 통과 조건
 
-공통 완료 기준은 M2와 같다: `cargo test --workspace`, `tool/rattle.sh test <크레이트>`, `tool/check-dialect.sh`, `tool/diff-builds.sh`, 지금까지의 모든 골든. M2B의 골든은 **전부 Chrome 159의 그림**이고 디스플레이 벡터는 만들지 않는다: 6.2절에서 보듯 레퍼런스가 스물한 쪽 가운데 여섯에서만 Chrome과 같고, 자르기와 테두리의 명령이 서로 달라 옮길 수 없다. 레퍼런스는 식과 시험의 출처다.
+공통 완료 기준은 M2와 같다: `cargo test --workspace`, `tool/rattle.sh test <크레이트>`, `tool/check-dialect.sh`, `tool/diff-builds.sh`, 지금까지의 모든 골든. M2B의 골든은 **전부 Chrome 159의 그림**이고 디스플레이 벡터는 만들지 않는다: 6.2절에서 보듯 레퍼런스가 스물두 쪽 가운데 여섯에서만 Chrome과 같고, 자르기의 명령이 서로 달라 옮길 수 없다. 레퍼런스는 식과 시험의 출처다.
 
 글자는 투명하게 하고 상자의 배경으로 자리를 본다. 글자의 모양 자체(기울임, 고정폭, 자간)는 손으로 쓴 네 쪽을 레퍼런스의 그림과 비교해 본다(조건은 글자 영역 안에서만 채널 차 48까지, 추정. 줄바꿈이 다른 곳은 글을 고쳐 피한다).
 
@@ -678,7 +795,7 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 
 | 이름 | 보는 것 | 여는 패키지 | 레퍼런스와 Chrome | 조건 |
 |---|---|---|---|---|
-| `bside` | 한 변의 테두리, 변마다의 색 | STYLE2 | 폭을 적지 않은 `border-bottom-style: solid`에서 3px 다름 | 색이 만나는 대각선은 BORDER까지 ≤ 60픽셀 |
+| `bside` | 한 변의 테두리, 변마다의 색 | STYLE2 | 폭을 적지 않은 `border-bottom-style: solid`에서 3px 다름 | 색이 만나는 대각선만 ≤ 60픽셀 |
 | `sel` | 셀렉터 전부 | SELECT | 같음 | 0 |
 | `ws` | `white-space` 5종, 탭, `<pre>` | LINES, TREE | `<pre>` 뒤의 줄바꿈이 남아 20px 다름. `pre-wrap`의 줄 끝 공백 | 0 |
 | `spacing` | 자간, 대소문자, 들여쓰기 | FONT2 | 자간 뒤의 배경 폭이 조금 다름 | 0 |
@@ -686,9 +803,12 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 | `calc`, `vars` | 값 | VALUES, VARS | 같음 | 0 |
 | `media` | 질의 여섯 | VALUES | `(hover: none)`이 거짓 | 0 |
 | `table1` | 자동 폭, 묶음, 간격, 세로 맞춤 | TABLE | 행의 배경을 셀 사이의 틈에도 칠함 | 0 |
+| `table4` | 셀 안의 `%` 높이(약속 15) | TABLE | 표만, 행만 높이가 있을 때가 서로 뒤바뀜 | 0 |
+| `center` | `<center>`, `align` 안의 블록과 표 | TABLE | 블록과 표를 하나도 옮기지 않음 | 0 |
 | `table3` | 표 안의 표, 익명 상자, `inline-table` | TABLE | 같음 | 0 |
 | `table2` | 붙은 테두리, `table-layout: fixed` | COLLAPSE | 모서리 6픽셀 | ≤ 12픽셀 |
 | `over` | 자르기, 둥근 자르기, 문맥 | ORDER2 | 스크롤바를 그림 | 둥근 모서리만 ≤ 48 |
+| `rimg` | 둥근 이미지, 둥근 상자 안의 이미지 | ORDER2 | 모서리 205픽셀, 최대 40 | 둥근 모서리만 ≤ 48 |
 | `zidx` | `z-index`, `visibility` | ORDER2 | 같음 | 0 |
 | `ibox` | 조각, 모서리, 투명도, `relative` | INLINEBOX | 줄 끝에서 잘린 쪽의 모서리도 둥글게 함 | 둥근 모서리만 ≤ 48 |
 | `iblk` | 블록이 쪼갠 인라인 | INLINEBOX | 이미지 옆 56픽셀 | 0 |
@@ -696,7 +816,6 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 | `valign` | 여덟 낱말과 길이 | VALIGN | 줄마다 1~3px 어긋남 | 0 |
 | `form` | 컨트롤의 상자 | FORM | 모양이 다름 | 테두리 상자의 자리만(1px까지) |
 | `brk` | 3.5절의 표 | BREAK | `-`에서 나누지 않음 | 0 |
-| `bdash`, `bround` | 파선, 점선, 이중선, 변마다의 둥근 모서리 | BORDER | 안티에일리어싱(최대 77, 139) | 채널 차 > 48인 픽셀 ≤ 200 (추정) |
 
 ### 6.3 시간과 메모리, 적대적인 입력
 
@@ -705,18 +824,18 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 | 패키지 | 입력 | 시간 | 메모리 |
 |---|---|---:|---:|
 | 모두 | 1절의 385쪽: 멈춤도 죽음도 없음(오늘 385쪽 모두 정상 종료, 가장 느린 것 1.8초, 측정) | 각 5초 | 1 GB |
-| STYLE2 | 서로 다른 `style=`를 가진 요소 10만 개(오늘 1.1초, 401 MB) | 2초 | 450 MB |
+| STYLE2 | 서로 다른 `style=`를 가진 요소 10만 개(오늘 1.1초, 401 MB) | 2초 | 450 MB(늘어난 필드 약 18 MB) |
 | TREE | 닫지 않은 `<td>`, `<tr>`, `<table>` 각 10만 개 | 2초 | 400 MB |
 | SELECT | 규칙 2만 개 × 요소 2만 개(오늘 0.5초); 형제 10만 개에 `:nth-last-of-type(2n+1)`과 `a ~ b ~ c`; `:not(:not(…))` 1만 겹 | 3초 | 500 MB |
 | LINES | `<pre>` 하나에 5 MB; 낱말 20만 개(오늘 1.4초, 347 MB); 줄바꿈 10만 개 | 4초 | 700 MB |
 | VALUES | `calc(` 10만 겹; 항 10만 개; `@media` 5,000개에 규칙 하나씩 | 1초 | 200 MB |
-| VARS | `--a1: var(--a0) var(--a0)`를 40단계; 순환 1만 개; 512겹이 저마다 `--x`를 정함 | 2초 | 300 MB |
+| VARS | `--a1: var(--a0) var(--a0)`를 40단계; 순환 1만 개; 512겹이 저마다 `--x`를 정함; `* { --a: … }` 50개와 요소 10만 개(목록을 줄이지 않으면 557 MB) | 3초 | 300 MB |
 | TABLE | 셀 10만 개; `colspan=1000 rowspan=65534`인 셀 1만 개; 표 512겹; 한 행에 셀 5만 개 | 5초 | 600 MB |
-| ORDER2 | `overflow: hidden`과 둥근 모서리 512겹 안에 상자 1만 개; `z-index`가 다른 상자 10만 개 | 4초 | 500 MB |
-| INLINEBOX | 배경이 있는 `<b>` 400겹 안에 1만 줄(약속 18의 한도) | 4초 | 700 MB |
+| ORDER2 | `overflow: hidden`과 둥근 모서리 512겹 안에 상자 1만 개; 800 × 20,000인 둥근 상자 안에 둥근 카드 1만 개(순진하게 만들면 약 210초); `z-index`가 다른 상자 10만 개 | 4초 | 500 MB |
+| FALLBACK | 면이 글자마다 바뀌는 1 MB의 글(`a가a가…`); 한글 5 MB | 5초 | 1 GB |
+| INLINEBOX | 배경이 있는 `<b>` 400겹 안에 1만 줄(약속 18의 한도); 블록 10만 개가 쪼갠 `<b>` 하나 | 4초 | 700 MB |
 | PSEUDO | 1 MB짜리 속성을 `attr()`로 1만 요소에 | 2초 | 400 MB |
 | BREAK | 공백 없는 1 MB 낱말에 `break-all`과 폭 1px; 한자 1 MB | 5초 | 1 GB |
-| BORDER | 폭 20,000px의 1px 점선 테두리 1만 개 | 5초 | 300 MB |
 
 레퍼런스는 셀 10만 개에 5.0초와 1.06 GB를 쓴다(측정). 재귀가 새로 생기는 곳은 셀 → `layout_block`뿐이고, 512겹 시험을 Rattle의 기본 빌드로도 돌린다(약속 11).
 
@@ -728,7 +847,7 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 
 ### 7.1 소유자가 정할 것
 
-1. **한글과 한자를 어떻게 보일지** (기본: 이 묶음에서는 하지 않고, 다음에 CFF 글꼴 읽기와 대체 글꼴을 한 패키지로 한다. 약 900줄, 추정). 지금은 한글이 모두 빈 네모다. 더 싼 길은 한글이 든 TrueType 글꼴(나눔고딕 등) 하나를 대체 면으로 읽는 것으로 약 150줄이지만, 그 글꼴이 설치되어 있어야 한다. 한국어 페이지가 중요하면 웨이브 2의 FONT2 다음에 끼운다.
+1. **길이를 1/64px로 자를지** (기본: 자르고, 맨 먼저 한다). 9줄로 Chrome과 같은 무작위 페이지가 60 %에서 86 %가 되고 M2의 그림은 바뀌지 않는다(1.3절). 대신 "디스플레이 벡터가 starfish-rs와 비트까지 같다"를 세 쪽에서 잃는다. 하지 않으면 M2B의 골든 가운데 소수 좌표가 있는 것에 1px 허용을 주어야 한다.
 2. **폼 컨트롤을 넣을지** (기본: 넣는다). 화면이 바뀌는 페이지가 32 %이고 빼면 74 %가 55 %가 된다. 보이기만 하고 입력은 없다.
 3. **grid와 인라인 SVG를 언제 할지** (기본: grid는 M4에 두고, SVG를 M2B 다음의 첫 후보로 올린다). 남는 것 가운데 SVG가 가장 크다(기사의 25 %).
 4. **M3와의 순서** (기본: 5.2절. 자리가 셋뿐이면 M2B가 먼저이고 M3의 새 크레이트는 빈자리에만).
@@ -736,10 +855,11 @@ M2B의 웨이브 6에는 자리가 하나 남는다. R3-e의 파일 부분(약 2
 
 ### 7.2 위험
 
-- **`inline.rs`를 네 패키지가 차례로 고친다.** 1,000줄이 넘고 float·장식·마커의 규칙이 얽혀 있다. 그래서 LINES의 첫 커밋이 옮기기만 하고, 이음매(`Word`, `What`, `Inline`)를 여기서 정했다. 이음매를 바꾸는 PR은 3.5절을 같이 고친다.
+- **`inline.rs`를 다섯 패키지가 차례로 고친다**(LINES, FALLBACK, INLINEBOX, BREAK, VALIGN). 1,000줄이 넘고 float·장식·마커의 규칙이 얽혀 있다. 그래서 LINES의 첫 커밋이 옮기기만 하고, 이음매(`Word`, `What`, `Inline`)를 여기서 정했다. 이음매를 바꾸는 PR은 3.5절을 같이 고친다.
 - **`:hover`가 규칙을 살리면 전에 버려지던 선언이 듣는다.** 맞는 방향이지만 SELECT의 PR에서 여러 페이지가 한꺼번에 바뀐다. M2의 골든은 바뀌지 않아야 한다.
 - **형제 공유가 틀리면 조용히 틀린다.** 구조 셀렉터가 들어오면 "같은 `Subject`면 같은 스타일"이 깨지기 쉽다. 공유를 끈 결과와 비교하는 무작위 시험이 SELECT의 완료 조건이다.
-- **`Length::Calc`는 갈래를 빠뜨려도 컴파일되는 곳이 있다**(`_ =>`와 `if let Length::Px`). STYLE2는 레이아웃과 페인트에서 `Length::`가 나오는 47줄을 모두 보고, 백분율로 다루던 곳에서 `Calc`도 백분율로 다루는지 PR에 적는다.
+- **`Length::Calc`는 갈래를 빠뜨려도 컴파일되는 곳이 있다**(`_ =>`와 `matches!`, `if let Length::Px`). STYLE2는 레이아웃과 페인트에서 `Length::`가 나오는 줄을 모두 보고, 백분율로 다루던 곳에서 `Calc`도 백분율로 다루는지 PR에 적는다.
+- **TABLE이 웨이브 3에 몰려 있다**: 레이아웃 다섯 파일과 페인트 하나를 갖고 INLINEBOX가 기다린다. 1,000줄을 넘으면 `<caption>`과 표현 속성을 COLLAPSE로 미룬다.
 - 표의 자동 폭은 명세가 느슨하고 브라우저마다 다르다. 기준은 Chrome이고, 무작위 표 1,000개를 Chrome과 비교해 다른 비율을 PR에 적는다.
 - 1절의 수는 Chrome에서 하나씩 뺀 것이라 우리 엔진의 남은 버그는 세지 않는다. V-M2B에서 같은 385쪽을 우리 그림으로 다시 잰다.
 - C++ 엔진(LGPL)의 코드·주석·표를 옮기지 않는다. `may_break`의 표는 Chrome에서 잰 것이고, UA 시트의 값은 HTML 명세에서 가져온다.
