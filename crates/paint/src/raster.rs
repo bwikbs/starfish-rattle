@@ -11,16 +11,27 @@ use starfish_style::{FontWeight, GradientLine, GradientStop, Length, LinearGradi
 use crate::display::{Corners, PaintCmd};
 use crate::images::ImageStore;
 
-/// The most bytes that the layers of a page take at the same time.
-const MAX_LAYER_BYTES: usize = 256 * 1024 * 1024;
+/// The most bytes that layers take. For a page that is 512 Mpx, some 4 seconds.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// All that are open at the same time.
+    open: usize,
+    /// All of a page. A layer that `fill_large` does without counts a quarter, for the time it takes.
+    page: usize,
+}
+
+const LIMITS: Limits = Limits { open: 256 * 1024 * 1024, page: 2048 * 1024 * 1024 };
+
+/// From how many pixels on `fill_large` takes less time than what it stands for.
+const LARGE: i64 = 1 << 14;
 
 /// Draws `cmds` in order on a white image of `width × height`, or 1×1 if there can be none of that size.
 pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb, images: &ImageStore) -> Pixmap {
-    rasterize_within(MAX_LAYER_BYTES, cmds, width, height, fonts, images)
+    rasterize_within(LIMITS, cmds, width, height, fonts, images)
 }
 
 fn rasterize_within(
-    max_layer_bytes: usize,
+    limits: Limits,
     cmds: &[PaintCmd],
     width: u32,
     height: u32,
@@ -33,7 +44,7 @@ fn rasterize_within(
     // The layers being drawn, the last one on top, and the opacity of each open `PushLayer` that has one.
     let mut layers: Vec<Pixmap> = Vec::new();
     let mut open: Vec<Option<f32>> = Vec::new();
-    let mut bytes = 0;
+    let (mut bytes, mut all_bytes) = (0, 0);
     let mut i = 0;
     while let Some(cmd) = cmds.get(i) {
         i += 1;
@@ -44,15 +55,27 @@ fn rasterize_within(
                     i = span.end;
                     continue;
                 }
-                // shortcut: a layer over the limit is drawn without its opacity; draw such pages in
+                let size = span.area.map_or(0, |[left, top, right, bottom]| {
+                    right.abs_diff(left) as usize * bottom.abs_diff(top) as usize * 4
+                });
+                let left_over = limits.page - all_bytes;
+                if let [PaintCmd::FillRect { rect, color }, PaintCmd::PopLayer, ..] = &cmds[i..]
+                    && size / 4 <= left_over
+                    && fill_large(layers.last_mut().unwrap_or(&mut page), rect, *color, Some(*opacity))
+                {
+                    all_bytes += size / 4;
+                    i = span.end;
+                    continue;
+                }
+                // shortcut: a layer over a limit is drawn without its opacity; draw such pages in
                 // bands when they matter.
-                let layer = span.area.and_then(|[left, top, right, bottom]| {
-                    let (width, height) = (right.abs_diff(left), bottom.abs_diff(top));
-                    let size = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-                    if size > max_layer_bytes - bytes { None } else { Pixmap::new_at(left, top, width, height) }
+                let fits = size <= limits.open - bytes && size <= left_over;
+                let layer = span.area.filter(|_| fits).and_then(|[left, top, right, bottom]| {
+                    Pixmap::new_at(left, top, right.abs_diff(left), bottom.abs_diff(top))
                 });
                 open.push(layer.as_ref().map(|_| *opacity));
-                bytes += layer.as_ref().map_or(0, |l| l.data().len());
+                let size = layer.as_ref().map_or(0, |l| l.data().len());
+                (bytes, all_bytes) = (bytes + size, all_bytes + size);
                 layers.extend(layer);
             }
             PaintCmd::PopLayer => {
@@ -174,11 +197,67 @@ fn cmd_area(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb) -> Option<[i32; 4]> 
     }
 }
 
+/// Paints what `fill_rect` does, or a layer with an `opacity` that holds only that. The pixels are the
+/// same, but a page can have many boxes of its own size, and this takes a fifth of the time or less.
+/// `false` if there are few pixels: then nothing is painted.
+fn fill_large(pixmap: &mut Pixmap, rect: &Rect, color: Rgba, opacity: Option<f32>) -> bool {
+    let [x0, y0, x1, y1] = pixmap.clip().map(i64::from);
+    // As `fill_rect` rounds. A rect that it does not paint is left to it.
+    let snap = |start: f32, size: f32| {
+        let first = (start + 0.5).floor();
+        let end = (start + size + 0.5).floor().max(first + 1.0);
+        let is_painted = start.is_finite() && size.is_finite() && size > 0.0 && start + size > 0.0;
+        if is_painted { (first as i64, end as i64) } else { (0, 0) }
+    };
+    let ((left, right), (top, bottom)) = (snap(rect.x, rect.width), snap(rect.y, rect.height));
+    let (left, top, right, bottom) = (left.max(x0), top.max(y0), right.min(x1), bottom.min(y1));
+    if left >= right || top >= bottom || (right - left) * (bottom - top) < LARGE {
+        return false;
+    }
+    // Each byte of a pixel goes by what it was only, so one of each value tells what becomes of all.
+    let probe = || Pixmap::new(256, 1).expect("256x1 is a valid size");
+    let fill = |p: &mut Pixmap| p.fill_rect(0.0, 0.0, 256.0, 1.0, rgba8(color));
+    let mut all = probe();
+    for (value, pixel) in (0..=255u8).zip(all.data_mut().chunks_exact_mut(4)) {
+        pixel.fill(value);
+    }
+    match opacity {
+        None => fill(&mut all),
+        Some(opacity) => {
+            let mut layer = probe();
+            fill(&mut layer);
+            all.composite(&layer, opacity);
+        }
+    }
+    let after: [[u8; 256]; 4] = std::array::from_fn(|c| std::array::from_fn(|value| all.data()[value * 4 + c]));
+    // An opaque color.
+    let one = after.iter().all(|a| a[0] == a[255]).then_some(after.map(|a| a[0]));
+
+    let stride = pixmap.width() as usize * 4;
+    let (from, to) = ((left - x0) as usize * 4, (right - x0) as usize * 4);
+    let rows = pixmap.data_mut().chunks_exact_mut(stride).skip((top - y0) as usize).take((bottom - top) as usize);
+    for row in rows {
+        for pixel in row[from..to].chunks_exact_mut(4) {
+            match &one {
+                Some(one) => pixel.copy_from_slice(one),
+                None => {
+                    for (byte, after) in pixel.iter_mut().zip(&after) {
+                        *byte = after[*byte as usize];
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Any command but those of layers. `page` is its size.
 fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, images: &ImageStore) {
     match cmd {
         PaintCmd::FillRect { rect, color } => {
-            pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
+            if !fill_large(pixmap, rect, *color, None) {
+                pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
+            }
         }
         PaintCmd::GlyphRun { origin, text, font_size, weight, color, ascent } => {
             place_glyphs(*origin, text, *font_size, *weight, *ascent, fonts, |g, at| {
@@ -757,13 +836,69 @@ mod tests {
         let nested = layer(0.5, &[layer(0.5, &[black.clone()]), layer(0.5, &[small])].concat());
         // There is room for one of 40 x 40 and one of 5 x 5, and again when they are done.
         let cmds = [layer(0.5, &[black.clone()]), nested].concat();
-        let draw = |limit: usize| {
-            let pm = rasterize_within(limit, &cmds, 40, 40, &fonts(), &ImageStore::new());
+        let draw = |open: usize, page: usize| {
+            let pm = rasterize_within(Limits { open, page }, &cmds, 40, 40, &fonts(), &ImageStore::new());
             (rgb(&pm, 1, 1)[0], rgb(&pm, 20, 20)[0])
         };
         let one = 40 * 40 * 4;
-        assert_eq!(draw(3 * one), (80, 96));
-        assert_eq!(draw(one + 100), (64, 64));
-        assert_eq!(draw(0), (0, 0));
+        assert_eq!(draw(3 * one, 9 * one), (80, 96));
+        assert_eq!(draw(one + 100, 9 * one), (64, 64));
+        assert_eq!(draw(0, 9 * one), (0, 0));
+        // Those that are done count for the page.
+        assert_eq!(draw(3 * one, 3 * one + 100), (80, 96));
+        assert_eq!(draw(3 * one, 2 * one), (64, 64));
+        assert_eq!(draw(3 * one, one), (0, 0));
+    }
+
+    #[test]
+    fn large_fills_have_the_pixels_of_the_slow_way() {
+        // A page and a layer in it, with something of all colors on them.
+        let ground = |x: i32| {
+            let mut pm = Pixmap::new_at(x, x, 200, 170).unwrap();
+            for (i, p) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+                let a = (i * 7 % 256) as u8;
+                p.copy_from_slice(&[a, a / 2, a / 3, a]);
+            }
+            pm
+        };
+        let places = [-20.0, -0.5, -0.49999997, 0.49999997, 0.5, 9.3, 12.5];
+        for (n, x) in places.into_iter().enumerate() {
+            let r = rect(x, places[n * 3 % places.len()], 180.5, 150.4);
+            for a in [0, 1, 99, 254, 255] {
+                let color = Rgba { r: 200, g: 100, b: 3, a };
+                for (start, opacity) in [(0, None), (10, None), (0, Some(0.3)), (10, Some(0.999)), (0, Some(1.0))] {
+                    let (mut fast, mut slow) = (ground(start), ground(start));
+                    assert!(fill_large(&mut fast, &r, color, opacity), "{r:?}");
+                    let mut layer = Pixmap::new_at(-30, -30, 300, 300).unwrap();
+                    let target = if opacity.is_some() { &mut layer } else { &mut slow };
+                    target.fill_rect(r.x, r.y, r.width, r.height, rgba8(color));
+                    if let Some(opacity) = opacity {
+                        slow.composite(&layer, opacity);
+                    }
+                    assert!(fast == slow, "{r:?} {color:?} {opacity:?} at {start}");
+                }
+            }
+        }
+        let is_painted = |x: f32, width: f32| fill_large(&mut ground(0), &rect(x, 0.0, width, 150.0), RED, None);
+        assert!(is_painted(0.0, 150.0) && is_painted(-1e9, 2e9));
+        assert!(![(0.0, 90.0), (0.0, f32::INFINITY), (f32::NAN, 150.0), (-200.0, 199.0), (200.0, 150.0), (0.0, -150.0)]
+            .into_iter()
+            .any(|(x, width)| is_painted(x, width)));
+    }
+
+    #[test]
+    fn a_large_fill_alone_takes_no_layer() {
+        let red = fill(rect(0.0, 0.0, 200.0, 200.0), RED);
+        let draw_within = |page: usize, cmds: &[PaintCmd]| {
+            let pm = rasterize_within(Limits { open: 0, page }, cmds, 200, 200, &fonts(), &ImageStore::new());
+            (rgb(&pm, 9, 9), rgb(&pm, 190, 9))
+        };
+        let blue = fill(rect(0.0, 0.0, 100.0, 200.0), BLUE);
+        let alone = [layer(0.5, &[red.clone()]), vec![blue.clone()]].concat();
+        // It counts one byte for each pixel, and is opaque over the limit too.
+        assert_eq!(draw_within(200 * 200, &alone), ([0, 0, 255], [255, 128, 128]));
+        assert_eq!(draw_within(200 * 200 - 1, &alone), ([0, 0, 255], [255, 0, 0]));
+        // Two are one picture.
+        assert_eq!(draw_within(200 * 200, &layer(0.5, &[red, blue])), ([0, 0, 255], [255, 0, 0]));
     }
 }
