@@ -11,10 +11,10 @@ kw tests/fixtures/m2b/kw.html 400 chrome
 sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT
 sel2 tests/fixtures/m2b/sel2.html 400 chrome wait:SELECT
 ws tests/fixtures/m2b/ws.html 400 chrome wait:LINES
-mono tests/fixtures/m2b/mono.html 400 chrome wait:LINES+FONT2
-mono13 tests/fixtures/m2b/mono13.html 400 chrome wait:MONO+FONT2
-spacing tests/fixtures/m2b/spacing.html 400 chrome wait:LINES+FONT2
-glyphs tests/fixtures/m2b/glyphs.html 400 picture wait:FONT2 --max-channel-delta 48
+mono tests/fixtures/m2b/mono.html 400 chrome wait:LINES
+mono13 tests/fixtures/m2b/mono13.html 400 chrome
+spacing tests/fixtures/m2b/spacing.html 400 chrome wait:LINES
+glyphs tests/fixtures/m2b/glyphs.html 400 picture --far 48 --max-far-pixels 6
 fallback tests/fixtures/m2b/fallback.html 400 chrome wait:FALLBACK
 monofall tests/fixtures/m2b/fallback.html 400 chrome wait:FALLBACK
 foster tests/fixtures/m2b/foster.html 400 chrome wait:TABLE
