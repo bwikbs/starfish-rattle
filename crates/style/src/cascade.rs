@@ -14,6 +14,7 @@ use crate::properties::{
     font_family_of, font_of, font_size_of, line_height_of, single,
 };
 use crate::values::Units;
+use crate::vars::VarCache;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -69,16 +70,17 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 }
 
 /// Cascade the declarations of `matched_rules`, given by their index in
-/// `rules` and their specificity, and `own` onto what a child of `parent` inherits.
+/// `rules` and their specificity, and `own` onto what a child of `parent` inherits. The `em` of `of_parent`
+/// is that of `parent`.
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
     own: &[OwnDecls],
     parent: &ComputedStyle,
-    root_font_size: f32,
+    of_parent: Units,
     families: &mut FontFamilies,
+    _vars: &mut VarCache,
 ) -> ComputedStyle {
-    let of_parent = Units::new(parent.font_size, root_font_size);
     let mut matched: Vec<MatchedDecl> = Vec::new();
     for OwnDecls { origin, specificity, declarations } in own {
         for declaration in declarations {
@@ -264,7 +266,7 @@ fn finish_borders(style: &mut ComputedStyle, pending: &Pending) {
 mod tests {
     use super::*;
     use crate::computed::{BoxShadow, TextDecorationLine};
-    use starfish_css::{Rgba, parse_stylesheet};
+    use starfish_css::{Media, Rgba, parse_stylesheet};
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
     /// UA and an author sheet set the same property `!important`, UA wins.
@@ -276,7 +278,8 @@ mod tests {
         let rules = place_rules(&sheets);
         let same = Specificity { a: 0, b: 0, c: 1 };
         let parent = ComputedStyle::initial();
-        let style = cascade(&rules, &[(0, same), (1, same)], &[], &parent, 16.0, &mut FontFamilies::new());
+        let units = Units::new(16.0, 16.0, &Media::default());
+        let style = cascade(&rules, &[(0, same), (1, same)], &[], &parent, units, &mut FontFamilies::new(), &mut VarCache::default());
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 

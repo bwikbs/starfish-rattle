@@ -7,10 +7,9 @@ use starfish_css::{Component, Rgba, Value, parse_components};
 
 use crate::computed::{BoxShadow, ComputedStyle, GradientLine, GradientStop, Length, LinearGradient};
 use crate::properties::{
-    Pending, as_color, auto, four_sides, in_range, is_current_color, is_math, is_negative, is_slash, is_word, set,
-    single,
+    Pending, as_color, auto, four_sides, in_range, is_current_color, is_math, is_slash, is_word, set, single,
 };
-use crate::values::{Units, length};
+use crate::values::{Units, is_negative, length, positive_length};
 
 /// The most stops of a gradient. Each element with a gradient has its own list.
 // shortcut: the stops after these are left out; raise it, or share the lists, if a page needs more.
@@ -52,8 +51,7 @@ pub(crate) fn apply(
             true
         }
         "border-radius" => {
-            let radius = |c: &Component| length(c, units).filter(|_| !is_negative(c));
-            set(&mut style.border_radius, four_sides(comps, radius))
+            set(&mut style.border_radius, four_sides(comps, |c| positive_length(c, units)))
         }
         "box-shadow" => {
             let none = single(comps, |c| is_word(c, "none").then_some((None, false)));
@@ -124,9 +122,9 @@ fn layer_of(comps: &[Component], units: &Units) -> Option<Layer> {
         } else if !image && is_other_image(c) {
             image = true;
             layer.lost = true;
-        } else if !position && let Some(n) = position_len(rest) {
+        } else if !position && let Some(n) = position_len(rest, units) {
             (position, len) = (true, n);
-            fills &= is_whole_box(&rest[..n]);
+            fills &= is_whole_box(&rest[..n], units);
         } else if !repeat && let Some(n) = repeat_len(rest) {
             // An image as large as the box repeats only under the border, where M2 draws none.
             (repeat, len) = (true, n);
@@ -180,16 +178,19 @@ fn repeat_len(comps: &[Component]) -> Option<usize> {
 
 // shortcut: the units that `length` does not know make the declaration invalid; they
 // pass once it knows them.
-fn is_length(c: &Component) -> bool {
-    length(c, &Units::new(0.0, 0.0)).is_some() || is_math(c)
+fn is_length(c: &Component, units: &Units) -> bool {
+    length(c, units).is_some() || is_math(c)
 }
 
 /// Whether a gradient with the valid `<position> [/ <size>]?` is as large as the box and not moved. A
 /// percentage moves it by none of the space that it leaves.
-fn is_whole_box(comps: &[Component]) -> bool {
+fn is_whole_box(comps: &[Component], units: &Units) -> bool {
     let mut parts = comps.split(is_slash);
-    let moves = |c: &Component| is_math(c) || matches!(length(c, &Units::new(1.0, 1.0)), Some(Length::Px(v)) if v != 0.0);
-    let is_whole = |c: &Component| match length(c, &Units::new(1.0, 1.0)) {
+    let moves = |c: &Component| match length(c, units) {
+        Some(Length::Px(px) | Length::Calc { px, .. }) => px != 0.0,
+        _ => is_math(c),
+    };
+    let is_whole = |c: &Component| match length(c, units) {
         Some(size) => size == Length::Percent(100.0),
         None => !is_math(c),
     };
@@ -201,14 +202,14 @@ fn is_whole_box(comps: &[Component]) -> bool {
 const POSITIONS: &str = "H V C L HV VH HC CH VC CV CC HL LV CL LC LL HLV VLH HVL VHL CVL CHL HLC VLC HLVL VLHL";
 
 /// The length of `<position> [/ <size>]?` at the start of `comps`.
-fn position_len(comps: &[Component]) -> Option<usize> {
+fn position_len(comps: &[Component], units: &Units) -> Option<usize> {
     let mut kinds = String::new();
     for c in comps.iter().take(5) {
         kinds.push(match c {
             _ if is_word(c, "left") || is_word(c, "right") => 'H',
             _ if is_word(c, "top") || is_word(c, "bottom") => 'V',
             _ if is_word(c, "center") => 'C',
-            _ if is_length(c) => 'L',
+            _ if is_length(c, units) => 'L',
             _ => break,
         });
     }
@@ -221,7 +222,7 @@ fn position_len(comps: &[Component]) -> Option<usize> {
     }
     let size = &comps[len + 1..];
     let words = run(size, 1, |c| is_word(c, "cover") || is_word(c, "contain"));
-    let lengths = run(size, 2, |c| auto(c).is_some() || (is_length(c) && !is_negative(c)));
+    let lengths = run(size, 2, |c| auto(c).is_some() || (is_length(c, units) && !is_negative(c)));
     let size_len = words.max(lengths);
     (size_len > 0).then_some(len + 1 + size_len)
 }
@@ -312,6 +313,8 @@ fn shadow_of(comps: &[Component], units: &Units) -> Option<(BoxShadow, bool)> {
         *slot = v;
     }
     let [offset_x, offset_y, blur, spread] = px;
+    // That of a math function: another one is invalid.
+    let blur = if blur < 0.0 { 0.0 } else { blur };
     let shadow = BoxShadow { offset_x, offset_y, blur, spread, color: color.unwrap_or(TRANSPARENT) };
     Some((shadow, color.is_none()))
 }

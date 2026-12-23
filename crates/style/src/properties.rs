@@ -14,14 +14,15 @@ use crate::computed::{
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
-use crate::values::{Units, length, number};
+use crate::values::{Units, length, number, positive_length, positive_number};
 
 /// Computed numbers stay within ±this. CSS leaves the supported range to the UA, and `1e999px` arrives
-/// as infinity, which would become NaN in `0 * inf` here or `inf - inf` in layout.
+/// as infinity, which would become NaN in `0 * inf` here or `inf - inf` in layout. NaN itself, as in
+/// `calc(0px / 0)`, is 0 (CSS Values 4, 10.9.1).
 const LIMIT: f32 = 1e9;
 
 pub(crate) fn in_range(v: f32) -> f32 {
-    v.clamp(-LIMIT, LIMIT)
+    if v.is_nan() { 0.0 } else { v.clamp(-LIMIT, LIMIT) }
 }
 
 /// `border-width: medium`, the initial value.
@@ -245,7 +246,7 @@ pub(crate) fn apply_declaration(
 ) -> bool {
     let comps = &decl.value.components[..];
     let any = |c: &Component| length(c, units);
-    let padding = |c: &Component| any(c).filter(|_| !is_negative(c));
+    let padding = |c: &Component| positive_length(c, units);
     let size = |c: &Component| auto(c).or_else(|| padding(c));
     let margin = |c: &Component| auto(c).or_else(|| any(c));
     let max_size = |c: &Component| if is_word(c, "none") { Some(Length::Auto) } else { padding(c) };
@@ -293,8 +294,8 @@ pub(crate) fn apply_declaration(
         "justify-content" => set(&mut style.justify_content, justify_content_of(comps)),
         "align-items" => set(&mut style.align_items, align_items_of(comps)),
         "align-self" => set(&mut style.align_self, align_self_of(comps)),
-        "flex-grow" => set(&mut style.flex_grow, single(comps, flex_factor)),
-        "flex-shrink" => set(&mut style.flex_shrink, single(comps, flex_factor)),
+        "flex-grow" => set(&mut style.flex_grow, single(comps, positive_number)),
+        "flex-shrink" => set(&mut style.flex_shrink, single(comps, positive_number)),
         "flex-basis" => set(&mut style.flex_basis, single(comps, size)),
         "flex" => {
             let Some((grow, shrink, basis)) = flex_of(comps, size) else { return false };
@@ -337,7 +338,7 @@ pub(crate) fn apply_declaration(
         }
 
         "color" => set(&mut style.color, as_color(comps)),
-        "opacity" => set(&mut style.opacity, single(comps, opacity_of)),
+        "opacity" => set(&mut style.opacity, single(comps, |c| opacity_of(c, units))),
         "visibility" => {
             set(&mut style.visible, one_of(comps, &[("visible", true), ("hidden", false), ("collapse", false)]))
         }
@@ -386,7 +387,7 @@ pub(crate) fn apply_declaration(
             let line = decoration_lines(comps).filter(|(_, len)| *len == comps.len());
             set(&mut style.text_decoration_line, line.map(|(line, _)| line))
         }
-        "text-decoration" => set(&mut style.text_decoration_line, text_decoration_of(comps)),
+        "text-decoration" => set(&mut style.text_decoration_line, text_decoration_of(comps, units)),
         "list-style-type" => set(&mut style.list_style_type, list_style_type_of(comps)),
         "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
         "table-layout" => set(&mut style.table_fixed, one_of(comps, &[("auto", false), ("fixed", true)])),
@@ -394,7 +395,7 @@ pub(crate) fn apply_declaration(
             set(&mut style.border_collapse, one_of(comps, &[("separate", false), ("collapse", true)]))
         }
         "border-spacing" => {
-            let space = |c: &Component| px(c, units).filter(|_| !is_negative(c));
+            let space = |c: &Component| positive_px(c, units);
             let spaces = if comps.len() <= 2 { four_sides(comps, space) } else { None };
             // One value is for both, and the first of two is across.
             set(&mut style.border_spacing, spaces.map(|[across, down, ..]| [across, down]))
@@ -411,20 +412,34 @@ fn px(c: &Component, units: &Units) -> Option<f32> {
     }
 }
 
+fn positive_px(c: &Component, units: &Units) -> Option<f32> {
+    match positive_length(c, units) {
+        Some(Length::Px(px)) => Some(px),
+        _ => None,
+    }
+}
+
 /// `units` are those of the parent, whose size may be absolute, which makes a relative one absolute too.
 pub(crate) fn font_size_of(c: &Component, units: &Units) -> Option<(f32, FontSizeKind)> {
     if let Some(size) = font_size_word(c, units.em) {
         return Some(size);
     }
-    match length(c, units).filter(|_| !is_negative(c))? {
+    match positive_length(c, units)? {
         // Math with `em` in it is absolute in Chrome.
-        Length::Px(px) if matches!(c, Component::Dimension { unit, .. } if unit == "em") => {
+        Length::Px(px) if matches!(c, Component::Dimension { unit, .. } if ["em", "ex", "ch"].contains(&unit.as_str())) => {
             Some((px, FontSizeKind::Relative))
         }
         Length::Px(px) => Some((px, FontSizeKind::Absolute)),
         Length::Percent(percent) => Some((in_range(units.em * percent / 100.0), FontSizeKind::Relative)),
-        Length::Auto | Length::Calc { .. } => None,
+        Length::Calc { percent, px } => Some((sum_of_em(percent, px, units), FontSizeKind::Absolute)),
+        Length::Auto => None,
     }
+}
+
+/// A sum with a percentage of `em`, for a property without negative values.
+fn sum_of_em(percent: f32, px: f32, units: &Units) -> f32 {
+    let sum = in_range(units.em * percent / 100.0 + px);
+    if sum < 0.0 { 0.0 } else { sum }
 }
 
 /// The parts of a `font` declaration.
@@ -597,11 +612,6 @@ fn one_of<T: Copy>(comps: &[Component], table: &[(&str, T)]) -> Option<T> {
     single(comps, |c| table.iter().find(|(word, _)| is_word(c, word)).map(|(_, value)| *value))
 }
 
-/// Judged on the specified value: `-1em` is invalid even where an `em` is 0.
-pub(crate) fn is_negative(c: &Component) -> bool {
-    matches!(c, Component::Dimension { value, .. } | Component::Number(value) if *value < 0.0)
-}
-
 fn border_width_of(c: &Component, units: &Units) -> Option<f32> {
     if let Component::Keyword(k) = c {
         return match k.to_ascii_lowercase().as_str() {
@@ -611,7 +621,7 @@ fn border_width_of(c: &Component, units: &Units) -> Option<f32> {
             _ => None,
         };
     }
-    px(c, units).filter(|_| !is_negative(c))
+    positive_px(c, units)
 }
 
 pub(crate) fn is_current_color(c: &Component) -> Option<()> {
@@ -717,10 +727,6 @@ fn align_self_of(comps: &[Component]) -> Option<AlignSelf> {
     })
 }
 
-fn flex_factor(c: &Component) -> Option<f32> {
-    number(c).filter(|n| *n >= 0.0)
-}
-
 /// `auto` is `None`.
 // shortcut: `1.0` passes, which is no integer in CSS, and above 2^24 close numbers are equal, because a
 // component has an `f32`.
@@ -730,6 +736,8 @@ fn z_index_of(c: &Component) -> Option<Option<i32>> {
     }
     match c {
         Component::Number(n) if n.fract() == 0.0 || n.is_infinite() => Some(Some(*n as i32)),
+        // To the nearest, and a half up.
+        Component::Function { .. } => number(c).map(|n: f32| Some((n + 0.5).floor() as i32)),
         _ => None,
     }
 }
@@ -784,26 +792,27 @@ fn flex_of(comps: &[Component], basis: impl Fn(&Component) -> Option<Length>) ->
         return Some(all);
     }
     let (factors, basis) = match comps {
-        [b, factors @ ..] if flex_factor(b).is_none() => (factors, basis(b)?),
+        [b, factors @ ..] if positive_number(b).is_none() => (factors, basis(b)?),
         // After two factors even a 0 is the basis.
-        [factors @ .., b] if factors.len() == 2 || flex_factor(b).is_none() => (factors, basis(b)?),
+        [factors @ .., b] if factors.len() == 2 || positive_number(b).is_none() => (factors, basis(b)?),
         // Left out it is 0, and a percentage as in Chrome, so that it is `content` in a column without a height.
         _ => (comps, Length::Percent(0.0)),
     };
     match factors {
         [] => Some((1.0, 1.0, basis)),
-        [grow] => Some((flex_factor(grow)?, 1.0, basis)),
-        [grow, shrink] => Some((flex_factor(grow)?, flex_factor(shrink)?, basis)),
+        [grow] => Some((positive_number(grow)?, 1.0, basis)),
+        [grow, shrink] => Some((positive_number(grow)?, positive_number(shrink)?, basis)),
         _ => None,
     }
 }
 
-fn opacity_of(c: &Component) -> Option<f32> {
-    match c {
-        Component::Number(n) => Some(n.clamp(0.0, 1.0)),
-        Component::Dimension { value, unit } if unit == "%" => Some((value / 100.0).clamp(0.0, 1.0)),
-        _ => None,
-    }
+fn opacity_of(c: &Component, units: &Units) -> Option<f32> {
+    let opacity = match (number(c), length(c, units)) {
+        (Some(n), _) => n,
+        (_, Some(Length::Percent(percent))) => percent / 100.0,
+        _ => return None,
+    };
+    Some(opacity.clamp(0.0, 1.0))
 }
 
 /// The lines that `comps` starts with, and how many components they are.
@@ -830,7 +839,7 @@ fn decoration_lines(comps: &[Component]) -> Option<(TextDecorationLine, usize)> 
 
 /// `text-decoration: <line> || <style> || <color> || <thickness>`. Without a line there is none.
 // shortcut: all but the line is checked and then ignored; upgrade when `Decoration` has the rest.
-fn text_decoration_of(comps: &[Component]) -> Option<TextDecorationLine> {
+fn text_decoration_of(comps: &[Component], units: &Units) -> Option<TextDecorationLine> {
     let mut lines = None;
     let (mut style, mut color, mut thickness) = (false, false, false);
     let mut rest = comps;
@@ -842,7 +851,7 @@ fn text_decoration_of(comps: &[Component]) -> Option<TextDecorationLine> {
             style = true;
         } else if !color && border_color_of(c).is_some() {
             color = true;
-        } else if !thickness && is_thickness(c) {
+        } else if !thickness && is_thickness(c, units) {
             thickness = true;
         } else if !is_substitution(c) {
             return None;
@@ -856,8 +865,8 @@ fn is_decoration_style(c: &Component) -> bool {
     ["solid", "double", "dotted", "dashed", "wavy"].iter().any(|word| is_word(c, word))
 }
 
-fn is_thickness(c: &Component) -> bool {
-    is_word(c, "auto") || is_word(c, "from-font") || length(c, &Units::new(0.0, 0.0)).is_some() || math_width(c).is_some()
+fn is_thickness(c: &Component, units: &Units) -> bool {
+    is_word(c, "auto") || is_word(c, "from-font") || length(c, units).is_some() || math_width(c).is_some()
 }
 
 fn list_style_type_of(comps: &[Component]) -> Option<ListStyleType> {
@@ -914,24 +923,26 @@ fn font_weight_of(c: &Component) -> Option<FontWeight> {
     if let Some((_, weight)) = words.iter().find(|(word, _)| is_word(c, word)) {
         return Some(FontWeight(*weight));
     }
-    number(c).filter(|n| (1.0..=1000.0).contains(n)).map(|n| FontWeight(n as u16))
+    let n = match c {
+        Component::Function { .. } => number(c)?.clamp(1.0, 1000.0),
+        _ => number(c).filter(|n| (1.0..=1000.0).contains(n))?,
+    };
+    Some(FontWeight(n as u16))
 }
 
 /// A percentage becomes a length here, so that children inherit the length.
 pub(crate) fn line_height_of(c: &Component, units: &Units) -> Option<LineHeight> {
-    if is_negative(c) {
-        return None;
-    }
     if is_word(c, "normal") {
         return Some(LineHeight::Normal);
     }
-    if let Some(n) = number(c) {
+    if let Some(n) = positive_number(c) {
         return Some(LineHeight::Number(n));
     }
-    match length(c, units)? {
+    match positive_length(c, units)? {
         Length::Px(px) => Some(LineHeight::Px(px)),
         Length::Percent(percent) => Some(LineHeight::Px(in_range(units.em * percent / 100.0))),
-        Length::Auto | Length::Calc { .. } => None,
+        Length::Calc { percent, px } => Some(LineHeight::Px(sum_of_em(percent, px, units))),
+        Length::Auto => None,
     }
 }
 
@@ -1047,7 +1058,7 @@ pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
     }
 }
 
-/// A math function, which may be a length. Its value is not computed, so it counts as `medium`.
+/// A math function that is not computed and may be a length, which counts as `medium`.
 // shortcut: without a letter there is no unit, as in `calc(1%)`, but no other type error is found.
 fn math_width(c: &Component) -> Option<f32> {
     let Component::Function { raw_args, .. } = c else {
@@ -1056,11 +1067,9 @@ fn math_width(c: &Component) -> Option<f32> {
     (is_math(c) && raw_args.contains(|c: char| c.is_ascii_alphabetic())).then_some(MEDIUM)
 }
 
-/// A math function, whose value is not computed.
+/// A math function whose value is not computed.
 pub(crate) fn is_math(c: &Component) -> bool {
-    let math = [
-        "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "hypot", "random",
-    ];
+    let math = ["round", "mod", "rem", "abs", "hypot", "random"];
     matches!(c, Component::Function { name, .. } if math.contains(&name.as_str()))
 }
 
@@ -1145,7 +1154,6 @@ fn border_shorthand(comps: &[Component], units: &Units) -> Option<(f32, BorderSt
 mod tests {
     use super::*;
 
-    /// No value that `font` takes has brackets in it yet.
     #[test]
     fn a_function_is_one_component() {
         for (raw, count, rest) in [
