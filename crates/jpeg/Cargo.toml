@@ -1,0 +1,9 @@
+[package]
+name = "starfish_jpeg"
+version = "0.0.0"
+edition = "2024"
+license = "MIT AND IJG AND Zlib"
+publish = false
+
+[dev-dependencies]
+starfish_inflate = { path = "../inflate" }
