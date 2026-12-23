@@ -120,10 +120,18 @@ fn pixels_in([left, top, right, bottom]: [i32; 4]) -> usize {
     right.abs_diff(left) as usize * bottom.abs_diff(top) as usize
 }
 
-/// The time that `cmd` takes in ns, by its pixels on `page`. 0 for what hardly takes any for its size:
+/// The time that `cmd` takes in ns, by its pixels on `page` and by how long its outline is there. 0 for what hardly takes any for its size:
 /// text, unless its letters are huge, and an opaque fill, which is the cheap form of others.
 fn cost(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb, images: &ImageStore) -> usize {
     let mut around = 0;
+    // For each row and column of a box with round corners: a mask goes along its outline, and a box
+    // 1 px wide can be as high as the page. A ring has two, and Rattle takes longest for it.
+    let for_line = match cmd {
+        PaintCmd::FillRound { .. } | PaintCmd::Shadow { .. } => 100,
+        PaintCmd::Gradient { corners, gradient, .. } if !is_straight(corners, gradient) => 100,
+        PaintCmd::FillRing { .. } => 350,
+        _ => 0,
+    };
     let for_pixel = match cmd {
         PaintCmd::FillRect { color, .. } if color.a == 255 => return 0,
         PaintCmd::GlyphRun { font_size, .. } if *font_size < 256.0 => return 0,
@@ -150,7 +158,11 @@ fn cost(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb, images: &ImageStore) -> 
     };
     let [left, top, right, bottom] = page;
     let page = [left - around, top - around, right + around, bottom + around];
-    cmd_area(cmd, page, fonts).map_or(0, pixels_in) * for_pixel
+    cmd_area(cmd, page, fonts).map_or(0, |area| {
+        let [left, top, right, bottom] = area;
+        let lines = (right.abs_diff(left) + bottom.abs_diff(top)) as usize;
+        pixels_in(area) * for_pixel + lines * for_line
+    })
 }
 
 /// What is painted in place of `cmd` when there is no time left: opaque rects or nothing.
@@ -1111,22 +1123,24 @@ mod tests {
         };
         let round_box = |color| PaintCmd::FillRound { rect: r, corners: round(9.0), color };
         let (white, blue, red) = ([255; 3], [0, 0, 255], [255, 0, 0]);
-        // The pixels of the corner, the side and the middle without the time for it, and that for each pixel.
-        for (cmd, want, for_pixel) in [
-            (fill(r, veil(128)), [red; 3], 2),
-            (fill(r, veil(127)), [white; 3], 2),
-            (round_box(BLUE), [blue; 3], 4),
-            (round_box(veil(9)), [white; 3], 4),
-            (ring, [blue, blue, white], 4),
-            (gradient(45.0), [blue; 3], 20),
-            (gradient(90.0), [blue; 3], 1),
-            (shadow, [white; 3], 12),
-            (PaintCmd::Image { dest: r, image }, [white; 3], 50),
+        // The pixels of the corner, the side and the middle without the time for it, and that for each
+        // pixel, and row and column.
+        for (cmd, want, for_pixel, for_line) in [
+            (fill(r, veil(128)), [red; 3], 2, 0),
+            (fill(r, veil(127)), [white; 3], 2, 0),
+            (round_box(BLUE), [blue; 3], 4, 100),
+            (round_box(veil(9)), [white; 3], 4, 100),
+            (ring, [blue, blue, white], 4, 350),
+            (gradient(45.0), [blue; 3], 20, 100),
+            (gradient(90.0), [blue; 3], 1, 0),
+            (shadow, [white; 3], 12, 100),
+            (PaintCmd::Image { dest: r, image }, [white; 3], 50, 0),
         ] {
             let cost = cost(&cmd, page, &fonts(), &images);
             // The shadow is all over the page and 12 px past it.
-            let pixels = if for_pixel == 12 { 64 * 64 } else { 32 * 32 };
-            assert!(cost <= pixels * for_pixel && cost > pixels * for_pixel * 3 / 4, "{cmd:?}: {cost}");
+            let side = if for_pixel == 12 { 64 } else { 32 };
+            let most = side * side * for_pixel + 2 * side * for_line;
+            assert!(cost <= most && cost > most * 3 / 4, "{cmd:?}: {cost}");
             let draw = |work: usize| {
                 let limits = Limits { open: 0, work };
                 rasterize_within(limits, &[cmd.clone()], 40, 40, &fonts(), &images)
@@ -1150,6 +1164,31 @@ mod tests {
             rgb(&pm, 5, 5)
         };
         assert_eq!([draw(cost(&twice[0]) * 2), draw(cost(&twice[0]) * 2 - 1)], [white, blue]);
+    }
+
+    #[test]
+    fn narrow_round_boxes_reach_the_budget() {
+        // 1 x 20,000 px: what a mask takes for its rows, not for its pixels.
+        let r = rect(5.0, 0.0, 1.0, 20000.0);
+        let outer = rect(4.0, 0.0, 3.0, 20000.0);
+        let (corners, outer_corners) = (round(0.5), round(1.5));
+        let stops = vec![GradientStop { color: BLUE, pos: None }, GradientStop { color: RED, pos: None }];
+        let gradient = LinearGradient { line: GradientLine::Angle(90.0), stops };
+        let page = [0, 0, 800, 20000];
+        for (cmd, most) in [
+            (PaintCmd::FillRound { rect: r, corners, color: RED }, 2300),
+            (PaintCmd::FillRing { outer, outer_corners, inner: r, inner_corners: corners, color: RED }, 700),
+            (PaintCmd::Gradient { rect: r, corners, gradient }, 1600),
+            (PaintCmd::Shadow { rect: r, corners, color: RED, blur: 1.0, spread: 0.0, offset: (0.0, 0.0) }, 1100),
+        ] {
+            // How many of them a page can have.
+            let count = LIMITS.work / cost(&cmd, page, &fonts(), &ImageStore::new());
+            assert!((most * 3 / 4..=most).contains(&count), "{cmd:?}: {count}");
+        }
+        // An ordinary card still costs little more than its pixels.
+        let card = PaintCmd::FillRound { rect: rect(20.0, 20.0, 700.0, 300.0), corners: round(12.0), color: RED };
+        let cost = cost(&card, page, &fonts(), &ImageStore::new());
+        assert!(cost < 700 * 300 * 4 * 6 / 5, "{cost}");
     }
 
     #[test]
