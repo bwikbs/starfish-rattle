@@ -898,7 +898,7 @@ pub fn dump(
 ```
 
 - 형식은 확장자가 아니라 첫 바이트로 안다(`89 50 4E 47`, `FF D8`). 실패는 조용하다: 깨진 이미지가 되고 오류를 내지 않는다.
-- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정).
+- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정). 확인한 뒤 열기 전에 파일이 FIFO로 바뀌면 열기가 끝없이 기다리므로 `O_NONBLOCK`으로 열고, 보통 파일인지와 길이는 **연 파일의 `metadata()`**로 다시 본다. 장치는 여는 것만으로 일이 생길 수 있어 열기 전의 확인도 남긴다.
 - 디코드 순서: `dimensions`로 픽셀 수를 알아내 페이지의 합에 **먼저 더하고** 디코드한다. 깨진 이미지가 디코드하는 척 시간과 메모리만 쓰는 일도 한도에 든다. 읽은 바이트도 실패와 상관없이 센다.
 - `cli`는 `Path::new(&input).parent()`를 `base`로 넘긴다. 사용법은 그대로다. `viewport`는 `engine`이 `Viewport::from_width`로 만든다.
 
