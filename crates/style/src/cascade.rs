@@ -3,11 +3,17 @@
 
 use std::rc::Rc;
 
-use starfish_css::{Declaration, Rgba, Rule, Specificity, Stylesheet};
+use starfish_css::{Declaration, Rule, Specificity, Stylesheet};
 
-use crate::computed::{BorderStyle, ComputedStyle, Decoration, Display, Float, Position};
-use crate::effects::{self, Pending};
-use crate::properties::{EmContext, FontFamilies, MEDIUM, apply_declaration, apply_wide_keyword, font_family_of, set};
+use crate::computed::{
+    BorderStyle, ComputedStyle, Decoration, Display, Float, FontWeight, LineHeight, Overflow, Position,
+};
+use crate::effects;
+use crate::properties::{
+    Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, font_family_of, font_of,
+    font_size_of, line_height_of, set, single,
+};
+use crate::values::Units;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -72,7 +78,7 @@ pub(crate) fn cascade(
     root_font_size: f32,
     families: &mut FontFamilies,
 ) -> ComputedStyle {
-    let ctx = EmContext { parent_font_size: parent.font_size, root_font_size };
+    let of_parent = Units::new(parent.font_size, root_font_size);
     let mut matched: Vec<MatchedDecl> = Vec::new();
     for OwnDecls { origin, specificity, declarations } in own {
         for declaration in declarations {
@@ -105,42 +111,95 @@ pub(crate) fn cascade(
     // element's own computed font-size.
     let mut result = parent.inherit_from();
     let style = &mut result;
-    let mut border_color: Option<Rgba> = None;
     let mut pending = Pending::default();
-    for m in matched.iter().filter(|m| m.declaration.name == "font-size") {
-        if !apply_wide_keyword(style, m.declaration, parent, &mut border_color) {
-            apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
-        }
-    }
-    // The initial width, which counts only once a side has a style.
-    style.border_top_width = MEDIUM;
-    style.border_right_width = MEDIUM;
-    style.border_bottom_width = MEDIUM;
-    style.border_left_width = MEDIUM;
-    for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
-        if apply_wide_keyword(style, m.declaration, parent, &mut border_color) {
+    for m in matched.iter().filter(|m| matches!(m.declaration.name.as_str(), "font-size" | "font")) {
+        let value = &m.declaration.value;
+        if apply_wide_keyword(style, "font-size", value, parent, &mut pending) {
             continue;
         }
-        if m.declaration.name == "font-family" {
-            let raw = &m.declaration.value.raw;
-            let parse = || font_family_of(raw).map(Rc::new);
-            let list = match m.source_order {
-                Some(place) => families.entry(place).or_insert_with(parse).clone(),
-                None => parse(),
-            };
-            set(&mut style.font_family, list);
-        } else {
-            apply_declaration(style, m.declaration, ctx, &mut border_color, &mut pending);
+        let size = match m.declaration.name.as_str() {
+            "font" => read_font(m, &of_parent, &of_parent, families).map(|font| font.size),
+            _ => single(&value.components, |c| font_size_of(c, &of_parent)),
+        };
+        set(&mut style.font_size, size);
+    }
+    let units = Units { em: style.font_size, ..of_parent };
+    // The initial width, which counts only once a side has a style.
+    for width in border_widths(style) {
+        *width = MEDIUM;
+    }
+    for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
+        let Declaration { name, value, .. } = m.declaration;
+        if apply_wide_keyword(style, name, value, parent, &mut pending) {
+            continue;
+        }
+        match name.as_str() {
+            "font-family" => {
+                set(&mut style.font_family, read_family(m, &value.raw, families));
+            }
+            "font" => {
+                if let Some(font) = read_font(m, &units, &of_parent, families) {
+                    style.italic = font.italic;
+                    style.font_weight = font.weight;
+                    style.line_height = font.line_height;
+                    style.font_family = font.family;
+                }
+            }
+            _ => {
+                apply_declaration(style, m.declaration, &units, &mut pending);
+            }
         }
     }
     let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
-    finish(style, border_color, &pending, in_flex);
+    finish(style, &pending, in_flex);
     result
 }
 
+/// `raw` is the list of families in the declaration `m`.
+fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies) -> Option<Rc<Vec<String>>> {
+    let parse = || font_family_of(raw).map(Rc::new);
+    match m.source_order {
+        Some(place) => families.entry(place).or_insert_with(parse).clone(),
+        None => parse(),
+    }
+}
+
+/// The longhands of a valid `font`.
+struct ReadFont {
+    italic: bool,
+    weight: FontWeight,
+    size: f32,
+    line_height: LineHeight,
+    family: Rc<Vec<String>>,
+}
+
+/// The `em` of the size is that of `of_parent`, and the one of the line height that of `units`.
+fn read_font(m: &MatchedDecl, units: &Units, of_parent: &Units, families: &mut FontFamilies) -> Option<ReadFont> {
+    let Font { italic, weight, size, line_height, family } = font_of(&m.declaration.value)?;
+    let Some(size) = size else {
+        // shortcut: a system font is the initial one.
+        let ComputedStyle { font_size: size, line_height, font_family: family, .. } = ComputedStyle::initial();
+        return Some(ReadFont { italic, weight, size, line_height, family });
+    };
+    Some(ReadFont {
+        italic,
+        weight,
+        size: font_size_of(size, of_parent)?,
+        line_height: match line_height {
+            Some(c) => line_height_of(c, units)?,
+            None => LineHeight::Normal,
+        },
+        family: read_family(m, family, families)?,
+    })
+}
+
 /// What needs the final values of other properties.
-fn finish(style: &mut ComputedStyle, border_color: Option<Rgba>, pending: &Pending, in_flex: bool) {
-    finish_borders(style, border_color);
+fn finish(style: &mut ComputedStyle, pending: &Pending, in_flex: bool) {
+    finish_borders(style, pending);
+    // One axis that is not `visible` makes the other `auto` (CSS Overflow 3 §3.1).
+    if pending.overflow != [Overflow::Visible; 2] {
+        style.overflow = Overflow::Hidden;
+    }
     effects::finish(style, pending);
     finish_decorations(style, in_flex);
 }
@@ -174,19 +233,12 @@ fn line_width(px: f32) -> f32 {
     if px > 0.0 { px.floor().max(1.0) } else { px }
 }
 
-/// A border color not set is currentColor. A border whose style is `none` or
+/// A border color not set is currentColor. A side whose style is `none` or
 /// `hidden` has a computed width of 0.
-fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
-    style.border_color = [border_color.unwrap_or(style.color); 4];
-    for (width, line) in [
-        &mut style.border_top_width,
-        &mut style.border_right_width,
-        &mut style.border_bottom_width,
-        &mut style.border_left_width,
-    ]
-    .into_iter()
-    .zip(style.border_style)
-    {
+fn finish_borders(style: &mut ComputedStyle, pending: &Pending) {
+    style.border_color = pending.border_color.map(|color| color.unwrap_or(style.color));
+    let lines = style.border_style;
+    for (width, line) in border_widths(style).into_iter().zip(lines) {
         *width = if line == BorderStyle::None { 0.0 } else { line_width(*width) };
     }
 }
@@ -195,7 +247,7 @@ fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
 mod tests {
     use super::*;
     use crate::computed::{BoxShadow, TextDecorationLine};
-    use starfish_css::parse_stylesheet;
+    use starfish_css::{Rgba, parse_stylesheet};
 
     /// UA-important outranks author-important (origin_rank 3 > 2): when both an
     /// UA and an author sheet set the same property `!important`, UA wins.
@@ -218,7 +270,7 @@ mod tests {
         style.color = color;
         style.text_decoration_line = TextDecorationLine::UNDERLINE;
         style.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other });
-        finish(&mut style, None, &Pending { shadow_is_current_color: true }, false);
+        finish(&mut style, &Pending { shadow_is_current_color: true, ..Pending::default() }, false);
         assert_eq!(style.border_color, [color; 4]);
         assert_eq!(style.box_shadow.map(|s| s.color), Some(color));
         assert_eq!(style.decorations.as_ref().map(|d| d[0].color), Some(color));
@@ -230,7 +282,7 @@ mod tests {
             (Display::Table, false, 1),
         ] {
             let mut style = ComputedStyle { text_decoration_line: TextDecorationLine::NONE, display, ..style.clone() };
-            finish(&mut style, None, &Pending::default(), in_flex);
+            finish(&mut style, &Pending::default(), in_flex);
             assert_eq!(style.decorations.map_or(0, |d| d.len()), count, "{display:?} {in_flex}");
         }
     }

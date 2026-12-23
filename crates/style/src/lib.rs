@@ -9,6 +9,7 @@ mod hints;
 mod matching;
 mod properties;
 mod ua;
+mod values;
 mod vars;
 
 use std::rc::Rc;
@@ -620,7 +621,7 @@ mod tests {
     #[test]
     fn ua_center() {
         let (doc, t) = style("<center><p>x</p></center>", "");
-        assert_eq!(t.computed(find(&doc, "p")).text_align, TextAlign::Center);
+        assert_eq!(t.computed(find(&doc, "p")).text_align, TextAlign::CenterBlocks);
     }
 
     #[test]

@@ -234,7 +234,7 @@ fn background_values() {
         "linear-gradient(red, blue), none", "none, linear-gradient(red, blue)", "url(x), linear-gradient(red, blue)",
         "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(red, 30%, blue)",
         "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)", "linear-gradient(red)",
-        "linear-gradient(red calc(1px), blue)", "linear-gradient(red 1vw, blue)", &long,
+        "linear-gradient(red calc(1px), blue)", "linear-gradient(red 1vmax, blue)", &long,
         // Chrome drops this one with its color.
         "linear-gradient(red, foo)",
     ] {
@@ -252,7 +252,7 @@ fn background_values() {
         "border-box padding-box content-box", "padding-box border-box text", "text text", "1s", "'x'", "foo(x) blue", "blue inherit",
         "",
         // Chrome takes these.
-        "currentcolor", "oklch(0.5 0.1 90)", "1vw",
+        "currentcolor", "oklch(0.5 0.1 90)", "1vmax",
     ] {
         assert_eq!(with(bad), kept, "{bad:?}");
     }
@@ -322,11 +322,11 @@ fn box_shadow_values() {
         "0 0 -1px", "1px 1px 10%", "1px 5", "none none", "none, 1px 1px", "1px 1px none", "1px 1px,", "1px 1px bogus",
         "red", "1px 1px / 2px", "",
         // Chrome takes these.
-        "inset 1px 1px", "1px 1px red inset", "1px 1px, 2px 2px", "calc(1px) 1px", "inherit",
+        "inset 1px 1px", "1px 1px red inset", "1px 1px, 2px 2px", "calc(1px) 1px",
     ] {
         assert_eq!(with(bad), shadow([77.0, 77.0, 0.0, 0.0], LIME), "{bad:?}");
     }
-    for none in ["none", "initial", "unset"] {
+    for none in ["none", "initial", "unset", "inherit"] {
         assert_eq!(with(none), None, "{none}");
         // The last declaration says whether the color is that of the text.
         assert_eq!(with(&format!("1px 1px; box-shadow: {none}")), None, "{none}");

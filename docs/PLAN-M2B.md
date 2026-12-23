@@ -125,7 +125,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 ### 2.2 넣지 않는 것과 이유
 
 - **grid, transform(M4), 인라인 SVG.** 각각 바뀜 8, 4, 16 %. grid는 레이아웃 방식 하나(starfish-rs에서 약 1,700줄)이고, SVG는 경로 래스터와 자기 속성 표가 필요한 별개의 일이다. 남는 것 가운데 가장 큰 것이 SVG이므로 다음 묶음의 첫 후보로 적는다.
-- **파선·점선·이중선과 모서리의 대각선(처음 계획의 BORDER, 약 400줄).** 새로 넣은 것(CUT, FALLBACK, 1.2절의 넷)만큼 뺐다. 근거: 화면이 0.05 % 넘게 바뀐 페이지가 0쪽, 한 픽셀이라도 바뀐 것이 10쪽(3 %)이다. 선언은 읽고 실선으로 그린다.
+- **파선·점선·이중선(처음 계획의 BORDER에서 모서리의 대각선을 뺀 것. 대각선은 테두리로 만든 삼각형 때문에 STYLE2에 들어갔다).** 새로 넣은 것(CUT, FALLBACK, 1.2절의 넷)만큼 뺐다. 근거: 화면이 0.05 % 넘게 바뀐 페이지가 0쪽, 한 픽셀이라도 바뀐 것이 10쪽(3 %)이다. 선언은 읽고 실선으로 그린다.
 - **CFF 글꼴.** 이 PC의 한글 글꼴은 거의 다 CFF 윤곽의 `.ttc`(Noto Sans CJK)이고 `crates/ttf`는 `glyf`만 읽는다. 다음 묶음의 후보다(2.3절).
 - **세리프 글꼴.** 글꼴을 적지 않은 페이지는 Chrome에서 세리프체다. 여기서는 레퍼런스의 M1 골든처럼 DejaVu Sans로 그린다.
 - 1.2절에서 화면이 거의 바뀌지 않은 것: `text-overflow`, `sticky`(무효값이라 `static`이 된다), `list-style-position`, `lower-alpha` 등, `text-decoration`의 색·모양, `align-content`, `order`, `object-fit`, 다단, `text-shadow`, 그림자 여러 개, radial·conic, `background: url()`, 새 색 함수.
@@ -138,7 +138,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 | 인라인 SVG(도형, 경로, `viewBox`, 표현 속성) | 3,000줄 | 기사의 25 %. 남는 것 가운데 가장 크다 |
 | CFF 글꼴과 `.ttc` | 1,000줄 | Type 2 문자열 해석기 400, CFF 표와 CID 키 200, `.ttc`와 3차 곡선 100, 깨진 입력을 포함한 시험 300. Noto Sans CJK를 읽게 된다 |
 | grid, transform | 2,500줄 | 바뀜 8 %, 4 %(M4) |
-| 테두리의 모양과 모서리 | 400줄 | 위 |
+| 테두리의 모양 | 400줄에서 모서리를 뺀 만큼 | 위 |
 
 ### 2.4 알면서 두는 차이
 
@@ -149,7 +149,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `hover`와 `pointer`는 `none`이다(headless Chrome과 같다). `prefers-color-scheme`은 `light`, `prefers-reduced-motion`은 `no-preference`다. 뷰포트의 높이는 지금처럼 폭의 3/4다.
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
-- 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선이 아니라 위아래 변의 것이고, 그래서 크기 0인 상자로 만든 삼각형(9쪽)은 네모로 보인다. 둥근 테두리의 색이 변마다 다르면 가장 넓은 변의 색 하나로 그린다.
+- 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선으로 나누지만, 대각선 위의 픽셀에서 Chrome은 두 색을 섞고 여기서는 한 색이다. 둥근 테두리의 색이 변마다 다르면 색마다 고리를 하나씩 그려서, 색이 만나는 곳에서 두 색이 함께 가늘어진다.
 - 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
 - 낱말은 자르지 않은 자리에 그린다(자르면 `deco`에서 글리프 하나가 옮겨 간다. INLINEBOX가 자른 자리를 쓸 때 다시 본다). 고르지 않게 나눈 flex의 몫은 남은 1/64px이 Chrome과 다른 아이템에 갈 수 있다.
 - 투명하거나 `z-index`가 있는 인라인은 PLAN-M2.md 3.6절대로 낱말과 조각마다 따로 그린다.
@@ -646,7 +646,7 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 **ORDER2** (약 820줄) — 자르기, `z-index`, `visibility`
 - 소유: `crates/raster/**`, `crates/paint/src/{order,display,raster}.rs`, `crates/layout/src/flex.rs`(약속 19의 한 줄), `crates/engine/src/dump.rs`
 - 의존: FONT2(`display.rs`), LINES(`own_context`)
-- 내용: 3.4절의 `Clip`과 순서, 칠하기 예산에 자르기를 넣고, 좁고 곧은 불투명 그라디언트에 행마다 약 15 ns를 더함(지금은 픽셀마다 1 ns뿐이라 너무 적게 센다), 둥근 이미지(약 70줄: 자르기가 있으면 그림 앞뒤에 `set_clip` 한 번씩이다. 깨진 이미지의 테두리는 각진 채로 둔다)
+- 내용: 3.4절의 `Clip`과 순서, 칠하기 예산에 자르기를 넣고, 좁고 곧은 불투명 그라디언트에 행마다 약 15 ns를 더함(지금은 픽셀마다 1 ns뿐이라 너무 적게 센다), **불투명한 `FillRect`도 예산에 센다**(`raster.rs`의 `cost()`가 0으로 세어, `border: 5000px solid red`인 상자 2,000개가 7초, 색이 섞인 2만 개가 83초다. STYLE2의 측정), 둥근 이미지(약 70줄: 자르기가 있으면 그림 앞뒤에 `set_clip` 한 번씩이다. 깨진 이미지의 테두리는 각진 채로 둔다)
 - 테스트: `overflow_goes_by_the_axis`(스크롤을 뺀 부분). 새로: 컨테이닝 블록이 밖인 `absolute`, `fixed`, 레이어 안의 자르기, 둥근 자르기 둘, 음수 `z-index`와 배경, 512겹
 - 확인: `G over`, `G zidx`, `G rimg`
 

@@ -47,10 +47,21 @@ blockquote, figure { margin: 1em 40px }
 hr     { margin: .5em auto; color: gray; border: 1px solid }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
-center { text-align: center }
+center { text-align: -webkit-center }
 b, strong { font-weight: bold }
-small  { font-size: smaller }
+th     { font-weight: bold; text-align: center }
+small, sub, sup { font-size: smaller }
 big    { font-size: larger }
+i, em, cite, var, dfn, address { font-style: italic }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+nobr   { white-space: nowrap }
+mark   { background: yellow; color: black }
+sub    { vertical-align: sub }
+sup    { vertical-align: super }
+thead, tbody, tfoot, tr { vertical-align: middle }
+td, th { vertical-align: inherit }
+table  { border-spacing: 2px; border-collapse: separate; text-indent: initial }
 "#;
 
 /// Parse the UA default stylesheet.
