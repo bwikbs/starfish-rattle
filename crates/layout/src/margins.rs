@@ -60,10 +60,10 @@ pub(crate) struct Leading {
 /// with this `clear` would go below a float outside of `id` if its top border edge were below these
 /// margins of `id`. `floated`: the floats above `id` that these margins move.
 pub(crate) fn leading<M: TextMeasurer>(
-    tree: &BoxTree,
+    tree: &mut BoxTree,
     id: BoxId,
     cb: Rect,
-    cb_height: Option<f32>,
+    given: Given,
     cx: &Cx<M>,
     floated: Adjoining,
     cleared: &impl Fn(Clear, Strut) -> bool,
@@ -71,7 +71,7 @@ pub(crate) fn leading<M: TextMeasurer>(
     leading_at(
         tree,
         id,
-        (cb, cb_height),
+        (cb, given),
         cx,
         cleared,
         (Strut::default(), floated),
@@ -83,19 +83,15 @@ pub(crate) fn leading<M: TextMeasurer>(
 // shortcut: margins collapse through at most 64 boxes, which bounds both the
 // stack and the work per box; walk them in a loop if a page needs more.
 fn leading_at<M: TextMeasurer>(
-    tree: &BoxTree,
+    tree: &mut BoxTree,
     id: BoxId,
-    cb: (Rect, Option<f32>),
+    cb: (Rect, Given),
     cx: &Cx<M>,
     cleared: &impl Fn(Clear, Strut) -> bool,
     (above, floated): (Strut, Adjoining),
     depth: u32,
 ) -> Leading {
-    let given = Given {
-        cb_height: cb.1,
-        ..Given::default()
-    };
-    let size = box_size(tree, id, cb.0.width, given, cx);
+    let size = box_size(tree, id, cb.0.width, cb.1, cx);
     let mut d = size.d;
     let top = Strut::of(d.margin.top);
     let mut lead = Leading {
@@ -115,17 +111,19 @@ fn leading_at<M: TextMeasurer>(
         return lead;
     }
     if !size.fills {
-        share_margins(&mut d, size.auto_margins, cb.0.width);
+        share_margins(&mut d, size.auto_margins, cb.0.width, cb.1.shift);
     }
     d.content.x = cb.0.x + d.margin.left + d.border.left + d.padding.left;
-    let inner = (d.content, size.heights.size);
+    let inside = Given::in_block(tree, id, size.heights.size, cx.styled);
+    let inner = (d.content, inside);
     let (left, right) = (d.content.x, d.content.x + d.content.width);
-    for c in &tree.get(id).children {
-        match tree.get(*c).level {
-            Level::Inline if takes_a_line(tree, *c, inner.0.width, cx) => return lead,
+    for i in 0..tree.get(id).children.len() {
+        let c = tree.get(id).children[i];
+        match tree.get(c).level {
+            Level::Inline if takes_a_line(tree, c, inner.0.width, cx) => return lead,
             Level::Inline | Level::Positioned => continue,
             Level::Float => {
-                let (float, d) = least_size(tree, *c, inner, cx);
+                let (float, d) = least_size(tree, c, inner, cx);
                 let width = d.margin_box().width;
                 lead.floated
                     .add_beside(float != Float::Right, left, right, width);
@@ -136,7 +134,7 @@ fn leading_at<M: TextMeasurer>(
         let above = above.join(lead.top);
         let inside = leading_at(
             tree,
-            *c,
+            c,
             inner,
             cx,
             cleared,
@@ -147,11 +145,12 @@ fn leading_at<M: TextMeasurer>(
         if lead.floated.named(inside.clear) || cleared(inside.clear, above.join(inside.top)) {
             return lead;
         }
-        // A box that does not fit beside a float goes below it, which parts them, too (as in Chrome).
+        // A box that does not fit beside a float goes below it, which parts them, too (as in
+        // Chrome).
         // shortcut: only widths that do not depend on content count, and not the heights of the
         // floats.
-        if own_context(tree, *c, cx.styled) {
-            let d = least_size(tree, *c, inner, cx).1;
+        if own_context(tree, c, cx.styled) {
+            let d = least_size(tree, c, inner, cx).1;
             let (margins, width) = ([d.margin.left, d.margin.right], d.border_box().width);
             if width > 0.0 && !lead.floated.has_room(left, right, margins, width) {
                 return lead;
@@ -175,16 +174,12 @@ fn leading_at<M: TextMeasurer>(
 /// The `float` of a box, and its size, with the least width that its content can give it.
 // Apart from `leading_at`, which nests.
 fn least_size<M: TextMeasurer>(
-    tree: &BoxTree,
+    tree: &mut BoxTree,
     id: BoxId,
-    cb: (Rect, Option<f32>),
+    cb: (Rect, Given),
     cx: &Cx<M>,
 ) -> (Float, Dimensions) {
-    let given = Given {
-        cb_height: cb.1,
-        ..Given::default()
-    };
-    let size = box_size(tree, id, cb.0.width, given, cx);
+    let size = box_size(tree, id, cb.0.width, cb.1, cx);
     let mut d = size.d;
     d.content.width = size.least_width();
     (size.float, d)

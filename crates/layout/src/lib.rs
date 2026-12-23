@@ -1,7 +1,8 @@
 // Ported from starfish-rs crates/layout/src/lib.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! starfish-layout — flow, float, flex and positioned layout over a styled DOM.
 //!
-//! Given a [`Document`], a [`StyledTree`] and a [`Viewport`], [`layout`] builds a [`BoxTree`] and computes absolute geometry for every box.
+//! Given a [`Document`], a [`StyledTree`] and a [`Viewport`], [`layout`] builds a [`BoxTree`] and
+//! computes absolute geometry for every box.
 
 mod absolute;
 mod block;
@@ -16,6 +17,7 @@ mod margins;
 mod measure;
 mod replaced;
 mod sizes;
+mod table;
 mod text;
 
 use starfish_dom::{Document, NodeKind};
@@ -91,7 +93,8 @@ pub(crate) struct Cx<'a, M: TextMeasurer> {
 }
 
 /// Build the box tree and lay it out in the initial containing block, whose top left is `(0, 0)`.
-/// Without a root element, or one that is shown, the tree is a single box `Anonymous(doc.root())` of size 0.
+/// Without a root element, or one that is shown, the tree is a single box `Anonymous(doc.root())`
+/// of size 0.
 pub fn layout<M: TextMeasurer>(
     doc: &Document,
     styled: &StyledTree,
@@ -758,12 +761,17 @@ mod tests {
             let (_, tree) = on_a(html, &css, |tree, a, cx| {
                 let mut cb = Dimensions::default();
                 cb.content.width = 100.0;
-                let given = Given { basis, ..Given::default() };
+                let given = Given {
+                    basis,
+                    ..Given::default()
+                };
                 layout_block(tree, a, cb, given, &mut FloatContext::default(), cx);
             });
-            let a = tree.preorder().into_iter().find(|b| tree.get(*b).children.len() == 1 && {
-                let child = tree.get(tree.get(*b).children[0]);
-                child.kind == BoxKind::BlockContainer && child.children.is_empty()
+            let a = tree.preorder().into_iter().find(|b| {
+                tree.get(*b).children.len() == 1 && {
+                    let child = tree.get(tree.get(*b).children[0]);
+                    child.kind == BoxKind::BlockContainer && child.children.is_empty()
+                }
             });
             let a = tree.get(a.unwrap());
             [a, tree.get(a.children[0])].map(|b| b.dimensions.content.height)
@@ -774,8 +782,8 @@ mod tests {
         assert_eq!(heights("#a{height:60px}", Some(80.0)), [60.0, 40.0]);
     }
 
-    /// Whatever is measured is what `Place` gives then, and nothing of the measuring is left, neither
-    /// before `Place` nor after it. Returns what `#a` measures.
+    /// Whatever is measured is what `Place` gives then, and nothing of the measuring is left,
+    /// neither before `Place` nor after it. Returns what `#a` measures.
     fn check_measure(html: &str, css: &str, width: f32, cb_height: Option<f32>) -> Measured {
         let cb_width = 2.0 * width;
         let key = MeasureKey {
@@ -854,8 +862,8 @@ mod tests {
 
     #[test]
     fn random_pages_measure_as_they_are_placed() {
-        // Items do not stretch: the baseline of one can depend on its height, which is not known yet
-        // when it is measured.
+        // Items do not stretch: the baseline of one can depend on its height, which is not known
+        // yet when it is measured.
         let css = "div{font-size:10px;line-height:12px;align-items:flex-start} .b{display:flex} .c{display:inline-block}
             .d{float:left} .e{display:inline-flex;margin:3px} .f{position:absolute} .g{display:inline}
             .h{height:40px} .i{height:50%} .j{min-height:30px;padding:2%} .k{max-height:20px;margin:9px 0}
@@ -1013,8 +1021,8 @@ mod tests {
         });
     }
 
-    /// Each box of `tree` with a layout of its own was placed exactly once, and measured at most once
-    /// for each box around it (PLAN-M2 3.4, promises 1 and 3).
+    /// Each box of `tree` with a layout of its own was placed exactly once, and measured at most
+    /// once for each box around it (PLAN-M2 3.4, promises 1 and 3).
     fn assert_placed_once(tree: &BoxTree) {
         let mut placed = 0;
         let mut stack = vec![(tree.root(), 0)];
@@ -1027,6 +1035,8 @@ mod tests {
             };
             let once = match b.kind {
                 BoxKind::TextRun | BoxKind::InlineBox | BoxKind::Marker | BoxKind::LineBox => 0,
+                // Only the place of its cells.
+                _ if matches!(b.part, Some(TablePart::Group | TablePart::Row)) => 0,
                 _ => 1,
             };
             let (places, measures) = memo.visits;
@@ -1087,6 +1097,30 @@ mod tests {
         }
     }
 
+    /// Each is laid out twice, once for its height and once in its place, however wide or high it
+    /// is (promise 14).
+    #[test]
+    fn a_cell_is_measured_once_for_each_table_around_it() {
+        let html = "<table id=t1><tr><td id=a colspan=2>x<td id=b rowspan=2 style='height:90px'>y<tr><td>z</table>";
+        let nested = format!(
+            "<table style='height:200px'><tr><td id=c><table><tr><td>{html}</table></table>"
+        );
+        for (html, outer) in [(html.to_string(), 0), (nested, 2)] {
+            let (doc, t) = build(&html, "td{height:50%}");
+            let tree = layout(&doc, &t, 300.0, &DefaultMeasurer);
+            assert_placed_once(&tree);
+            for id in ["a", "b"] {
+                let cell = tree.box_for(by_id(&tree, &doc, id).style.node()).unwrap();
+                assert_eq!(tree.memo[cell.index()].visits, (1, 1 + outer), "{id}");
+            }
+        }
+        // Three boxes for each element: more of them would go over the stack of a test (see
+        // tests/table.rs).
+        let html = "<div>x ".repeat(200);
+        let (doc, t) = build(&html, "div{display:table}");
+        assert_placed_once(&layout(&doc, &t, 300.0, &DefaultMeasurer));
+    }
+
     #[test]
     fn relative_shifts_paint_only_sibling_reserved() {
         let html = "<html><body><div id='a'>x</div><div id='b'>y</div></body></html>";
@@ -1110,7 +1144,8 @@ mod tests {
 
     #[test]
     fn a_relative_box_takes_what_is_in_it_along() {
-        // An inline-block, the static position of an absolute box and a float; two move on their own.
+        // An inline-block, the static position of an absolute box and a float; two move on their
+        // own.
         let html = "<div id=a><p><b id=d></b></p><p id=c></p><p id=b></p></div>";
         let css = "body,p{margin:0} p,b{height:9px;width:9px} #a,#b,#d{position:relative;left:10px}
                    #b{float:left} #c{position:absolute} b{display:inline-block}";

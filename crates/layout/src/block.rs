@@ -1,12 +1,14 @@
 // Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Block layout: width, position, children, height.
 
-use starfish_style::{BoxSizing, Clear, ComputedStyle, Float, Length};
+use starfish_style::{BoxSizing, Clear, ComputedStyle, Float, Length, StyledTree, TextAlign};
 
 use crate::Cx;
 use crate::absolute::move_relative;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of, translate};
-use crate::dimensions::Dimensions;
+use crate::boxtree::{
+    BoxId, BoxKind, BoxTree, Level, TablePart, is_flex, own_context, style_of, translate,
+};
+use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
 use crate::float::{Adjoining, FITS, FloatContext, place_out_of_flow};
 use crate::inline::{layout_inline, marker_above};
@@ -15,6 +17,7 @@ use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
 use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
+use crate::table::layout_table;
 
 /// The two modes of layout. **Each box is placed exactly once**, by the `Place` of its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -55,9 +58,32 @@ pub(crate) struct Given {
     /// The margins that meet at the top edge. `None` for a box with a formatting context of its
     /// own, which then has its own floats in place of `floats`.
     pub meet: Option<Strut>,
-    /// What percentages of a height inside are of, the height of the content, where it is not that of the
-    /// style. It does not give the box this height.
+    /// What percentages of a height inside are of, the height of the content, where it is not that
+    /// of the style. It does not give the box this height.
     pub basis: Option<f32>,
+    /// How much of the width that a block leaves is on its left: 0, 0.5 or 1.
+    pub shift: f32,
+}
+
+impl Given {
+    /// For the blocks in the box `id`, whose content is `height` high as far as that is known.
+    pub(crate) fn in_block(
+        tree: &BoxTree,
+        id: BoxId,
+        height: Option<f32>,
+        styled: &StyledTree,
+    ) -> Given {
+        let align = styled.get(tree.get(id).style.node()).map(|s| s.text_align);
+        Given {
+            cb_height: height,
+            shift: match align {
+                Some(TextAlign::CenterBlocks) => 0.5,
+                Some(TextAlign::RightBlocks) => 1.0,
+                _ => 0.0,
+            },
+            ..Given::default()
+        }
+    }
 }
 
 /// What layout finds that is not in `dimensions`. Baselines are from the top of the border box.
@@ -69,7 +95,8 @@ pub(crate) struct Laid {
     pub last: Option<f32>,
 }
 
-/// The content of a run of lines or a flex container. Baselines are from the top of the content box.
+/// The content of a run of lines or a flex container. Baselines are from the top of the content
+/// box.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Content {
     pub height: f32,
@@ -93,7 +120,11 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     #[cfg(test)]
     tree.memo[id.index()].count(given.pass);
     let limits = size_box(tree, id, containing, given, cx);
-    let (kind, d) = (tree.get(id).kind, tree.get(id).dimensions);
+    let (kind, part, d) = (
+        tree.get(id).kind,
+        tree.get(id).part,
+        tree.get(id).dimensions,
+    );
     let mut own_floats = FloatContext::default();
     let floats = if given.meet.is_some() {
         floats
@@ -101,7 +132,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         &mut own_floats
     };
     // An anonymous block is not a containing block (CSS 2.1 §10.1).
-    let anonymous = kind == BoxKind::AnonymousBlock;
+    let anonymous = kind == BoxKind::AnonymousBlock && part.is_none();
     let cb_height = if anonymous {
         given.cb_height
     } else {
@@ -112,6 +143,8 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     let mut below = Strut::of(d.margin.bottom);
     let mut content = if kind == BoxKind::Image {
         Content::default()
+    } else if part == Some(TablePart::Table) {
+        layout_table(tree, id, (limits, given.height.is_some()), pass, cx)
     } else if is_flex(tree, id, cx.styled) {
         layout_flex(tree, id, limits, pass, cx)
     } else if tree
@@ -123,7 +156,8 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         layout_inline(tree, id, cb_height, pass, floats, cx)
     } else {
         let (content, open) = layout_blocks(tree, id, given.meet, cb_height, pass, floats, cx);
-        // The margins still open at the bottom edge leave the box when nothing parts them from its own.
+        // The margins still open at the bottom edge leave the box when nothing parts them from its
+        // own.
         if limits.size.is_none() && limits.clamp(content.height) == content.height {
             below = open.map_or(below, |open| open.join(below));
         }
@@ -134,7 +168,11 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         let bottom = floats.clearance(Clear::Both, d.content.y);
         content.height = content.height.max(bottom - d.content.y);
     }
-    let height = limits.size.unwrap_or(limits.clamp(content.height));
+    let height = match part {
+        // It has heeded them.
+        Some(TablePart::Table) => content.height,
+        _ => limits.size.unwrap_or(limits.clamp(content.height)),
+    };
     tree.get_mut(id).dimensions.content.height = height;
     let top = d.border.top + d.padding.top;
     let from_border = |b: Option<f32>| b.map(|b| top + b);
@@ -158,7 +196,7 @@ fn size_box<M: TextMeasurer>(
     let size = box_size(tree, id, cb.width, given, cx);
     let mut d = size.d;
     if !size.fills && given.width.is_none() {
-        share_margins(&mut d, size.auto_margins, cb.width);
+        share_margins(&mut d, size.auto_margins, cb.width, given.shift);
     }
     d.content.x = cb.x + d.margin.left + d.border.left + d.padding.left;
     d.content.y = cb.y + cb.height + d.margin.top + d.border.top + d.padding.top;
@@ -190,9 +228,32 @@ impl BoxSize {
     }
 }
 
-/// The size of the box `id`, except what its content decides.
-// Apart from what nests: a style takes a lot of stack.
+/// The size of the box `id`, except what its content decides. A table is no narrower than its
+/// columns, and with `width: auto` no wider than they like.
 pub(crate) fn box_size<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    cb_width: f32,
+    given: Given,
+    cx: &Cx<M>,
+) -> BoxSize {
+    let mut size = style_size(tree, id, cb_width, given, cx);
+    if tree.get(id).part == Some(TablePart::Table) {
+        let content = content_widths(tree, id, None, cx);
+        let widths = &mut size.widths;
+        widths.min = widths.min.max(content.min);
+        widths.max = widths.max.min(content.max);
+        widths.size = widths.size.map(|w| w.max(content.min));
+        let given = given.width.map(|w| w.max(content.min));
+        let fill = (cb_width - outer_width(&size.d) + size.d.content.width).max(0.0);
+        size.d.content.width = given.or(widths.size).unwrap_or(widths.clamp(fill));
+        size.fills = false;
+    }
+    size
+}
+
+// Apart from what nests: a style takes a lot of stack.
+fn style_size<M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
     cb_width: f32,
@@ -202,20 +263,27 @@ pub(crate) fn box_size<M: TextMeasurer>(
     let b = tree.get(id);
     let style = style_of(cx.styled, b.style);
     let mut d = edges(&style, cb_width);
+    let is_cell = b.part == Some(TablePart::Cell);
+    if is_cell {
+        d.margin = EdgeSizes::default();
+    }
     let pb_h = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
 
+    let cb_height = tree.memo[id.index()].cell_height.or(given.cb_height);
     let widths = width_limits(&style, Some(cb_width), pb_h);
     let mut width = widths.size.map(|w| widths.clamp(w));
     let mut heights = match given.pass {
         Pass::MeasureContent => Limits::fixed(None),
-        _ => height_limits(&style, given.cb_height, pb_v),
+        // Its row gives it a height.
+        _ if is_cell => Limits::fixed(None),
+        _ => height_limits(&style, cb_height, pb_v),
     };
     let mut height = given.height.or(heights.known());
     if b.kind == BoxKind::Image {
         let natural = cx.images.get(b.style.node());
         let style = image_style(&style, pb_h, given);
-        let (w, h) = replaced_size(&style, natural, Some(cb_width), given.cb_height);
+        let (w, h) = replaced_size(&style, natural, Some(cb_width), cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
     }
     if height.is_some() {
@@ -251,8 +319,8 @@ fn outer_width(d: &Dimensions) -> f32 {
 }
 
 /// Give the horizontal margins of a block, whose width is known, what is left of the containing
-/// block (CSS 2.1 §10.3.3).
-pub(crate) fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32) {
+/// block (CSS 2.1 §10.3.3). `shift` is that of `Given`.
+pub(crate) fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32, shift: f32) {
     let total = outer_width(d);
     let left_over = cb_width - total;
     match auto {
@@ -263,7 +331,12 @@ pub(crate) fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32) 
             d.margin.right = left_over - d.margin.left;
         }
         [true, false] => d.margin.left = left_over,
-        [false, _] => d.margin.right += left_over,
+        [false, true] => d.margin.right += left_over,
+        [false, false] => {
+            let left = cut(left_over * shift);
+            d.margin.left += left;
+            d.margin.right += left_over - left;
+        }
     }
 }
 
@@ -302,8 +375,7 @@ fn layout_blocks<M: TextMeasurer>(
     d.content.height = 0.0;
     let given = Given {
         pass,
-        cb_height,
-        ..Given::default()
+        ..Given::in_block(tree, id, cb_height, cx.styled)
     };
     let mut content = Content::default();
 
@@ -335,29 +407,21 @@ fn layout_blocks<M: TextMeasurer>(
             below(clear, at) > at + FITS
         };
         let adjoining = floats.adjoining();
-        let mut lead = leading(tree, child, d.content, cb_height, cx, adjoining, &cleared);
+        let mut lead = leading(tree, child, d.content, given, cx, adjoining, &cleared);
         let alone = own_context(tree, child, cx.styled);
         // The top border edge, below the margins that meet there.
         let mut above = pending.join(lead.top);
         let mut at = y + above.sum();
         let with_edge = adjoining.named(lead.clear);
         if with_edge || cleared(lead.clear, lead.top) {
-            // Clearance parts the margins (CSS 2.1 §9.5.2). The box is right below the floats, or by
-            // its margin if that is lower. That margin would move floats at the top edge, too: then
-            // it does not count (as in Chrome).
+            // Clearance parts the margins (CSS 2.1 §9.5.2). The box is right below the floats, or
+            // by its margin if that is lower. That margin would move floats at the top edge, too:
+            // then it does not count (as in Chrome).
             let from = if with_edge { y + pending.sum() } else { at };
             at = below(lead.clear, from);
             // All that meets at its top edge does so there: nothing in it is cleared by its margin.
             let no = |_: Clear, _: Strut| false;
-            lead = leading(
-                tree,
-                child,
-                d.content,
-                cb_height,
-                cx,
-                Adjoining::default(),
-                &no,
-            );
+            lead = leading(tree, child, d.content, given, cx, Adjoining::default(), &no);
             above = lead.top;
             (y, pending) = (at - above.sum(), Strut::default());
             (at_top, parted) = (false, true);
@@ -370,10 +434,10 @@ fn layout_blocks<M: TextMeasurer>(
             // At the top edge its margin would take the floats down with it, so one that does not
             // fit beside them is right below them, without it (as Chrome does; `leading` leaves it
             // out of the margins of this box).
-            if at_top && beside_floats(tree, child, d, here, cb_height, floats, cx).0 > here {
+            if at_top && beside_floats(tree, child, d, here, given, floats, cx).0 > here {
                 (at, y, pending) = (here, here, Strut::default());
             }
-            let (top, place) = beside_floats(tree, child, d, at, cb_height, floats, cx);
+            let (top, place) = beside_floats(tree, child, d, at, given, floats, cx);
             at = top;
             if let Some((dx, width)) = place {
                 cb.content.x += dx;
@@ -433,11 +497,11 @@ fn layout_blocks<M: TextMeasurer>(
 // shortcut: a height that its content decides counts as its minimum, so it can run into a float
 // further down; lay it out for each place when pages need it.
 fn beside_floats<M: TextMeasurer>(
-    tree: &BoxTree,
+    tree: &mut BoxTree,
     id: BoxId,
     cb: Dimensions,
     at: f32,
-    cb_height: Option<f32>,
+    given: Given,
     floats: &FloatContext,
     cx: &Cx<M>,
 ) -> (f32, Option<(f32, f32)>) {
@@ -447,10 +511,6 @@ fn beside_floats<M: TextMeasurer>(
     if floats.next_bottom(top).is_none() {
         return (at, None);
     }
-    let given = Given {
-        cb_height,
-        ..Given::default()
-    };
     let size = box_size(tree, id, cb.content.width, given, cx);
     let d = size.d;
     let pb = d.border_box().width - d.content.width;
@@ -472,7 +532,8 @@ fn beside_floats<M: TextMeasurer>(
             let dx = match size.auto_margins {
                 [true, true] => cut(spare / 2.0),
                 [true, false] => spare,
-                _ => 0.0,
+                [false, false] => cut(spare * given.shift),
+                [false, true] => 0.0,
             };
             return (at, Some((l + dx - left - d.margin.left, width)));
         }
@@ -512,6 +573,14 @@ pub(crate) fn layout_fitted<M: TextMeasurer>(
     );
     fit_margins(tree, id, containing.content.width, cx);
     laid
+}
+
+/// Move the content of a box that is in its place down, but not the box.
+pub(crate) fn align_content(tree: &mut BoxTree, id: BoxId, dy: f32) {
+    for i in 0..tree.get(id).children.len() {
+        let child = tree.get(id).children[i];
+        translate(tree, child, 0.0, dy);
+    }
 }
 
 /// Take back what `share_margins` gave the horizontal margins of `id`.
