@@ -19,6 +19,10 @@ pub struct Pixmap {
     width: u32,
     height: u32,
     data: Vec<u8>,
+    /// What `set_clip` leaves of the buffer: left, top, right, bottom on the page.
+    shown: [i32; 4],
+    /// The round corners of the clip, each only as large as itself.
+    corners: Vec<Mask>,
 }
 
 impl Pixmap {
@@ -34,7 +38,10 @@ impl Pixmap {
             return None;
         }
         let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-        Some(Pixmap { x, y, width, height, data: vec![0; len] })
+        let mut pixmap =
+            Pixmap { x, y, width, height, data: vec![0; len], shown: [0; 4], corners: Vec::new() };
+        pixmap.shown = pixmap.bounds();
+        Some(pixmap)
     }
 
     pub fn width(&self) -> u32 {
@@ -45,8 +52,27 @@ impl Pixmap {
         self.height
     }
 
-    /// What can be painted, on the page: left, top, right, bottom.
+    /// What can be painted, on the page: left, top, right, bottom. That is all of the buffer, or
+    /// what `set_clip` leaves of it.
     pub fn clip(&self) -> [i32; 4] {
+        self.shown
+    }
+
+    /// From now on, only what is in `clip` (left, top, right, bottom on the page, `None` for all) and
+    /// in all of `round` is painted. A pixel on the edge of a round corner takes a part of what is
+    /// painted. The sides of `round` do not cut: `clip` has to be in them.
+    pub fn set_clip(&mut self, clip: Option<[i32; 4]>, round: Vec<RoundRect>) {
+        let [left, top, right, bottom] = self.bounds();
+        let c = clip.unwrap_or([left, top, right, bottom]);
+        self.shown = [c[0].max(left), c[1].max(top), c[2].min(right), c[3].min(bottom)];
+        if self.shown[0] >= self.shown[2] || self.shown[1] >= self.shown[3] {
+            self.shown = [left, top, left, top];
+        }
+        self.corners = round.iter().flat_map(|shape| shape.corner_masks(self.shown)).collect();
+    }
+
+    /// The whole buffer, on the page.
+    fn bounds(&self) -> [i32; 4] {
         let (right, bottom) = (self.x.saturating_add_unsigned(self.width), self.y.saturating_add_unsigned(self.height));
         [self.x, self.y, right, bottom]
     }
@@ -78,17 +104,50 @@ impl Pixmap {
 
     /// Calls `paint` with the page x and y of each pixel of `area` that is in `clip()`, and its bytes.
     fn paint_area(&mut self, area: [i64; 4], mut paint: impl FnMut(i64, i64, &mut [u8])) {
-        let clip = self.clip().map(i64::from);
-        let (left, right) = (area[0].max(clip[0]), area[2].min(clip[2]));
-        if left >= right {
+        let left = area[0].max(self.clip()[0] as i64);
+        self.paint_rows(area, |y, row| {
+            for (x, pixel) in (left..).zip(row.chunks_exact_mut(4)) {
+                paint(x, y, pixel);
+            }
+        });
+    }
+
+    /// Calls `paint` with the page y of each row of `area` (left, top, right, bottom), and the bytes of
+    /// its pixels that are in `clip()`. All that paints goes through here, so that the round corners of
+    /// the clip are taken off what `paint` does in one place.
+    pub fn paint_rows(&mut self, area: [i64; 4], mut paint: impl FnMut(i64, &mut [u8])) {
+        let seen = overlap(area, self.clip().map(i64::from));
+        let [left, top, right, bottom] = seen;
+        if left >= right || top >= bottom {
             return;
         }
+        let corners = self.corners.iter().filter_map(|mask| {
+            let at = overlap(seen, mask.area()?);
+            (at[0] < at[2] && at[1] < at[3]).then_some((mask, at))
+        });
+        let corners: Vec<(&Mask, [i64; 4])> = corners.collect();
+        let mut before = Vec::new();
         let (x0, y0, stride) = (self.x as i64, self.y as i64, self.width as i64);
-        for y in area[1].max(clip[1])..area[3].min(clip[3]) {
+        for y in top..bottom {
             let row = (y - y0) * stride - x0;
-            let pixels = &mut self.data[(row + left) as usize * 4..(row + right) as usize * 4];
-            for (x, pixel) in (left..right).zip(pixels.chunks_exact_mut(4)) {
-                paint(x, y, pixel);
+            let row = &mut self.data[(row + left) as usize * 4..(row + right) as usize * 4];
+            let is_round = corners.iter().any(|(_, at)| (at[1]..at[3]).contains(&y));
+            if is_round {
+                before.clear();
+                before.extend_from_slice(row);
+            }
+            paint(y, row);
+            for (mask, at) in corners.iter().filter(|(_, at)| is_round && (at[1]..at[3]).contains(&y)) {
+                let bytes = (at[0] - left) as usize * 4..(at[2] - left) as usize * 4;
+                let pixels = row[bytes.clone()].chunks_exact_mut(4).zip(before[bytes].chunks_exact(4));
+                for (x, (pixel, before)) in (at[0]..).zip(pixels) {
+                    let cov = mask.at(x, y) as u32;
+                    if cov < 255 {
+                        for (p, b) in pixel.iter_mut().zip(before) {
+                            *p = ((*p as u32 * cov + *b as u32 * (255 - cov) + 127) / 255) as u8;
+                        }
+                    }
+                }
             }
         }
     }
@@ -149,7 +208,7 @@ impl Pixmap {
         }
         let opacity = opacity.min(1.0);
         let (x0, y0, stride) = (layer.x as i64, layer.y as i64, layer.width as i64);
-        self.paint_area(layer.clip().map(i64::from), |x, y, pixel| {
+        self.paint_area(layer.bounds().map(i64::from), |x, y, pixel| {
             let at = ((y - y0) * stride + x - x0) as usize * 4;
             let src = &layer.data[at..at + 4];
             if src[3] == 0 {
@@ -177,6 +236,11 @@ impl Pixmap {
         }
         out
     }
+}
+
+/// What is in both. It is empty if the left is not below the right, or the top not below the bottom.
+fn overlap(a: [i64; 4], b: [i64; 4]) -> [i64; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 
 /// The first pixel of a box along one axis and the one after its last, which are whole numbers.
@@ -498,6 +562,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_clip_cuts_all_that_paints() {
+        let scene = |clip: Option<[i32; 4]>, round: Vec<RoundRect>, paint: fn(&mut Pixmap)| {
+            let mut pm = Pixmap::new(40, 30).unwrap();
+            pm.fill(WHITE);
+            pm.set_clip(clip, round);
+            paint(&mut pm);
+            pm
+        };
+        // The second box has its only corner inside the first one.
+        let shape = RoundRect { x: 8.0, y: 5.0, width: 24.0, height: 20.0, rx: [0.0, 10.0, 10.0, 0.0], ry: [10.0; 4] };
+        let other = RoundRect { x: 4.0, y: -30.0, width: 26.0, height: 40.0, rx: [0.0, 0.0, 24.0, 0.0], ry: [9.0; 4] };
+        let clip = [8, 5, 30, 10];
+        let masks = [shape, other].map(|s| Mask::inside(&s, [0, 0, 40, 30]).unwrap());
+        for (paint, is_one) in [(paint_scene as fn(&mut Pixmap), false), (|pm| pm.fill_rect(0.0, 0.0, 40.0, 30.0, RED), true)] {
+            let (all, cut) = (scene(None, Vec::new(), paint), scene(Some(clip), vec![shape, other], paint));
+            assert_eq!((all.clip(), cut.clip()), ([0, 0, 40, 30], clip));
+            let mut parts = 0;
+            for (x, y) in (0..30).flat_map(|y| (0..40).map(move |x| (x, y))) {
+                let is_in = (8..30).contains(&x) && (5..10).contains(&y);
+                let share = |m: &Mask| if is_in { m.at(x, y) as f32 / 255.0 } else { 0.0 };
+                let (a, b) = (share(&masks[0]), share(&masks[1]));
+                parts += (a > 0.0 && a < 1.0 && b > 0.0 && b < 1.0) as u32;
+                let (full, got) = (all.pixel(x as u32, y as u32).unwrap(), cut.pixel(x as u32, y as u32).unwrap());
+                if is_one || a * b == 0.0 || a * b == 1.0 {
+                    let want = full.map(|v| 255.0 + (v as f32 - 255.0) * a * b);
+                    assert!(got.into_iter().zip(want).all(|(g, w)| (g as f32 - w).abs() <= 1.0), "{x} {y}: {got:?}, not {want:?}");
+                }
+            }
+            assert!(parts > 2, "{parts}");
+        }
+    }
+
+    #[test]
+    fn a_round_clip_has_the_pixels_of_a_round_fill() {
+        // Corners that meet and that overlap, on whole and on half pixels, and one that is cut off.
+        for (width, rx, ry) in [
+            (20.0, [10.0; 4], [10.0; 4]),
+            (21.0, [10.5; 4], [10.5; 4]),
+            (20.0, [20.0, 0.0, 20.0, 0.0], [20.0, 0.0, 20.0, 0.0]),
+            (20.0, [3.0, 12.0, 0.0, 6.5], [14.0, 4.0, 9.0, 6.0]),
+        ] {
+            for clip in [[2, 3, 2 + width as i32, 23], [5, 3, 19, 12]] {
+                let shape = RoundRect { x: 2.0, y: 3.0, width, height: 20.0, rx, ry };
+                let mut round = Pixmap::new_at(-1, 1, 30, 30).unwrap();
+                round.fill(WHITE);
+                let mut cut = round.clone();
+                round.fill_mask(&Mask::inside(&shape, clip).unwrap(), RED);
+                cut.set_clip(Some(clip), vec![shape]);
+                cut.fill_rect(-50.0, -50.0, 200.0, 200.0, RED);
+                let off = round.data().iter().zip(cut.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(off <= Some(1), "{shape:?}: {off:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clip_can_be_empty_and_go_away() {
+        let mut pm = Pixmap::new_at(5, 5, 6, 6).unwrap();
+        for clip in [[0, 0, 5, 9], [11, 5, 20, 9], [8, 8, 8, 9], [9, 8, 7, 9], [i32::MAX, 0, i32::MIN, 9]] {
+            pm.set_clip(Some(clip), Vec::new());
+            assert_eq!(pm.clip(), [5, 5, 5, 5]);
+            pm.fill_rect(0.0, 0.0, 50.0, 50.0, RED);
+            assert!(pm.data().iter().all(|v| *v == 0), "{clip:?}");
+        }
+        pm.set_clip(None, Vec::new());
+        pm.fill_rect(0.0, 0.0, 50.0, 50.0, RED);
+        assert!(pm.data().chunks_exact(4).all(|p| p == RED));
+        // A layer is not cut by its own clip when it is put onto the page.
+        pm.set_clip(Some([0; 4]), Vec::new());
+        let mut page = Pixmap::new(20, 20).unwrap();
+        page.composite(&pm, 1.0);
+        assert_eq!(page.pixel(10, 10), Some(RED));
     }
 
     #[test]

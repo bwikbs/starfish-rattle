@@ -1,6 +1,7 @@
 // Ported from starfish-rs crates/paint/src/lib.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! Paints a laid-out page: box tree → display list → pixels.
 
+mod clip;
 mod decoration;
 mod display;
 mod effects;
