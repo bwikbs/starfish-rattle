@@ -333,13 +333,19 @@ impl CustomProps { pub fn get(&self, name: &str) -> Option<&str>; }
 /// 값 하나와 그 안의 치환 결과의 한도(바이트).
 pub(crate) const MAX_VALUE: usize = 64 * 1024;
 /// `raw`의 `var()`를 모두 푼다. `None`은 "계산할 때 무효": 그 속성은 `unset`이 된다.
-/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다.
+/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다. 값마다 처음 64바이트는 세지 않는다:
+/// 요소 10만 개가 저마다 짧은 값을 가질 수 있다.
 pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, spent: &mut usize) -> Option<String>;
-/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 결과. 페이지에 하나이고 `spent`도 여기 있다.
+/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 푼 선언. 페이지에 하나이고 `spent`도 여기 있다. 컴포넌트만이
+/// 아니라 선언인 것은 `font`와 `font-family`에 글이 필요해서다(`Red`는 컴포넌트에서 색이다). `spent`는 글과 컴포넌트를
+/// 다 센다. `var()`가 없는 선언은 여기 오지 않고 베끼지도 않는다.
 #[derive(Default)]
-pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Vec<Component>>>)>, spent: usize }
+pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Declaration>>)>, spent: usize, .. }
 impl VarCache {
-    pub(crate) fn components(&mut self, place: Option<usize>, raw: &str, props: Option<&Rc<CustomProps>>) -> Option<Rc<Vec<Component>>>;
+    pub(crate) fn declaration(&mut self, place: Option<usize>, decl: &Declaration, props: Option<&Rc<CustomProps>>) -> Option<Rc<Declaration>>;
+    /// 요소의 목록. `declared`는 그 요소의 `--*` 선언들이고 이름마다 마지막 것이 이긴다. `places`(그 번호들)와 `around`가
+    /// 같은 요소는 같은 `Rc`를 받으므로, 같은 클래스가 변수를 정하는 요소들도 `declaration`의 기억을 나눠 쓴다.
+    pub(crate) fn custom(&mut self, places: Option<Vec<usize>>, declared: &[&Declaration], around: Option<&Rc<CustomProps>>) -> Option<Rc<CustomProps>>;
 }
 // cascade.rs의 `cascade()`: `root_font_size: f32` 대신 `units: Units`를, 그리고 `families` 뒤에 `vars: &mut VarCache`를 받는다.
 // VALUES가 둘 다 배선한다(VARS 전에는 `VarCache`를 쓰지 않는다).
