@@ -34,6 +34,10 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 
 - **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
 - **알면서 두는 차이**(한 줄에 하나씩):
+  - 길이를 1/64px로 자르지 않는다. Chrome은 자르므로 소수 줄 높이나 크기가 쌓이면 상자가 1px쯤 어긋난다(V-M2의 무작위 페이지에서 가장 흔한 원인. starfish-rs와 같다). 소수 폭에 글이 꼭 맞을 때 줄이 하나 더 생기기도 한다.
+  - 한 변의 테두리(`border-left: …` 등)와 변마다 다른 모양·색, `letter-spacing`, 표, 폼 컨트롤의 생김새는 모른다([PLAN-M2B.md](PLAN-M2B.md)).
+  - `<li>`의 첫 블록이 flex 컨테이너이면 첫 줄이 마커의 높이로 내려가지 않는다.
+  - 앞 블록에서 삐져나온 float 옆의 flex 컨테이너는, 내용에 맞춘 상자 안에서 float 아래로 간다(그 폭에 둘을 더하지 않는다).
   - 배경이 없는 둥근 상자의 그림자는 모서리의 일부만 덮인 픽셀에서도 온전히 진하다(Chrome은 덮이지 않은 만큼만 칠한다. 불투명한 배경이 있으면 보이지 않는다).
   - 높이가 정해졌거나 한도가 있는 flex 컨테이너의 아이템은 첫 기준선이 자기 높이에 달려 있으면(안에서 가운데나 끝에 맞춘 flex) 늘어나거나 줄기 전의 기준선으로 잰다. 그래서 그 컨테이너가 든 줄과 `baseline`으로 맞춘 아이템의 자리가 다를 수 있다.
   - 내용 폭을 구할 때 줄바꿈하는 column을 한 줄로 본다: 높이가 정해져 두 줄이 되면 컨테이너가 Chrome보다 좁다(starfish-rs와 같다).
@@ -106,7 +110,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
-`1a56606`의 테스트 296개 가운데 170개는 M1 것이다(165개는 같은 이름으로 저장소에 있고, 5개는 M1에서 일부러 바꾸거나 합친 것이다). 새것은 126개다.
+`1a56606`의 테스트 296개 가운데 170개는 M1 것이다(164개는 같은 이름으로 저장소에 있고, 6개는 M1과 그 뒤에 일부러 바꾸거나 합친 것이다. 마지막 것은 Chrome을 따른 `auto_close_option`). 새것은 126개다.
 
 | 원본 파일 | 새 테스트 | 옮길 패키지 |
 |---|---:|---|
@@ -1250,8 +1254,8 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 입력 | 시간 | 최대 메모리 |
 |---|---:|---:|
 | `e2m1`~`e2m5` 각각 | 0.5초 | 100 MB |
-| 요소 1만 개(float, inline-block, flex 아이템을 섞음) | 2초 | 300 MB |
-| 512겹: row flex, column flex, **`flex-wrap: wrap` column**, 가운데 맞춘 column과 row의 교대(아이템 1개와 3개씩), inline-block, `absolute`, 글자 옆 float | 각 2초 | 200 MB |
+| 요소 1만 개(float, inline-block, flex 아이템을 섞음) | 2초 | 340 MB(배치는 19 MB 이하이고 나머지는 높이 약 20,000px인 그림) |
+| 512겹: row flex, column flex, **`flex-wrap: wrap` column**, 가운데 맞춘 column과 row의 교대(아이템 1개와 3개씩), inline-block, `absolute`, 글자 옆 float | 각 2초 | 340 MB(위와 같은 이유) |
 | 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
 | 페이지만 한(800 × 20,000) `opacity` 상자 1,000개, 빈 것과 글이 든 것(한 페이지의 레이어 합 512 Mpx, 1.2절) | 15초 | 400 MB |
