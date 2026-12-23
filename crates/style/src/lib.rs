@@ -996,7 +996,7 @@ mod tests {
         // A color the engine doesn't know must not cost the border.
         for color in [
             "CanvasText", "ThreeDShadow", "hsl(calc(1) 2% 3%)", "hsla(from red h s l)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
-            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "var(--x)", "env(x)",
+            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "env(x)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
@@ -1009,7 +1009,8 @@ mod tests {
             let css = format!("border: 2px solid red; border: {width} solid blue");
             assert_eq!(border(&css), (want, solid, blue()), "{width}");
         }
-        for word in ["none", "initial", "unset", "Revert", "revert-layer"] {
+        // A `var()` without a value is `unset`.
+        for word in ["none", "initial", "unset", "Revert", "revert-layer", "var(--x)", "1px solid var(--x)"] {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
@@ -1072,6 +1073,9 @@ mod tests {
             ("Arial, , serif", vec!["before"]),
             ("'Arial' Black", vec!["before"]),
             ("Arial 2", vec!["before"]),
+            ("Monospace any", vec!["before"]),
+            ("Arial, serif x", vec!["before"]),
+            ("x serif, ui-monospace x, initial x", vec!["x serif", "ui-monospace x", "initial x"]),
         ] {
             let s = p_style(&format!("font-family: before; font-family: {value}"));
             assert_eq!(*s.font_family, want, "{value}");

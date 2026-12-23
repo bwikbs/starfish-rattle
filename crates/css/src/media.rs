@@ -158,7 +158,7 @@ impl Media {
     }
 
     /// The value here and all values of a feature whose values are words.
-    // shortcut: what is neither here nor in `range`, such as `display-mode`, is unknown, so it is false even
+    // shortcut: what is neither here nor in `range`, such as `scan`, is unknown, so it is false even
     // after `not`; add one when a page needs it.
     fn words(&self, name: &str) -> Option<(&'static str, &'static [&'static str])> {
         Some(match name {
@@ -174,6 +174,15 @@ impl Media {
             }
             "prefers-contrast" => ("no-preference", &["no-preference", "more", "less", "custom"]),
             "forced-colors" => ("none", &["none", "active"]),
+            "color-gamut" => ("srgb", &["srgb", "p3", "rec2020"]),
+            "update" => ("fast", &["none", "slow", "fast"]),
+            "display-mode" => {
+                let modes = &["browser", "standalone", "fullscreen", "minimal-ui", "window-controls-overlay",
+                    "picture-in-picture", "tabbed"];
+                ("browser", modes)
+            }
+            // Unlike in Chrome, as no script runs here.
+            "scripting" => ("none", &["none", "initial-only", "enabled"]),
             _ => return None,
         })
     }
@@ -186,6 +195,8 @@ impl Media {
             "aspect-ratio" | "device-aspect-ratio" => (self.width / self.height, Unit::Ratio),
             "resolution" => (1.0, Unit::Dppx),
             "-webkit-device-pixel-ratio" => (1.0, Unit::Number),
+            "color" => (8.0, Unit::Number),
+            "monochrome" | "grid" => (0.0, Unit::Number),
             _ => return None,
         })
     }
@@ -362,6 +373,19 @@ mod tests {
         check(false, &["(min-resolution:192dpi)", "(-webkit-min-device-pixel-ratio:2)", "(37dpcm > resolution)", "(resolution:1)"]);
         check(false, &["not (max-resolution:-1dppx)", "(-webkit-min-width:1px)", "(min-min-width:1px)", "(-webkit-device-pixel-ratio:1/1)"]);
         check(true, &["(-webkit-max-device-pixel-ratio:1.5)", "(-webkit-device-pixel-ratio)"]);
+    }
+
+    #[test]
+    fn media_of_a_color_screen() {
+        check(true, &["screen and (color)", "(color:8)", "(min-color:1)", "(max-color:8)", "(1<=color<9)", "(monochrome:0)"]);
+        check(false, &["not (color)", "(color:1)", "(min-color:9)", "(max-color:7)", "(monochrome)", "(min-monochrome:1)"]);
+        check(true, &["not (monochrome)", "not (grid)", "(grid:0)", "(update)", "(update:fast)", "not (update:slow)"]);
+        check(false, &["(grid)", "(grid:1)", "(update:none)", "not (update:x)", "(color:1px)"]);
+        check(true, &["(display-mode:browser)", "not (display-mode:standalone)", "(color-gamut:srgb)", "not (color-gamut:p3)"]);
+        check(false, &["(display-mode:fullscreen)", "not (display-mode:x)", "(color-gamut:rec2020)", "not (color-gamut:x)"]);
+        // Chrome runs scripts, so there it is the other way round.
+        check(true, &["(scripting:none)", "not (scripting)"]);
+        check(false, &["(scripting)", "(scripting:enabled)", "(scripting:initial-only)", "not (scripting:x)"]);
     }
 
     #[test]

@@ -368,6 +368,8 @@ pub struct ComputedStyle {
     // color / background
     pub color: Rgba,
     pub background_color: Rgba,
+    /// For a child that inherits the background, which is then in the color of the child.
+    pub background_is_current_color: bool,
     pub background_image: Option<Rc<LinearGradient>>,
 
     // effects
@@ -486,6 +488,7 @@ impl ComputedStyle {
             border_color: [BLACK; 4], // currentColor = initial color
             color: BLACK,
             background_color: TRANSPARENT,
+            background_is_current_color: false,
             background_image: None,
             border_radius: [Length::Px(0.0); 4],
             box_shadow: None,
@@ -598,6 +601,7 @@ mod tests {
             border_color: [Rgba { r: 0, g: 0, b: 0, a: 255 }; 4],
             color: Rgba { r: 0, g: 0, b: 0, a: 255 },
             background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
+            background_is_current_color: false,
             background_image: None,
             border_radius: [zero; 4],
             box_shadow: None,

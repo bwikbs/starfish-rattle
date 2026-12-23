@@ -33,7 +33,7 @@ ibox tests/fixtures/m2b/ibox.html 400 chrome --region 103,13,109,19 --region 128
 iblk tests/fixtures/m2b/iblk.html 400 chrome --region 29,87,48,96 --max-channel-delta 2
 ua tests/fixtures/m2b/ua.html 400 chrome wait:TABLE
 brk tests/fixtures/m2b/brk.html 400 chrome wait:BREAK
-vars tests/fixtures/m2b/vars.html 400 chrome wait:VARS
+vars tests/fixtures/m2b/vars.html 400 chrome
 gen tests/fixtures/m2b/gen.html 400 chrome wait:PSEUDO
 valign tests/fixtures/m2b/valign.html 400 chrome wait:VALIGN
 table2 tests/fixtures/m2b/table2.html 400 chrome wait:COLLAPSE --max-diff-pixels 12

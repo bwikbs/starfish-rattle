@@ -63,7 +63,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
-  - `currentcolor`는 테두리와 `box-shadow`에서만 듣는다. `background`와 `background-color`의 색으로는 선언을 버리고, 그라디언트의 색으로는 다음 줄과 같다.
+  - `currentcolor`는 테두리와 `box-shadow`, `background`와 `background-color`에서 듣는다(배경은 M2B부터). 그라디언트의 색으로는 다음 줄과 같다.
   - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()`나 `vw` 위치가 있거나 1024바이트가 넘으면 그릴 수 없는 이미지로 본다(다음 줄). 색 위치는 앞의 64개만 남긴다.
   - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않거나 읽지 못한 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. 인자가 틀린 `url()`이나 그라디언트를 가려내지 못해서 `linear-gradient(x) blue`도 파랑이 되고(Chrome은 버린다), `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
   - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.

@@ -200,7 +200,7 @@ impl<'a> Parser<'a> {
                 _ => self.skip_component(),
             }
         }
-        let (value, important) = self.build_value(&self.toks[start..self.pos]);
+        let (value, important) = self.build_value(&self.toks[start..self.pos], custom)?;
         if value.raw.is_empty() && !custom {
             return None;
         }
@@ -223,20 +223,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The value and whether it ended with `!important`.
-    fn build_value(&self, toks: &[Spanned]) -> (Value, bool) {
+    /// The value and whether it ended with `!important`. `None` if it is one with a `var()` or for one
+    /// (`custom`) and malformed. All other values are checked by their properties.
+    fn build_value(&self, toks: &[Spanned], custom: bool) -> Option<(Value, bool)> {
         let toks = trim_whitespace(toks);
         let (toks, important) = match strip_important(toks) {
             Some(rest) => (rest, true),
             None => (toks, false),
         };
-        (
-            Value {
-                raw: self.raw(toks),
-                components: self.classify_components(toks),
-            },
-            important,
-        )
+        let mut raw = self.raw(toks);
+        if custom || toks.iter().any(|t| is_var(&t.tok)) {
+            raw.push_str(&missing_closers(toks)?);
+        }
+        Some((Value { raw, components: self.classify_components(toks) }, important))
     }
 
     fn text(&self, t: &Spanned) -> &'a str {
@@ -310,6 +309,56 @@ impl<'a> Parser<'a> {
             None => Component::Function { name, raw_args },
         }
     }
+}
+
+fn is_var(tok: &Token) -> bool {
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var"))
+}
+
+/// What closes the blocks that `toks` leaves open at the end of the source, so that text can come after them.
+/// `None` if `toks` is no `<declaration-value>` (CSS Syntax 3, 8.2) or has a malformed `var()`.
+// shortcut: a string without its end at the end of the source stays open, and a bad url passes; the
+// tokenizer has to tell both.
+fn missing_closers(toks: &[Spanned]) -> Option<String> {
+    // The closer of each open block, and whether it is that of a `var()`.
+    let mut open: Vec<(Token, bool)> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match &t.tok {
+            Token::Function(_) => {
+                let var = is_var(&t.tok);
+                if var && !starts_with_name(&toks[i + 1..]) {
+                    return None;
+                }
+                open.push((Token::RightParen, var));
+            }
+            Token::LeftParen => open.push((Token::RightParen, false)),
+            Token::LeftBracket => open.push((Token::RightBracket, false)),
+            Token::LeftBrace => open.push((Token::RightBrace, false)),
+            closer @ (Token::RightParen | Token::RightBracket | Token::RightBrace) => {
+                if open.pop()?.0 != *closer {
+                    return None;
+                }
+            }
+            // The second is right in a fallback.
+            Token::Delim('!') | Token::Semicolon if open.last().is_none_or(|(_, var)| *var) => return None,
+            // A string that a newline ends.
+            Token::Delim('"' | '\'') => return None,
+            _ => {}
+        }
+    }
+    let closer = |(tok, _): &(Token, bool)| match tok {
+        Token::RightBracket => ']',
+        Token::RightBrace => '}',
+        _ => ')',
+    };
+    Some(open.iter().rev().map(closer).collect())
+}
+
+/// Whether the arguments of a `var()` start with a name, and only a comma follows it.
+fn starts_with_name(toks: &[Spanned]) -> bool {
+    let mut toks = toks.iter().map(|t| &t.tok).filter(|tok| **tok != Token::Whitespace);
+    matches!(toks.next(), Some(Token::Ident(name)) if name.starts_with("--") && name.len() > 2)
+        && matches!(toks.next(), None | Some(Token::Comma | Token::RightParen))
 }
 
 /// How many tokens the first component value has, and whether it is closed: it is one token, or a

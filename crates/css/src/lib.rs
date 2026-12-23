@@ -1174,12 +1174,31 @@ mod tests {
             ("--x:a{b}c", vec!["--x: a{b}c"]),
             ("--x", vec![]),
             ("--x 1;color:red", vec!["color: red"]),
+            ("--x:a !b;color:red", vec!["color: red"]),
+            ("--x:a)b;color:red", vec!["color: red"]),
+            ("--x:[)];--y:'a\nb;color:red", vec!["color: red"]),
+            ("--x:(!) [;]", vec!["--x: (!) [;]"]),
+            ("--x:var(--y,(;));--z:var();--z:f(var(y))", vec!["--x: var(--y,(;))"]),
+            ("a:1 VAR( --y );a:var(--y)!;a:var(--y z);a:var(--y,!)", vec!["a: 1 VAR( --y )"]),
+            // Others are left to their properties.
+            ("a:1 !b;a:f(!)", vec!["a: 1 !b", "a: f(!)"]),
         ] {
             assert_eq!(declarations(css), want, "{css:?}");
             // In a block too.
             let rules = parse_stylesheet(&format!("p{{{css}}}q{{}}")).rules;
             assert_eq!((rules.len(), rules[0].declarations.len()), (2, want.len()), "{css:?}");
         }
+    }
+
+    #[test]
+    fn what_is_open_at_the_end_is_closed_for_a_var() {
+        for (css, want) in [
+            ("--x:f([{a", "--x: f([{a}])"), ("a:f(var(--y,1", "a: f(var(--y,1))"), ("--x:url(a", "--x: url(a)"),
+            ("a:f(1", "a: f(1"),
+        ] {
+            assert_eq!(declarations(css), [want], "{css:?}");
+        }
+        assert!(declarations("--x:(]").is_empty());
     }
 
     #[test]
