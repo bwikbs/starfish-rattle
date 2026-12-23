@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 
 use starfish_dom::NodeId;
-use starfish_style::{ComputedStyle, LineHeight, StyledTree};
+use starfish_style::{ComputedStyle, Control, LineHeight, StyledTree};
 
 use super::run::{Piece, Word};
 use super::used_line_height;
 use crate::Cx;
 use crate::absolute::relative_offset;
 use crate::block::Laid;
-use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, clips, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, clips, control_of, is_flex, style_of};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 
 /// What a line of this style takes above its baseline, and below it. Above is the
@@ -188,7 +188,14 @@ pub(super) fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &Styl
     };
     let d = tree.get(id).dimensions;
     // What it cuts does not count (CSS 2.1 §10.8.1).
-    let baseline = baseline.filter(|_| is_flex(tree, id, styled) || !clips(tree, id, styled));
+    let cuts = !is_flex(tree, id, styled) && clips(tree, id, styled);
+    let baseline = match baseline {
+        // That of a button only counts no lower than its edge (as in Chrome).
+        Some(b) if cuts && control_of(tree, id, styled) == Control::Button => {
+            Some(b.min(d.border_box().height))
+        }
+        _ => baseline.filter(|_| !cuts),
+    };
     baseline.map_or(d.margin_box().height, |b| d.margin.top + b)
 }
 

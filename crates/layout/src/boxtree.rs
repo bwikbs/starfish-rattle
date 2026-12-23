@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_style::{
-    ComputedStyle, Display, Float, ListStyleType, Overflow, Position, Rgba, StyledTree,
+    ComputedStyle, Control, Display, Float, ListStyleType, Overflow, Position, Rgba, StyledTree,
     TextTransform, WhiteSpace,
 };
 
@@ -863,8 +863,18 @@ pub(crate) fn is_flex(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
         && styled.get(b.style.node()).is_some_and(flex)
 }
 
+/// The form control that is the box, `None` too for an anonymous box in one.
+pub(crate) fn control_of(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> Control {
+    match tree.get(id).style {
+        BoxStyleRef::Node(node) if tree.get(id).kind != BoxKind::InlineBox => {
+            styled.get(node).map_or(Control::None, |s| s.control)
+        }
+        _ => Control::None,
+    }
+}
+
 /// Whether the box has a formatting context of its own: the root, one whose `Level` is not `Block`,
-/// an `InlineBlock`, an `Image`, a flex container, a part of a table, and one with `overflow`. It
+/// a form control, an `InlineBlock`, an `Image`, a flex container, a part of a table, and one with `overflow`. It
 /// keeps clear of floats outside, goes around those inside, and its margins do not collapse with
 /// those of its children. A flex item has one, too, which only flex knows.
 pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
@@ -873,6 +883,7 @@ pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> boo
         || b.level != Level::Block
         || matches!(b.kind, BoxKind::InlineBlock | BoxKind::Image)
         || is_flex(tree, id, styled)
+        || control_of(tree, id, styled) != Control::None
         || b.part.is_some()
         || clips(tree, id, styled)
 }

@@ -14,9 +14,9 @@ use crate::computed::ComputedStyle;
 use crate::vars::{CustomProps, VarCache};
 
 /// The most bytes of the text of one box. What is longer is cut.
-const MAX_TEXT: usize = 64 * 1024;
+pub(crate) const MAX_TEXT: usize = 64 * 1024;
 /// The same for all texts of a page.
-const MAX_TEXTS: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_TEXTS: usize = 4 * 1024 * 1024;
 
 /// A part of `content`.
 #[derive(Debug, Clone, PartialEq)]
@@ -258,7 +258,7 @@ impl Texts {
 }
 
 /// The start of `text`, of at most `max` bytes.
-fn cut(text: &str, max: usize) -> &str {
+pub(crate) fn cut(text: &str, max: usize) -> &str {
     let mut end = max.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
