@@ -168,7 +168,8 @@ pub(crate) fn place_float(
         let (l, r) = floats.band(y, margin_box.height, left, right);
         // One without a width fits where nothing is left, too.
         let r = r.max(l);
-        if margin_box.width <= r - l + FITS {
+        // Nor does one that is too wide for the box go below floats that are not beside it.
+        if margin_box.width <= r - l + FITS || (l, r) == (left, right) {
             break (l, r);
         }
         // Below all floats it goes over the edge.

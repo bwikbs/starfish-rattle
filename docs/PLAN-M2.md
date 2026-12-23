@@ -51,6 +51,11 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
   - 높은 낱말이 float 아래로 밀려난 줄은 그 자리의 좁은 띠로 다시 나누지 않는다.
+  - float 옆에 남은 폭이 0이면 폭이 auto인 서식 문맥 상자는 float 아래로 간다(Chrome은 폭 0으로 그 자리에 두어 보이지 않는다. starfish-rs와 같다).
+  - 내용이 높이를 정하는 서식 문맥 상자는 `min-height`까지만 보고 자리를 고르므로, 더 아래에 있는 float와 겹칠 수 있다.
+  - float 옆에 들어가지 않는 서식 문맥 상자의 위 마진을 부모와 가를지는, 부모의 위 변에 걸린 float 가운데 가장 넓은 하나와 내용이 정하지 않는 폭만으로 정한다. 앞에서 이미 자리가 정해진 float 때문에 밀려나는 상자의 마진은 부모와 상쇄된 채로 남는다.
+  - 높이가 0인 float는 서식 문맥 상자를 밀어내지 않는다(Chrome은 때로 그 아래로 옮긴다).
+  - 부모의 끝에 있고 `clear`가 있는 빈 상자는 실제로 밀려났을 때만 그 마진이 부모 안에 남는다(명세대로다. Chrome은 이미 float를 지난 자리에서도 남길 때가 있어 부모의 높이가 다르다).
   - 넘친 줄의 끝이나 float 아래로 내려간 줄 앞에 있는 빈 인라인과 absolute의 정적 위치는 Chrome과 다를 수 있다. 글 없이 absolute만 있는 블록의 정적 위치는 `text-align`과 float를 보지 않는다.
   - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
@@ -595,6 +600,8 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
 | `absolute::move_relative(tree, id, cb_width, cb_height, styled)` | 약속 5의 이동. `Place`에서만, 상자를 제자리에 놓은 뒤 마지막에 |
 | `absolute::set_static_position(tree, id, x, y)` | 약속 6의 정적 위치를 남긴다. `Place`에서만 |
 | `float::place_out_of_flow(tree, id, cb, y, given, floats, cx)` | `Float`를 배치해 자리를 주거나 `Positioned`의 정적 위치를 왼쪽 끝에 남긴다. `y`는 `cb`의 content 위 변부터 |
+
+`FloatContext`는 위 변의 마진이 아직 열려 있어 다음 마진과 함께 움직일 float들(`Adjoining`)도 기억한다. `block.rs`와 `margins.rs`만 쓴다. FIT와 FLEX는 상자마다 `FloatContext::default()`를 넘기면 되고 이것을 알 필요가 없다.
 
 임시 본문(BASE): `layout_inline`은 M1의 줄 나누기에 원자 상자를 낱말처럼 끼우고(아래 변을 기준선에) `Float`는 배치해 지금 줄의 `y`에 놓는다. `inline_widths`와 `content_widths`는 `(0, f32::INFINITY)`(그러면 `fit`이 `1a56606`처럼 가득 채운다). `layout_flex`는 자식을 위에서 아래로 쌓고, `layout_absolutes`는 정적 위치에 `layout_fitted`를 부르고, `replaced_size`는 고유 크기를 돌려준다. `panic!`이나 `todo!()`를 남기지 않는다. `sizes.rs`, `float.rs`, `own_context`, `measure`는 임시가 아니라 완성본이다.
 

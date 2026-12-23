@@ -664,6 +664,37 @@ fn sizes_that_margins_pass() {
     ]);
 }
 
+/// It goes below those beside the box, and only those.
+#[test]
+fn a_float_too_wide_for_its_box() {
+    check(&[
+        (
+            "<float:left;width:40px;height:33px></><width:150px;margin-left:40px><float:left;width:190px;height:20px></></>",
+            &[(0, 0, 40, 33), (40, 0, 190, 20)],
+        ),
+        (
+            "<float:left;width:40px;height:33px></><width:150px;margin-left:39px><float:left;width:190px;height:20px></></>",
+            &[(0, 0, 40, 33), (39, 33, 190, 20)],
+        ),
+        (
+            "<float:right;width:40px;height:33px></><width:150px><float:left;width:190px;height:20px></><float:left;width:190px;height:20px></></>",
+            &[(360, 0, 40, 33), (0, 0, 190, 20), (0, 20, 190, 20)],
+        ),
+        (
+            "<float:right;width:40px;height:33px></><width:150px><float:right;width:190px;height:20px></></>",
+            &[(360, 0, 40, 33), (-40, 0, 190, 20)],
+        ),
+        (
+            "<float:left;width:90px;height:5px></><width:150px;margin-left:auto><float:right;width:250px;height:5px></></>",
+            &[(0, 0, 90, 5), (150, 0, 250, 5)],
+        ),
+        (
+            "<float:left;width:40px;height:10px></><float:right;width:40px;height:50px></><width:150px><float:left;width:190px;height:20px></></>",
+            &[(0, 0, 40, 10), (360, 0, 40, 50), (0, 10, 190, 20)],
+        ),
+    ]);
+}
+
 /// The natural size of an image counts, and `<br>` ends a line, so it parts margins.
 #[test]
 fn what_is_no_plain_block() {
