@@ -317,11 +317,44 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_has_the_display_list_of_starfish_rs() {
+    fn the_demo_has_the_display_list_of_its_vector() {
         let vectors = std::fs::read_to_string(VECTORS).unwrap();
         let expected: Vec<&str> = vectors.lines().filter(|l| !l.starts_with('#')).collect();
         let actual = dump_page(DumpStage::Display, &std::fs::read_to_string(DEMO).unwrap());
         assert_eq!(actual.lines().collect::<Vec<&str>>(), expected);
+    }
+
+    /// Chrome has it on one line, too: neither the width nor that of the text is as it is written.
+    #[test]
+    fn a_heading_that_just_fits() {
+        let bold = Some(starfish_font::DEFAULT_BOLD_PATH);
+        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, bold).unwrap();
+        for (width, lines) in [("144.667px", 1), ("144.6px", 2)] {
+            let html = format!("<!doctype html><h3 style='width:{width}'>The more city</h3>");
+            let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &fonts);
+            assert_eq!(boxes.matches("LineBox").count(), lines, "{width}: {boxes}");
+        }
+    }
+
+    /// In 1/64 px, for `line-height` of `normal` and 1.2, as measured in Chrome.
+    #[test]
+    fn lines_of_font_sizes_with_a_fraction() {
+        for (size, want) in [
+            ("19.09px", [1472.0, 1466.0]),
+            ("14.4px", [1024.0, 1106.0]),
+            ("18.72px", [1344.0, 1437.0]),
+            ("15.99px", [1216.0, 1227.0]),
+            ("17.129px", [1280.0, 1315.0]),
+        ] {
+            let heights = ["normal", "1.2"].map(|line_height| {
+                let html = format!("<p style='font-size:{size};line-height:{line_height}'>a");
+                let boxes = dump_page(DumpStage::Layout, &html);
+                let line = boxes.lines().find(|l| l.contains("LineBox")).unwrap();
+                let height = line.split(' ').nth(6).unwrap();
+                f32::from_bits(u32::from_str_radix(height, 16).unwrap()) * 64.0
+            });
+            assert_eq!(heights, want, "{size}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 # tool/ref-golden.sh REPOSITORY [--write]
 # Draws the pages of m2-pages.txt with starfish-rs and compares them, and its display lists, with the files in tests/.
 # With --write it puts them there instead, and the md5 of every golden, also those from Chrome, into MD5SUMS.
+# The display list of a page with `cut` is in NAME-ref.txt: NAME-display.txt is that of this port.
 # REPOSITORY is a clone of starfish-rs. The builds go into out/, or into $REF_TARGET, and take some minutes the first time.
 # Exit code: 0 all the same (or written), 1 not. The goldens from Chrome are the business of chrome-diff.sh.
 set -euo pipefail
@@ -33,7 +34,9 @@ rm "$new/demo.png"
 
 failed=0
 while read -r name html width from _; do
-  [ "$from" = ref ] && [ "$name" != demo ] || continue
+  [ "$from" != chrome ] && [ "$name" != demo ] || continue
+  vector=$vectors/$name-display.txt
+  [ "$from" = ref ] || vector=$vectors/$name-ref.txt
   "$starfish" render "$html" --width "$width" -o "$new/$name.png" > /dev/null
   "$refdump" "$html" "$width" > "$new/$name-display.txt"
   if grep '^X' "$new/$name-display.txt"; then
@@ -42,8 +45,8 @@ while read -r name html width from _; do
   fi
   if [ "$write" ]; then
     cp "$new/$name.png" "$golden/"
-    cp "$new/$name-display.txt" "$vectors/"
-  elif cmp "$new/$name.png" "$golden/$name.png" && cmp "$new/$name-display.txt" "$vectors/$name-display.txt"; then
+    cp "$new/$name-display.txt" "$vector"
+  elif cmp "$new/$name.png" "$golden/$name.png" && cmp "$new/$name-display.txt" "$vector"; then
     echo "same $name"
   else
     echo "FAIL $name"
