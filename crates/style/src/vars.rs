@@ -291,7 +291,8 @@ impl VarCache {
                     let Some(Asking { index, reader, reaches }) = stack.pop() else { break };
                     let text = reader.finish(&mut self.spent).filter(|_| reaches > depth);
                     let value = text.and_then(|text| {
-                        let components = parse_components(&text);
+                        // No keyword is longer, and to read a long value takes more time than to make it.
+                        let components = if text.len() > FREE { Vec::new() } else { parse_components(&text) };
                         computed(winners[index].0, text, &components, around)
                     });
                     if let Some(asker) = stack.last_mut() {
