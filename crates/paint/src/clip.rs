@@ -174,9 +174,12 @@ mod tests {
         assert_eq!(drawn(&html), "F1, F9, F9, F9, F9, C 3 3 54 44, F2, C -, F3, C 3 3 54 44, a, C -, b");
         // One in another cuts to what is in both.
         let html = div("o", 1, "", &div("o", 2, "margin:30px 0 0 20px", &div("x", 3, "", "")));
-        assert_eq!(drawn(&html), "F1, C 0 30 50 40, F2, C 20 30 30 40, F3");
+        assert_eq!(drawn(&html), "F1, C 0 0 50 40, F2, C 20 30 30 10, F3");
         let html = div("o", 1, "", &div("o", 2, "margin-left:70px", &div("x", 3, "", "")));
         assert_eq!(drawn(&html), "F1, C 0 0 50 40, F2, C 70 0 0 40, F3");
+        // An inline block does, too.
+        let html = format!("<b class=o style='display:inline-block'>{}</b>", div("x", 1, "", ""));
+        assert_eq!(drawn(&html), "C 0 0 50 40, F1");
     }
 
     #[test]
