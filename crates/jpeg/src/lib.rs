@@ -1,4 +1,5 @@
-//! JPEG decoder for baseline and extended sequential files with Huffman codes and 8 bits, written from ITU T.81.
+//! JPEG decoder for baseline, extended sequential and progressive files with Huffman codes and 8 bits, written from
+//! ITU T.81.
 //!
 //! Based in part on the work of the Independent JPEG Group: it follows libjpeg-turbo 2.1.5, rewritten in Rust and
 //! changed, for the pixels and for damaged data, which the specification leaves open. A line at each part names the
@@ -6,11 +7,13 @@
 
 mod idct;
 mod pixels;
+mod progressive;
 mod scan;
 
+use idct::idct;
 use scan::{Huffman, scan};
 
-/// Straight RGBA8, row by row, with an alpha of 255. `rgba.len() == width * height * 4`.
+/// Straight RGBA8, row by row. The alpha is 255, but 0 for rows that are missing. `rgba.len() == width * height * 4`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
@@ -24,14 +27,17 @@ pub enum DecodeError {
     NotJpeg,
     /// The frame or a table is broken or missing.
     BadHeader,
-    /// Progressive, arithmetic coding, lossless, 12 bits, hierarchical, 2 components, a height that comes later (`DNL`)
+    /// Arithmetic coding, lossless, 12 bits, hierarchical, 2 components, a height that comes later (`DNL`)
     /// or sampling factors that do not divide the largest one.
     Unsupported,
     /// `width * height > max_pixels`.
     TooLarge,
-    /// There is no scan, or nothing in it.
+    /// There is no scan, or not even one row in it.
     NoPixels,
 }
+
+/// The most scans of a progressive file that are read, so that a small file cannot take long.
+const MAX_SCANS: usize = 100;
 
 /// The most blocks in an MCU of several components (B.2.3).
 const MAX_MCU_BLOCKS: usize = 10;
@@ -58,14 +64,19 @@ struct Component {
     /// The samples that belong to the image.
     width: usize,
     height: usize,
-    /// The samples of whole MCUs, `stride` in a row. Empty before the first scan.
+    /// The samples of whole MCUs, `stride` in a row. Empty before the first scan, and as long as there are `blocks`.
     plane: Vec<u8>,
     stride: usize,
+    /// How many samples `plane` has.
+    size: usize,
+    /// The coefficients of a progressive file, which need all scans before they are samples.
+    blocks: Vec<[i16; 64]>,
+    /// The rows of MCUs that were read before the file ended.
+    rows: usize,
 }
 
 struct Frame {
-    /// 0 to 2 for `SOF0` to `SOF2`.
-    kind: u8,
+    progressive: bool,
     width: usize,
     height: usize,
     max_h: usize,
@@ -75,10 +86,46 @@ struct Frame {
     components: Vec<Component>,
 }
 
+impl Component {
+    fn allocate(&mut self, progressive: bool) {
+        if progressive && self.blocks.is_empty() {
+            self.blocks = vec![[0; 64]; self.size / 64];
+        } else if !progressive && self.plane.is_empty() {
+            // Gray, for what is missing.
+            self.plane = vec![128; self.size];
+        }
+    }
+
+    /// Makes the samples, if that is not done yet. The coefficients do not stay, since both of all components
+    /// and the pixels would take too much memory.
+    fn finish(&mut self) {
+        let blocks = std::mem::take(&mut self.blocks);
+        self.allocate(false);
+        let Some(quant) = &self.quant else { return };
+        for (i, block) in blocks.iter().enumerate() {
+            let columns = self.stride / 8;
+            let to = i / columns * 8 * self.stride + i % columns * 8;
+            idct(block, quant, &mut self.plane[to..], self.stride);
+        }
+    }
+}
+
 impl Frame {
     /// How many components had no scan yet.
     fn unscanned(&self) -> usize {
         self.components.iter().filter(|c| c.quant.is_none()).count()
+    }
+
+    /// How many rows of pixels all components have. The last ones before a missing row of MCUs are left out if a filter
+    /// needs samples of that, like libjpeg's jdmainct.c does it.
+    fn shown_rows(&self) -> usize {
+        let mcus = self.components.iter().map(|c| c.rows).min().unwrap_or(0);
+        if mcus == self.mcus.1 {
+            return self.height;
+        }
+        let is_filtered = |c: &Component| pixels::is_filtered_down(c, self.max_h / c.h, self.max_v / c.v);
+        let filtered = self.components.iter().any(is_filtered);
+        (mcus * 8 * self.max_v).saturating_sub(if filtered { self.max_v } else { 0 })
     }
 }
 
@@ -117,7 +164,9 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
 
 /// Decodes 1, 3 and 4 components as gray, YCbCr or RGB, and YCCK or CMYK, which are taken as inverted, like Chrome does.
 /// Profiles (`ICC_PROFILE`) and the EXIF orientation are ignored.
-/// If the data ends or breaks in the middle, what comes before that is there and the rest is gray.
+/// If the data breaks in the middle, what comes before that is there and the rest is gray. If the file ends there, the
+/// rest is transparent. Of a progressive file, that is only what has no DC values yet. It is shown as it is, while
+/// Chrome smooths the blocks if a part of the coefficients is missing.
 /// A component that has more than one scan shows the first one, where Chrome shows the last.
 pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> {
     if !data.starts_with(&[0xFF, 0xD8]) {
@@ -126,8 +175,14 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
     let mut tables = Tables::default();
     let mut frame: Option<Frame> = None;
     let mut at = 2;
+    let mut scans = 0;
     let mut drawn = false;
-    while let Some(segment) = Segment::read(data, at) {
+    let mut cut = false;
+    loop {
+        let Some(segment) = Segment::read(data, at) else {
+            cut = true;
+            break;
+        };
         at = segment.end;
         let result = match (segment.marker, &mut frame) {
             (0xD9, _) => break,
@@ -136,7 +191,10 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
                 if let Ok(end) = result {
                     drawn |= end > at;
                     at = end;
-                    if frame.unscanned() == 0 {
+                    scans += 1;
+                    let last = if frame.progressive { scans == MAX_SCANS } else { frame.unscanned() == 0 };
+                    if last {
+                        cut = next_marker(data, at).is_none();
                         break;
                     }
                 }
@@ -145,9 +203,6 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
             (0xC0..=0xC2, None) => read_frame(&segment).and_then(|new| {
                 if new.width as u64 * new.height as u64 > max_pixels {
                     return Err(DecodeError::TooLarge);
-                }
-                if new.kind == 2 {
-                    return Err(DecodeError::Unsupported);
                 }
                 frame = Some(new);
                 Ok(())
@@ -163,13 +218,22 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
         }
     }
 
-    match frame {
-        Some(frame) if drawn => {
-            let rgba = pixels::draw(&frame, pixels::Color::of(&frame, &tables));
-            Ok(Image { width: frame.width as u32, height: frame.height as u32, rgba })
+    let Some(mut frame) = frame.filter(|_| drawn) else { return Err(DecodeError::NoPixels) };
+    for component in &mut frame.components {
+        // Without a DC scan before the end of the image, a component is gray.
+        if !cut && component.rows == 0 {
+            component.rows = frame.mcus.1;
         }
-        _ => Err(DecodeError::NoPixels),
     }
+    let rows = frame.shown_rows();
+    if rows == 0 {
+        return Err(DecodeError::NoPixels);
+    }
+    for component in &mut frame.components {
+        component.finish();
+    }
+    let rgba = pixels::draw(&frame, rows, pixels::Color::of(&frame, &tables));
+    Ok(Image { width: frame.width as u32, height: frame.height as u32, rgba })
 }
 
 /// The first marker from `at` on, and where what follows it starts. Follows libjpeg's jdmarker.c.
@@ -237,8 +301,11 @@ fn read_frame(segment: &Segment) -> Result<Frame, DecodeError> {
         height: (height * v).div_ceil(max_v),
         plane: Vec::new(),
         stride: mcus.0 * h * 8,
+        size: mcus.0 * h * 8 * mcus.1 * v * 8,
+        blocks: Vec::new(),
+        rows: 0,
     });
-    Ok(Frame { kind: segment.marker - 0xC0, width, height, max_h, max_v, mcus, components: components.collect() })
+    Ok(Frame { progressive: segment.marker == 0xC2, width, height, max_h, max_v, mcus, components: components.collect() })
 }
 
 impl Tables {

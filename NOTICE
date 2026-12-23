@@ -14,8 +14,8 @@ crates/inflate follows the bit-by-bit Huffman decoding of zlib 1.3.1's contrib/p
 Copyright (C) 2002-2013 Mark Adler. It is rewritten in Rust and is not the original software.
 crates/jpeg is based in part on the work of the Independent JPEG Group. It follows libjpeg-turbo 2.1.5, IJG License,
 Copyright (C) 1991-2020 Thomas G. Lane, Guido Vollbeding, and others: the inverse DCT (jidctint.c), upsampling
-(jdsample.c, jdmainct.c), color (jdcolor.c, jdapimin.c), Huffman decoding (jdhuff.c, jutils.c), and the markers, scans
-and damaged data (jdmarker.c, jdinput.c). What wraps around in 16 bits follows its vector code
+(jdsample.c, jdmainct.c), color (jdcolor.c, jdapimin.c), Huffman decoding (jdhuff.c, jdphuff.c, jutils.c), and the
+markers, scans and damaged data (jdmarker.c, jdinput.c). What wraps around in 16 bits follows its vector code
 (simd/x86_64/jidctint-avx2.asm), zlib License. All of it is rewritten in Rust and changed, and is not the original
 software. The full README of the IJG with the terms is crates/jpeg/README.ijg.
 crates/html/src/references.rs has the named character references of the HTML standard
@@ -215,6 +215,9 @@ jdhuff.c
   Copyright (C) 1991-1997, Thomas G. Lane.
   Copyright (C) 2009-2011, 2016, 2018-2019, D. R. Commander.
   Copyright (C) 2018, Matthias Räncker.
+jdphuff.c
+  Copyright (C) 1995-1997, Thomas G. Lane.
+  Copyright (C) 2015-2016, 2018-2022, D. R. Commander.
 jutils.c
   Copyright (C) 1991-1996, Thomas G. Lane.
   Copyright (C) 2022, D. R. Commander.
