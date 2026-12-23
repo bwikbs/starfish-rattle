@@ -11,7 +11,7 @@ use super::used_line_height;
 use crate::Cx;
 use crate::absolute::relative_offset;
 use crate::block::Laid;
-use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, clips, is_flex, style_of};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 
 /// What a line of this style takes above its baseline, and below it. Above is the
@@ -122,12 +122,24 @@ impl Inlines {
         }
         word.inline = match &word.piece {
             // The font of a `<br>` does not count, as in Chrome.
-            Piece::Atom(..) | Piece::Break => self.around(word.style, cx),
-            Piece::Text(_) => self.find(word.style.node(), cx),
+            Piece::Atom(..) | Piece::Break(Some(_)) => self.around(word.style, cx),
+            Piece::Text(_) | Piece::Break(None) => self.find(word.style.node(), cx),
         };
         if let Piece::Text(text) = &word.piece {
             let style = style_of(cx.styled, word.style);
-            word.width = cx.m.measure(text, &FontQuery::of(&style));
+            let space = self.all[word.inline].space;
+            word.width = match text.as_str() {
+                // The stops are those of the block, with its `letter-spacing`.
+                "" => self.all[0].space,
+                text => cx.m.measure(text, &FontQuery::of(&style)),
+            };
+            if style.white_space.keeps_spaces() && style.white_space.wraps() {
+                let word_end = text.trim_end_matches(' ').len();
+                word.hang = match word_end {
+                    0 => f32::INFINITY,
+                    n => space * (text.len() - n) as f32,
+                };
+            }
         }
     }
 }
@@ -141,5 +153,7 @@ pub(super) fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &Styl
         laid.last
     };
     let d = tree.get(id).dimensions;
+    // What it cuts does not count (CSS 2.1 §10.8.1).
+    let baseline = baseline.filter(|_| is_flex(tree, id, styled) || !clips(tree, id, styled));
     baseline.map_or(d.margin_box().height, |b| d.margin.top + b)
 }

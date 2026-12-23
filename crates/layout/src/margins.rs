@@ -8,10 +8,11 @@ use starfish_style::{Clear, Float};
 
 use crate::Cx;
 use crate::block::{Given, box_size, share_margins};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, own_context};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, inline_edges, own_context, style_of};
 use crate::dimensions::{Dimensions, Rect};
 use crate::float::Adjoining;
 use crate::measure::TextMeasurer;
+use crate::text::makes_a_line;
 
 /// Margins that meet: they count as the largest one plus the most negative.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -121,7 +122,7 @@ fn leading_at<M: TextMeasurer>(
     let (left, right) = (d.content.x, d.content.x + d.content.width);
     for c in &tree.get(id).children {
         match tree.get(*c).level {
-            Level::Inline if takes_a_line(tree, *c, cx) => return lead,
+            Level::Inline if takes_a_line(tree, *c, inner.0.width, cx) => return lead,
             Level::Inline | Level::Positioned => continue,
             Level::Float => {
                 let (float, d) = least_size(tree, *c, inner, cx);
@@ -190,18 +191,21 @@ fn least_size<M: TextMeasurer>(
 }
 
 /// Whether the inline-level box `id` makes a line box: `inline::layout_inline`
-/// finds a word, an atomic box, a marker or a `<br>` in it.
-fn takes_a_line<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> bool {
+/// finds a word, an atomic box, a marker or a `<br>` in it, or an inline box that takes room (as in
+/// Chrome). `width` is that of the containing block.
+fn takes_a_line<M: TextMeasurer>(tree: &BoxTree, id: BoxId, width: f32, cx: &Cx<M>) -> bool {
     let b = tree.get(id);
     match b.kind {
-        BoxKind::TextRun => b
-            .text
-            .as_deref()
-            .is_some_and(|t: &str| !t.trim_matches(' ').is_empty()),
+        BoxKind::TextRun => {
+            let text = b.text.as_deref().unwrap_or_default();
+            makes_a_line(text, style_of(cx.styled, b.style).white_space)
+        }
         BoxKind::InlineBox => {
             let mut children = b.children.iter();
             cx.doc.tag_name(b.style.node()) == Some("br")
-                || children.any(|c| tree.get(*c).is_inline_level() && takes_a_line(tree, *c, cx))
+                || inline_edges(cx.styled, b, width) != [0.0; 2]
+                || children
+                    .any(|c| tree.get(*c).is_inline_level() && takes_a_line(tree, *c, width, cx))
         }
         BoxKind::InlineBlock | BoxKind::Image | BoxKind::Marker => true,
         _ => false,

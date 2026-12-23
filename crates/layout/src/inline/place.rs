@@ -144,8 +144,8 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         let inline = &self.inlines.all[word.inline];
         let baseline = self.cb.content.y + line.top;
         let x = start + word.x + inline.offset.0;
-        match std::mem::replace(&mut word.piece, Piece::Break) {
-            Piece::Break => None,
+        match std::mem::replace(&mut word.piece, Piece::Break(None)) {
+            Piece::Break(_) => None,
             Piece::Text(text) => {
                 let mut run = LayoutBox::new(BoxKind::TextRun, word.style);
                 run.text = Some(text);
@@ -156,7 +156,7 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
                     height: inline.ascent + inline.descent,
                 };
                 let next = next.map(|n| &self.run.words[n]);
-                if let Some(next) = next.filter(|n| !matches!(n.piece, Piece::Break))
+                if let Some(next) = next.filter(|n| !matches!(n.piece, Piece::Break(_)))
                     && let Some(space) = next.space_before
                 {
                     run.trail = next.space;
