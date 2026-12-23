@@ -101,6 +101,12 @@ impl Clips {
         *self.of_box.get(id.index())?
     }
 
+    /// The nearest box that cuts the joined borders of the table `id`: itself, if it is round.
+    pub fn of_lines(&self, id: BoxId) -> Option<BoxId> {
+        let is_round = self.cuts.get(&id.index()).is_some_and(|cut| cut.round.is_some());
+        if is_round { Some(id) } else { self.of(id) }
+    }
+
     /// The command for what `by` leaves, with all that cuts it.
     pub fn command(&self, by: Option<BoxId>) -> PaintCmd {
         let get = |id: BoxId| self.cuts.get(&id.index());

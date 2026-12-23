@@ -11,7 +11,7 @@ use starfish_style::{ComputedStyle, Display, LinearGradient, Rgba, StyledTree};
 
 use crate::clip::Clips;
 use crate::decoration::{Decorations, OVER_TEXT, UNDER_TEXT};
-use crate::effects::{content_corners, emit_box, emit_marker};
+use crate::effects::{content_corners, emit_box, emit_lines, emit_marker};
 use crate::font_of;
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
@@ -82,6 +82,12 @@ pub fn build_display_list(
         }
         Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
         Step::Close => out.push(PaintCmd::PopLayer),
+        Step::Lines(id) => {
+            let b = tree.get(id);
+            if is_visible(b) {
+                emit_lines(b, &mut out);
+            }
+        }
         Step::Picture(id) => {
             let b = tree.get(id);
             if let Some(style) = own_style(b, styled).filter(|s| s.visible) {

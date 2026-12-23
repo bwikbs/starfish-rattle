@@ -19,6 +19,8 @@ pub(crate) enum Step {
     /// The box itself, without its children. The opacity is that of the inline elements around a
     /// word or a marker; it is 1 for all other boxes.
     Paint(BoxId, f32),
+    /// The joined borders of a table.
+    Lines(BoxId),
     /// The picture of an `Image`, whose `Paint` is only its background and border.
     Picture(BoxId),
 }
@@ -28,8 +30,8 @@ pub(crate) enum Step {
 struct Group {
     id: BoxId,
     opacity: f32,
-    /// The blocks in the flow.
-    blocks: Vec<BoxId>,
+    /// The blocks in the flow. With `true`: the joined borders of this table, which are above the blocks in it.
+    blocks: Vec<(BoxId, bool)>,
     floats: Vec<Item>,
     /// The words, inline-blocks, images and flex items.
     inlines: Vec<Item>,
@@ -86,8 +88,8 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, clips: &
     let mut open = None;
     let mut f = |step: Step| match step {
         Step::Open(_) => open = Some(step),
-        Step::Paint(id, _) | Step::Picture(id) => {
-            let by = clips.of(id);
+        Step::Paint(id, _) | Step::Picture(id) | Step::Lines(id) => {
+            let by = if matches!(step, Step::Lines(_)) { clips.of_lines(id) } else { clips.of(id) };
             if by != clip {
                 clip = by;
                 f(Step::Clip(by));
@@ -118,8 +120,8 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, clips: &
                 group.put_rest(n, &mut todo);
             }
             Some(Item::Blocks(n)) => {
-                for id in std::mem::take(&mut groups[n].blocks) {
-                    f(Step::Paint(id, 1.0));
+                for (id, is_lines) in std::mem::take(&mut groups[n].blocks) {
+                    f(if is_lines { Step::Lines(id) } else { Step::Paint(id, 1.0) });
                 }
             }
         }
@@ -135,6 +137,8 @@ struct Spot {
     context: usize,
     /// Its parent is a flex container.
     is_item: bool,
+    /// Not the box, but its joined borders.
+    is_lines: bool,
 }
 
 /// Puts each box into the list that it is painted from, in document order, but for the blocks of `root`:
@@ -155,7 +159,14 @@ fn sort(
     push_children(&mut stack, tree.root(), b, own_style(b, styled), 0, 0);
     // For each of `Inlines::pictures` the last line with it, and its group there.
     let mut opened: Vec<Option<(BoxId, usize)>> = vec![None; inlines.pictures.len()];
-    while let Some(Spot { id, parent, mut group, mut context, is_item }) = stack.pop() {
+    while let Some(Spot { id, parent, mut group, mut context, is_item, is_lines }) = stack.pop() {
+        if is_lines {
+            match group {
+                0 if !has_below => f(Step::Lines(id)),
+                _ => groups[group].blocks.push((id, true)),
+            }
+            continue;
+        }
         let b = tree.get(id);
         let style = own_style(b, styled);
         let node = b.style.node();
@@ -199,7 +210,7 @@ fn sort(
             if b.kind != BoxKind::InlineBlock && b.level == Level::Block && !is_raised && !is_item {
                 match group {
                     0 if !has_below => f(Step::Paint(id, 1.0)),
-                    _ => groups[group].blocks.push(id),
+                    _ => groups[group].blocks.push((id, false)),
                 }
             } else {
                 let new = groups.len();
@@ -221,6 +232,9 @@ fn sort(
                 groups[group].inlines.push(Item::Picture(id));
             }
         }
+        if b.borders.as_ref().is_some_and(|borders| !borders.lines.is_empty()) {
+            stack.push(Spot { id, parent, group, context, is_item, is_lines: true });
+        }
         push_children(&mut stack, id, b, style, group, context);
     }
     groups
@@ -235,7 +249,7 @@ fn push_children(
     context: usize,
 ) {
     let is_item = style.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex));
-    stack.extend(b.children.iter().rev().map(|&id| Spot { id, parent, group, context, is_item }));
+    stack.extend(b.children.iter().rev().map(|&id| Spot { id, parent, group, context, is_item, is_lines: false }));
 }
 
 /// The style of the element that `b` is the box of. A line, an anonymous block, a word and a marker
@@ -339,6 +353,7 @@ mod tests {
             Step::Clip(_) => panic!("nothing cuts"),
             Step::Open(opacity) => out.push(format!("({opacity}")),
             Step::Close => out.push(")".to_string()),
+            Step::Lines(_) => out.push("lines".to_string()),
             Step::Picture(id) => {
                 out.push(format!("img{}", doc.get_attribute(tree.get(id).style.node(), "id").unwrap()));
             }
@@ -362,6 +377,17 @@ mod tests {
         let html = "<div id=a>one<i id=f style='float:left'>two</i> <i id=i class=b>three</i></div>\
                     <div id=b>four<div id=c></div></div>";
         assert_eq!(order(html, ""), "#a #b #c #f two one #i three four");
+    }
+
+    #[test]
+    fn joined_borders_are_above_the_blocks_of_the_table() {
+        let html = "<table id=t><tr id=r><td id=c>one<div id=d></div><p id=f style='float:left'></p>\
+                    <div id=p class=r></div></table><div id=e></div>";
+        let css = "table{border-collapse:collapse} td{border:1px solid}";
+        assert_eq!(order(html, css).replace("? ", ""), "#t #r #c #d lines #e #f one #p");
+        // Those of a group of its own are in it.
+        assert_eq!(order(html, &format!("{css} #t{{opacity:.5}}")).replace("? ", ""), "#e (0.5 #t #r #c #d lines #f one #p )");
+        assert_eq!(order(html, "table{border-collapse:collapse}").contains("lines"), false);
     }
 
     #[test]
