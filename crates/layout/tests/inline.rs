@@ -45,6 +45,7 @@ impl TextMeasurer for Fixed {
             ascent: font.size,
             descent: font.size / 4.0,
             line_gap: 0.0,
+            x_height: 0.0,
         }
     }
 }
@@ -1127,6 +1128,7 @@ fn used_line_height_of_each_kind() {
         ascent: 15.0,
         descent: 4.0,
         line_gap: 1.0,
+        x_height: 8.0,
     };
     let mut style = ComputedStyle::initial();
     assert_eq!(used_line_height(&style, &lm), 20.0);

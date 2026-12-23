@@ -28,7 +28,7 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
             out.push(PaintCmd::FillRect { rect: border_box, color });
         } else if color.a != 0 {
             // Under an opaque border it would show along the outer edge.
-            let is_covered = style.border_color.a == 255;
+            let is_covered = style.border_color[0].a == 255;
             let (rect, corners) = if is_covered { (inner, inner_corners) } else { (outer, corners) };
             out.push(PaintCmd::FillRound { rect, corners, color });
         }
@@ -39,9 +39,9 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
         }
     }
 
-    let color = style.border_color;
+    let color = style.border_color[0];
     let is_wide = [edges.top, edges.right, edges.bottom, edges.left].iter().any(|w| *w > 0.0);
-    if style.border_style != BorderStyle::Solid || color.a == 0 || !is_wide {
+    if style.border_style[0] != BorderStyle::Solid || color.a == 0 || !is_wide {
         return;
     }
     if corners.is_square() {
@@ -58,6 +58,7 @@ fn used_corners(radii: &[Length; 4], of: &Rect, r: &Rect) -> Corners {
         radii.map(|radius| match radius {
             Length::Px(v) => v,
             Length::Percent(v) => v / 100.0 * side,
+            Length::Calc { percent, px } => (percent / 100.0 * side + px).max(0.0),
             Length::Auto => 0.0,
         })
     };
@@ -168,6 +169,10 @@ mod tests {
         let of = |v: f32| [v, 50.0, 0.0, 0.0];
         assert_eq!(corners("150px 50px 0 0"), ('R', all, Corners { x: of(150.0), y: of(150.0) }.scaled(1.0 / 3.0)));
         assert_eq!(corners("0"), ('F', all, round(0.0)));
+        let calc = Length::Calc { percent: 50.0, px: -30.0 };
+        let radii = [calc, Length::Px(0.0), Length::Px(0.0), Length::Px(0.0)];
+        let sum = Corners { x: [20.0, 0.0, 0.0, 0.0], y: [0.0; 4] };
+        assert_eq!(used_corners(&radii, &all, &all), sum);
         // A box without a size has no round corners.
         let empty = shapes("width:0;height:50px;background:red;border-radius:50%");
         assert_eq!(empty, [('F', rect(0.0, 0.0, 0.0, 50.0), round(0.0))]);

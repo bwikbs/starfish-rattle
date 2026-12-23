@@ -325,9 +325,9 @@ impl Line {
     fn shift(&self, align: TextAlign) -> f32 {
         let slack = (self.avail - self.width).max(0.0);
         match align {
-            TextAlign::Right => slack,
-            TextAlign::Center => slack / 2.0,
-            TextAlign::Left | TextAlign::Justify => 0.0,
+            TextAlign::Right | TextAlign::RightBlocks => slack,
+            TextAlign::Center | TextAlign::CenterBlocks => slack / 2.0,
+            TextAlign::Left | TextAlign::Justify | TextAlign::LeftBlocks => 0.0,
         }
     }
 }
@@ -968,7 +968,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         }
         let is_inline = matches!(
             style_of(self.cx.styled, b.style).display,
-            Display::Inline | Display::InlineBlock | Display::InlineFlex
+            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable
         );
         let (x, down) = if is_inline {
             (start + x, 0.0)
@@ -1118,8 +1118,7 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
                 None => replaced_size(&style, natural, None, cb_height),
             };
             // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
-            let of_the_box = |l: Length| matches!(l, Length::Percent(_));
-            let gives_way = of_the_box(style.width) || of_the_box(style.max_width);
+            let gives_way = style.width.has_percent() || style.max_width.has_percent();
             let min = if gives_way {
                 width_limits(&style, None, pb).min
             } else {

@@ -6,13 +6,22 @@ use std::rc::Rc;
 pub use starfish_css::Rgba;
 
 /// Computed length for box-model sizing/spacing. `em`/`rem` are resolved to
-/// `Px` at compute time, so only these three variants survive.
+/// `Px` at compute time, so only these variants survive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Px(f32),
     /// `50%` → `Percent(50.0)`; resolved against the containing block by layout.
     Percent(f32),
     Auto,
+    /// The sum of `percent` % and `px`. With only one of them it is a `Px` or a `Percent`.
+    Calc { percent: f32, px: f32 },
+}
+
+impl Length {
+    /// Whether it needs something to be a percentage of: `Percent` or `Calc`.
+    pub fn has_percent(self) -> bool {
+        matches!(self, Length::Percent(_) | Length::Calc { .. })
+    }
 }
 
 /// As specified: layout makes a float or an absolutely positioned box a block (CSS 2.1 §9.7).
@@ -24,6 +33,16 @@ pub enum Display {
     Flex,
     InlineFlex,
     None,
+    Table,
+    InlineTable,
+    TableCaption,
+    TableHeaderGroup,
+    TableRowGroup,
+    TableFooterGroup,
+    TableRow,
+    TableCell,
+    TableColumnGroup,
+    TableColumn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,12 +210,103 @@ pub enum BorderStyle {
     Solid,
 }
 
+/// The last three are of `<center>` and `align`, `-webkit-center` and so on in Chrome: text goes where it
+/// does with the first three, and so do blocks that leave room and have no `auto` margin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
     Left,
     Right,
     Center,
     Justify,
+    LeftBlocks,
+    RightBlocks,
+    CenterBlocks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    Nowrap,
+    Pre,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    pub fn keeps_spaces(self) -> bool {
+        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+    }
+
+    pub fn keeps_newlines(self) -> bool {
+        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+    }
+
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::Nowrap | WhiteSpace::Pre)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowWrap {
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    Length(Length),
+}
+
+/// `Hidden` is all that is not `visible`, in either axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+}
+
+/// The `--name` values of an element: its own, and those it inherits along `around`.
+#[derive(Debug, PartialEq)]
+pub struct CustomProps {
+    /// By name. `None` is a value that is not there, such as a `var()` without one.
+    own: Vec<(String, Option<String>)>,
+    around: Option<Rc<CustomProps>>,
+}
+
+impl CustomProps {
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let mut props = Some(self);
+        while let Some(p) = props {
+            if let Ok(i) = p.own.binary_search_by(|(n, _)| n.as_str().cmp(name)) {
+                return p.own[i].1.as_deref();
+            }
+            props = p.around.as_deref();
+        }
+        None
+    }
 }
 
 /// `font-weight`, normalized to a numeric weight. `normal`→400, `bold`→700.
@@ -264,13 +374,13 @@ pub struct ComputedStyle {
     pub padding_bottom: Length,
     pub padding_left: Length,
 
-    // border (TRBL widths + one shared style + one shared color)
+    // border (TRBL)
     pub border_top_width: f32,
     pub border_right_width: f32,
     pub border_bottom_width: f32,
     pub border_left_width: f32,
-    pub border_style: BorderStyle,
-    pub border_color: Rgba,
+    pub border_style: [BorderStyle; 4],
+    pub border_color: [Rgba; 4],
 
     // color / background
     pub color: Rgba,
@@ -296,6 +406,28 @@ pub struct ComputedStyle {
     /// first.
     pub decorations: Option<Rc<Vec<Decoration>>>,
     pub list_style_type: ListStyleType,
+    /// `oblique` too.
+    pub italic: bool,
+    /// Not with `collapse` either.
+    pub visible: bool,
+    pub white_space: WhiteSpace,
+    pub text_transform: TextTransform,
+    pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
+    /// In px, 0 is `normal`.
+    pub letter_spacing: f32,
+    pub text_indent: Length,
+    pub border_collapse: bool,
+    /// Across and down.
+    pub border_spacing: [f32; 2],
+    pub custom: Option<Rc<CustomProps>>,
+
+    // the rest, not inherited
+    pub vertical_align: VerticalAlign,
+    /// `None` is `auto`.
+    pub z_index: Option<i32>,
+    pub overflow: Overflow,
+    pub table_fixed: bool,
 }
 
 const TRANSPARENT: Rgba = Rgba {
@@ -352,8 +484,8 @@ impl ComputedStyle {
             border_right_width: 0.0,
             border_bottom_width: 0.0,
             border_left_width: 0.0,
-            border_style: BorderStyle::None,
-            border_color: BLACK, // currentColor = initial color
+            border_style: [BorderStyle::None; 4],
+            border_color: [BLACK; 4], // currentColor = initial color
             color: BLACK,
             background_color: TRANSPARENT,
             background_image: None,
@@ -368,6 +500,21 @@ impl ComputedStyle {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            italic: false,
+            visible: true,
+            white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            letter_spacing: 0.0,
+            text_indent: Length::Px(0.0),
+            border_collapse: false,
+            border_spacing: [0.0; 2],
+            custom: None,
+            vertical_align: VerticalAlign::Baseline,
+            z_index: None,
+            overflow: Overflow::Visible,
+            table_fixed: false,
         }
     }
 
@@ -384,6 +531,17 @@ impl ComputedStyle {
         child.font_family = Rc::clone(&self.font_family);
         child.list_style_type = self.list_style_type;
         child.decorations = self.decorations.clone();
+        child.italic = self.italic;
+        child.visible = self.visible;
+        child.white_space = self.white_space;
+        child.text_transform = self.text_transform;
+        child.word_break = self.word_break;
+        child.overflow_wrap = self.overflow_wrap;
+        child.letter_spacing = self.letter_spacing;
+        child.text_indent = self.text_indent;
+        child.border_collapse = self.border_collapse;
+        child.border_spacing = self.border_spacing;
+        child.custom = self.custom.clone();
         child
     }
 }
@@ -434,8 +592,8 @@ mod tests {
             border_right_width: 0.0,
             border_bottom_width: 0.0,
             border_left_width: 0.0,
-            border_style: BorderStyle::None,
-            border_color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            border_style: [BorderStyle::None; 4],
+            border_color: [Rgba { r: 0, g: 0, b: 0, a: 255 }; 4],
             color: Rgba { r: 0, g: 0, b: 0, a: 255 },
             background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
             background_image: None,
@@ -450,8 +608,70 @@ mod tests {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            italic: false,
+            visible: true,
+            white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            letter_spacing: 0.0,
+            text_indent: Length::Px(0.0),
+            border_collapse: false,
+            border_spacing: [0.0; 2],
+            custom: None,
+            vertical_align: VerticalAlign::Baseline,
+            z_index: None,
+            overflow: Overflow::Visible,
+            table_fixed: false,
         };
         assert_eq!(ComputedStyle::initial(), want);
+    }
+
+    /// Those of M2B, of which the parser reads none yet.
+    #[test]
+    fn what_a_child_has_of_the_new_fields() {
+        let mut parent = ComputedStyle::initial();
+        let (length, custom) = (Length::Calc { percent: 1.0, px: 2.0 }, CustomProps { own: Vec::new(), around: None });
+        parent.italic = true;
+        parent.visible = false;
+        parent.white_space = WhiteSpace::Pre;
+        parent.text_transform = TextTransform::Uppercase;
+        parent.word_break = WordBreak::KeepAll;
+        parent.overflow_wrap = OverflowWrap::Anywhere;
+        parent.letter_spacing = 1.0;
+        parent.text_indent = length;
+        parent.border_collapse = true;
+        parent.border_spacing = [1.0, 2.0];
+        parent.custom = Some(Rc::new(custom));
+        let want = parent.clone();
+        parent.vertical_align = VerticalAlign::Length(length);
+        parent.z_index = Some(1);
+        parent.overflow = Overflow::Hidden;
+        parent.table_fixed = true;
+        assert_eq!(parent.inherit_from(), want);
+    }
+
+    #[test]
+    fn white_space_words() {
+        use WhiteSpace::*;
+        let of = |w: WhiteSpace| (w.keeps_spaces(), w.keeps_newlines(), w.wraps());
+        assert_eq!([Normal, Nowrap, Pre, PreWrap, PreLine].map(of), [
+            (false, false, true),
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
+            (false, true, true),
+        ]);
+    }
+
+    #[test]
+    fn custom_properties_hide_those_around() {
+        let own = |all: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+            all.iter().map(|(n, v)| (n.to_string(), v.map(|v| v.to_string()))).collect()
+        };
+        let around = CustomProps { own: own(&[("--a", Some("1")), ("--b", Some("2")), ("--c", Some("3"))]), around: None };
+        let p = CustomProps { own: own(&[("--b", None), ("--c", Some("4"))]), around: Some(Rc::new(around)) };
+        assert_eq!(["--a", "--b", "--c", "--d"].map(|n| p.get(n)), [Some("1"), None, Some("4"), None]);
     }
 
     /// The rest is in `exactly_the_inherited_properties_inherit`.

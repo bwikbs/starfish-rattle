@@ -155,7 +155,7 @@ const MAX_DECORATIONS: usize = 32;
 fn finish_decorations(style: &mut ComputedStyle, in_flex: bool) {
     if style.float != Float::None
         || matches!(style.position, Position::Absolute | Position::Fixed)
-        || (!in_flex && matches!(style.display, Display::InlineBlock | Display::InlineFlex))
+        || (!in_flex && matches!(style.display, Display::InlineBlock | Display::InlineFlex | Display::InlineTable))
     {
         style.decorations = None;
     }
@@ -177,15 +177,17 @@ fn line_width(px: f32) -> f32 {
 /// A border color not set is currentColor. A border whose style is `none` or
 /// `hidden` has a computed width of 0.
 fn finish_borders(style: &mut ComputedStyle, border_color: Option<Rgba>) {
-    style.border_color = border_color.unwrap_or(style.color);
-    let shown = style.border_style != BorderStyle::None;
-    for width in [
+    style.border_color = [border_color.unwrap_or(style.color); 4];
+    for (width, line) in [
         &mut style.border_top_width,
         &mut style.border_right_width,
         &mut style.border_bottom_width,
         &mut style.border_left_width,
-    ] {
-        *width = if shown { line_width(*width) } else { 0.0 };
+    ]
+    .into_iter()
+    .zip(style.border_style)
+    {
+        *width = if line == BorderStyle::None { 0.0 } else { line_width(*width) };
     }
 }
 
@@ -217,8 +219,19 @@ mod tests {
         style.text_decoration_line = TextDecorationLine::UNDERLINE;
         style.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other });
         finish(&mut style, None, &Pending { shadow_is_current_color: true }, false);
-        assert_eq!(style.border_color, color);
+        assert_eq!(style.border_color, [color; 4]);
         assert_eq!(style.box_shadow.map(|s| s.color), Some(color));
-        assert_eq!(style.decorations.map(|d| d[0].color), Some(color));
+        assert_eq!(style.decorations.as_ref().map(|d| d[0].color), Some(color));
+
+        // The decorations of the box around an atomic inline stay outside, but not of a flex item.
+        for (display, in_flex, count) in [
+            (Display::InlineTable, false, 0),
+            (Display::InlineTable, true, 1),
+            (Display::Table, false, 1),
+        ] {
+            let mut style = ComputedStyle { text_decoration_line: TextDecorationLine::NONE, display, ..style.clone() };
+            finish(&mut style, None, &Pending::default(), in_flex);
+            assert_eq!(style.decorations.map_or(0, |d| d.len()), count, "{display:?} {in_flex}");
+        }
     }
 }

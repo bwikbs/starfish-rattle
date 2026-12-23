@@ -526,6 +526,8 @@ fn stop_places(stops: &[GradientStop], length: f32) -> Vec<f32> {
             Some(Length::Percent(v)) => v / 100.0,
             Some(Length::Px(v)) if length > 0.0 => v / length,
             Some(Length::Px(_)) => 0.0,
+            Some(Length::Calc { percent, px }) if length > 0.0 => percent / 100.0 + px / length,
+            Some(Length::Calc { percent, .. }) => percent / 100.0,
             _ if i == 0 => 0.0,
             _ if i + 1 == stops.len() => 1.0,
             _ => continue,
@@ -825,13 +827,16 @@ mod tests {
 
     #[test]
     fn stops_are_in_order_and_evenly_apart() {
-        use Length::{Percent, Px};
+        use Length::{Calc, Percent, Px};
         let places = |pos: &[Option<Length>], length: f32| {
             stop_places(&pos.iter().map(|&pos| GradientStop { color: RED, pos }).collect::<Vec<_>>(), length)
         };
         assert_eq!(places(&[None, None, None], 200.0), [0.0, 0.5, 1.0]);
         assert_eq!(places(&[None, Some(Px(50.0)), None, None, Some(Percent(100.0))], 200.0), [0.0, 0.25, 0.5, 0.75, 1.0]);
         assert_eq!(places(&[Some(Percent(50.0)), Some(Percent(20.0)), None], 200.0), [0.5, 0.5, 1.0]);
+        let calc = Some(Calc { percent: 25.0, px: 50.0 });
+        assert_eq!(places(&[calc, calc], 200.0), [0.5, 0.5]);
+        assert_eq!(places(&[calc, calc], 0.0), [0.25, 0.25]);
         assert_eq!(places(&[Some(Percent(150.0)), None, None], 200.0), [1.5, 1.5, 1.5]);
         assert_eq!(places(&[Some(Px(-50.0)), Some(Px(5.0))], 0.0), [0.0, 0.0]);
     }

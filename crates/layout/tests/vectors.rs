@@ -34,6 +34,7 @@ impl TextMeasurer for Recorded {
             ascent,
             descent,
             line_gap: 0.0,
+            x_height: 0.0,
         }
     }
 }

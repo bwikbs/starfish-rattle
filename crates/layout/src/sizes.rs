@@ -10,6 +10,7 @@ pub(crate) fn resolve(len: Length, basis: f32) -> Option<f32> {
     match len {
         Length::Px(v) => Some(v),
         Length::Percent(p) => Some(p / 100.0 * basis),
+        Length::Calc { percent, px } => Some(basis * percent / 100.0 + px),
         Length::Auto => None,
     }
 }
@@ -22,7 +23,7 @@ pub(crate) fn resolve_or_zero(len: Length, basis: f32) -> f32 {
 /// Resolve a `Length` against a size that may not be known: a percentage of it is then `None`.
 pub(crate) fn resolve_if_known(len: Length, basis: Option<f32>) -> Option<f32> {
     match (len, basis) {
-        (Length::Percent(_), None) => None,
+        (len, None) if len.has_percent() => None,
         (len, basis) => resolve(len, basis.unwrap_or(0.0)),
     }
 }
@@ -31,12 +32,14 @@ pub(crate) fn resolve_if_known(len: Length, basis: Option<f32>) -> Option<f32> {
 /// percentages are of, too). `auto` margins are 0, and so is `content`.
 pub(crate) fn edges(style: &ComputedStyle, cb_width: f32) -> Dimensions {
     let of = |l: Length| resolve_or_zero(l, cb_width);
+    // A sum can be negative where neither of the two is allowed to.
+    let padding = |l: Length| of(l).max(0.0);
     Dimensions {
         padding: EdgeSizes {
-            top: of(style.padding_top),
-            right: of(style.padding_right),
-            bottom: of(style.padding_bottom),
-            left: of(style.padding_left),
+            top: padding(style.padding_top),
+            right: padding(style.padding_right),
+            bottom: padding(style.padding_bottom),
+            left: padding(style.padding_left),
         },
         border: EdgeSizes {
             top: style.border_top_width,
@@ -124,7 +127,7 @@ mod tests {
     #[test]
     fn limits_of_the_content_box() {
         use BoxSizing::{BorderBox, ContentBox};
-        use Length::{Auto, Percent, Px};
+        use Length::{Auto, Calc, Percent, Px};
         let inf = f32::INFINITY;
         // `size`, `min` and `max` of a box with 30 px of padding and border in one 200 px long.
         for (sizing, lengths, known, unknown) in [
@@ -162,6 +165,12 @@ mod tests {
                 BorderBox,
                 [Percent(50.0), Percent(10.0), Percent(75.0)],
                 (Some(70.0), 0.0, 120.0),
+                (None, 0.0, inf),
+            ),
+            (
+                ContentBox,
+                [(50.0, 5.0), (10.0, -30.0), (75.0, -10.0)].map(|(percent, px)| Calc { percent, px }),
+                (Some(105.0), 0.0, 140.0),
                 (None, 0.0, inf),
             ),
             (
@@ -229,9 +238,13 @@ mod tests {
         style.margin_left = Length::Auto;
         style.padding_bottom = Length::Percent(5.0);
         style.border_right_width = 3.0;
+        style.margin_bottom = Length::Calc { percent: 10.0, px: -50.0 };
+        style.padding_top = Length::Calc { percent: 10.0, px: -50.0 };
+        style.padding_left = Length::Calc { percent: 10.0, px: 1.0 };
         let d = edges(&style, 200.0);
         assert_eq!((d.margin.top, d.margin.left), (20.0, 0.0));
         assert_eq!((d.padding.bottom, d.border.right), (10.0, 3.0));
+        assert_eq!((d.margin.bottom, d.padding.top, d.padding.left), (-30.0, 0.0, 21.0));
         assert_eq!(d.content, crate::Rect::default());
     }
 }
