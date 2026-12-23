@@ -829,6 +829,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
+- PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
 - JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)와 공개된 알고리즘 설명으로 쓰고 libjpeg의 코드를 옮기지 않는다. 옮기게 되면 `NOTICE`에 IJG 고지를 넣는다.
 
@@ -969,7 +970,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **PNG** (약 700줄) — PNG 디코더
 - 소유: `crates/png/**`
 - 의존: INFLATE, TOOL(벡터)
-- 내용: 3.7절
+- 내용: 3.7절. `IDAT`는 `2 * 기대한 바이트 수 + 64 KiB`쯤에서 그만 읽는다. 출력이 없는 블록만 이어지면 `limit`이 막지 못해 64 MiB에 5~6초가 든다
 - 새 테스트: 색 유형과 깊이의 유효한 조합 15가지 × 인터레이스 여부, 필터 0~4, `tRNS` 세 종류, 나뉜 `IDAT`, 자기가 만든 파일(`encode_rgba8`)의 왕복, 6.3절의 깨진 파일
 - 확인: `cargo test -p starfish_png`; `tool/rattle.sh test png`
 

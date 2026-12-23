@@ -215,6 +215,37 @@ fn every_distance_symbol_up_to_32768() {
 }
 
 #[test]
+fn the_longest_symbol_pair_at_the_end_of_the_input() {
+    // The codes are 0, 10, 110 and so on. The length 284 and the distance 29 have the last ones, of 15 bits.
+    let mut literals = lengths(285, &[(256, 1), (65, 2), (284, 15)]);
+    let mut distances = lengths(30, &[(29, 15)]);
+    for i in 0..13 {
+        literals[i] = i as u8 + 3;
+    }
+    for i in 0..15 {
+        distances[i] = i as u8 + 1;
+    }
+    // The literals move the pair to different places in the reader's buffer.
+    for before in 0..32 {
+        let mut data = noise(32_768, 7);
+        let mut w = Writer::new();
+        w.stored(false, &data);
+        w.codes(&literals, &distances);
+        for _ in 0..before {
+            w.code(2, 2);
+            data.push(65);
+        }
+        w.code(0x7FFF, 15);
+        w.put(30, 5);
+        w.code(0x7FFF, 15);
+        w.put(8191, 13);
+        repeat(&mut data, 257, 32_768);
+        w.code(0, 1);
+        assert!(w.end(usize::MAX) == (data, End::Done), "after {before} literals");
+    }
+}
+
+#[test]
 fn a_copy_from_before_the_start_is_invalid() {
     for (there, distance) in [(0, 1), (5, 6), (32_767, 32_768)] {
         let data = noise(there, 5);
@@ -386,11 +417,16 @@ fn repeated_code_lengths() {
     beyond.put(0, 32);
     assert_eq!(beyond.end(usize::MAX), (data, End::Invalid));
 
-    // There is nothing before the first length to repeat.
+    // There is nothing before the first length to repeat. If that meant 3 zeros, the rest would be a valid block.
     let mut w = Writer::new();
     w.dynamic(257, 1, &code_lengths);
     w.code(2, 2);
-    w.bytes.extend_from_slice(&[0; 80]);
+    w.put(0, 2);
+    zeros(&mut w, 138);
+    zeros(&mut w, 115);
+    w.code(1, 2);
+    w.code(1, 2);
+    w.code(0, 1);
     assert_eq!(w.end(usize::MAX), (vec![], End::Invalid));
 }
 
@@ -430,7 +466,7 @@ fn a_megabyte_that_would_become_a_gigabyte() {
         assert_eq!((got.data.len(), got.end), (limit, End::Full));
         assert!(got.data.iter().all(|&byte| byte == 65));
         // It read no more than it needed and did not allocate for the rest.
-        assert!(got.used < 2000 && got.data.capacity() <= 2 * limit + 64);
+        assert!(got.used < 2000 && got.data.capacity() <= limit);
     }
 }
 

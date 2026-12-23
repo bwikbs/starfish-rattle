@@ -87,6 +87,7 @@ impl Huffman {
     }
 
     /// Goes through the lengths, since the codes of each length are consecutive numbers.
+    /// This is the method of `decode` in zlib's contrib/puff/puff.c, Copyright (C) 2002-2013 Mark Adler (see NOTICE).
     fn decode_slowly(&self, bits: &mut Bits) -> Result<u16, End> {
         // The first code of a length, the index of its symbol, and the bits read so far.
         let (mut first, mut index, mut code) = (0_u32, 0_u32, 0_u32);

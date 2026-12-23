@@ -86,6 +86,7 @@ fn stored(bits: &mut Bits, out: &mut Vec<u8>, limit: usize) -> Result<(), End> {
     let len = len as usize;
     let available = len.min(bits.input.len() - start);
     let n = available.min(limit - out.len());
+    reserve(out, n, limit);
     out.extend_from_slice(&bits.input[start..start + n]);
     bits.jump(start + n);
     if n == len {
@@ -168,6 +169,8 @@ fn compressed(
     distances: &Huffman,
 ) -> Result<(), End> {
     loop {
+        // The longest copy.
+        reserve(out, 258, limit);
         bits.refill();
         let symbol = literals.decode(bits)? as usize;
         if symbol < 256 {
@@ -194,6 +197,13 @@ fn compressed(
         if len > room {
             return Err(End::Full);
         }
+    }
+}
+
+/// Makes room for `n` more bytes or as many as `limit` allows. Growing to twice the size keeps that rare.
+fn reserve(out: &mut Vec<u8>, n: usize, limit: usize) {
+    if out.capacity() - out.len() < n {
+        out.reserve_exact(out.len().max(n).min(limit - out.len()));
     }
 }
 
