@@ -31,15 +31,15 @@ pub enum BoxKind {
     /// Block container or flex container. Its children are `Level::Block` or `LineBox`es, and
     /// either can have `Float` and `Positioned` boxes among them.
     BlockContainer,
-    /// A `display: inline` element. Layout flattens it into lines, so none is
-    /// left in a laid-out tree.
+    /// A `display: inline` element. Layout flattens it into lines. There one with something to paint
+    /// has a box on each line, without children, right before the first word in it.
     InlineBox,
     /// Synthesized block wrapping a run of inline-level siblings.
     AnonymousBlock,
     /// A run of text. After layout: one word, child of a `LineBox`.
     TextRun,
     /// One line produced by inline layout. Its children are the `Marker` (first), `TextRun`s,
-    /// `InlineBlock`s and `Image`s, and the `Float`s and `Positioned` boxes met on it.
+    /// `InlineBox`es, `InlineBlock`s and `Image`s, and the `Float`s and `Positioned` boxes met on it.
     LineBox,
     /// `inline-block` or `inline-flex`.
     InlineBlock,
@@ -192,6 +192,8 @@ pub struct BoxTree {
     pub(crate) memo: Vec<Memo>,
     /// `page_bottom`, once laid out.
     pub(crate) page_height: f32,
+    /// How many `InlineBox`es layout made.
+    pub(crate) fragments: usize,
     /// The `<body>`, if its `overflow` is that of the viewport, as the root has none (CSS Overflow 3
     /// §3.3).
     body: Option<BoxId>,
@@ -204,6 +206,7 @@ impl BoxTree {
             root: BoxId(0),
             memo: Vec::new(),
             page_height: 0.0,
+            fragments: 0,
             body: None,
         }
     }
