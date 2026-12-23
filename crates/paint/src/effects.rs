@@ -260,8 +260,9 @@ mod tests {
         // The box is (5.4, 10.52) to (25.7, 19.52).
         let whole = rect(5.0, 11.0, 21.0, 9.0);
         assert_eq!(at("red"), [('S', whole, round(4.0)), ('R', whole, round(4.0))]);
-        // As in M1, the raster rounds what is only a rect.
-        assert_eq!(at("red;border-radius:0")[1], ('F', rect(5.4, 10.52, 20.3, 9.0), round(0.0)));
+        // As in M1, the raster rounds what is only a rect. Layout cut it to 1/64 px.
+        let cut = rect(5.390625, 10.515625, 20.296875, 9.0);
+        assert_eq!(at("red;border-radius:0")[1], ('F', cut, round(0.0)));
         assert_eq!(at("linear-gradient(red,blue);border-radius:0")[1], ('G', whole, round(0.0)));
     }
 

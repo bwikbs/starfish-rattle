@@ -1,7 +1,8 @@
 #!/bin/bash
 # tool/gate-m2.sh [NAME..]
 # Draws pages of m2-pages.txt (default: all) and checks each picture against its golden, by the criterion in that file,
-# and each display list against starfish-rs's. A page passes with both, each within $TEST_SECONDS (60).
+# and each display list against its vector, and for a page with `cut` also whether it is near starfish-rs's. A page
+# passes with all of them, each within $TEST_SECONDS (60).
 # It builds with cargo, or takes the program $STARFISH. What failed is left in out/gate-m2: NAME.png, NAME.ppm (the
 # differing pixels in red) and NAME-display.txt.
 # Exit code: 0 all pass, 1 some fail, 2 bad arguments or no page to draw.
@@ -37,7 +38,7 @@ check() {
   shift 4
   # M1's page has its files where M1 put them.
   [ "$name" != demo ] || golden=tests/golden/demo.png vector=tests/vectors/demo-display.txt
-  [ "$from" = ref ] || vector=
+  [ "$from" != chrome ] || vector=
   [ -s "$golden" ] || { echo "  there is no $golden"; return 0; }
   [ -z "$vector" ] || [ -s "$vector" ] || { echo "  there is no $vector"; return 0; }
 
@@ -50,8 +51,15 @@ check() {
   run dump display "$html" --width "$width" || return 0
   mv "$out/stdout" "$out/$name-display.txt"
   if ! diff <(grep -v '^#' "$vector") <(grep -v '^#' "$out/$name-display.txt") > "$out/log"; then
-    echo "  display list: $(grep -c '^[<>]' "$out/log") lines differ (< starfish-rs, > ours); the first are"
+    echo "  display list: $(grep -c '^[<>]' "$out/log") lines differ (< the vector, > ours); the first are"
     grep '^[<>]' "$out/log" | head -n 4 | cut -c 1-160 | sed 's/^/    /'
+  fi
+  [[ $from = cut* ]] || return 0
+  local near=0.0625
+  [ "$from" = cut ] || near=${from#cut=}
+  if ! python3 tool/near-display.py "${vector%-display.txt}-ref.txt" "$out/$name-display.txt" "$near" > "$out/log" 2>&1; then
+    echo "  display list: it is not within $near px of starfish-rs's; the first lines are"
+    cut -c 1-160 "$out/log" | sed 's/^/    /'
   fi
 }
 

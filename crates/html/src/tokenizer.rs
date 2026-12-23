@@ -51,6 +51,8 @@ pub struct Tokenizer<'a> {
     pub(crate) in_svg: bool,
     /// Whether the innermost open element is one of SVG, which has `<![CDATA[..]]>`.
     pub(crate) has_cdata: bool,
+    /// Whether the last doctype asks for quirks mode.
+    pub(crate) quirks: bool,
 }
 
 /// Drop every attribute whose name an earlier one has.
@@ -69,6 +71,64 @@ fn no_nul(c: char) -> char {
     }
 }
 
+/// Whether a doctype with this after its name is one of quirks mode (HTML 13.2.6.4.1).
+// shortcut: the standard lists each old public identifier; these are what the ids of each group begin
+// with, so an id that was never in use may count too.
+fn asks_for_quirks(rest: &str) -> bool {
+    const OLD: &[&str] = &[
+        "-//ietf//dtd html",
+        "-//w3c//dtd html 3",
+        "-//w3c//dtd html 4.0 ",
+        "-//w3c//dtd html experimental",
+        "-//w3c//dtd w3 html//",
+        "-//w3o//dtd w3 html",
+        "-/w3c/dtd html 4.0 transitional/en",
+        "-//microsoft//dtd internet explorer",
+        "-//netscape comm. corp.//dtd",
+        "-//o'reilly and associates//dtd html",
+        "-//softquad",
+        "-//sq//dtd html 2.0",
+        "-//sun microsystems corp.//dtd hotjava",
+        "-//webtechs//dtd mozilla html",
+        "-//spyglass//dtd html",
+        "-//metrius//dtd",
+        "-//as//dtd html",
+        "-//advasoft ltd//dtd html",
+        "+//silmaril//dtd html",
+    ];
+    let quoted = |s: &str| {
+        let quote = s.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (id, rest) = s[1..].split_once(quote)?;
+        Some((id.to_ascii_lowercase(), rest.trim().to_string()))
+    };
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    let (word, ids) = (
+        rest.get(..6).unwrap_or(""),
+        rest.get(6..).unwrap_or("").trim(),
+    );
+    if word.eq_ignore_ascii_case("system") {
+        return quoted(ids).is_none_or(|(id, _)| id == IBM);
+    }
+    let Some((public, rest)) = quoted(ids).filter(|_| word.eq_ignore_ascii_case("public")) else {
+        return true;
+    };
+    let system = quoted(&rest);
+    let old = public == "html" || OLD.iter().any(|old| public.starts_with(old));
+    let loose = [
+        "-//w3c//dtd html 4.01 frameset//",
+        "-//w3c//dtd html 4.01 transitional//",
+    ];
+    match system {
+        Some((id, _)) => old || id == IBM,
+        None => old || !rest.is_empty() || loose.iter().any(|id| public.starts_with(id)),
+    }
+}
+
+const IBM: &str = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd";
+
 impl<'a> Tokenizer<'a> {
     pub fn new(input: &'a str) -> Tokenizer<'a> {
         Tokenizer {
@@ -79,6 +139,7 @@ impl<'a> Tokenizer<'a> {
             pending: None,
             in_svg: false,
             has_cdata: false,
+            quirks: false,
         }
     }
 
@@ -387,13 +448,10 @@ impl<'a> Tokenizer<'a> {
             name.push(no_nul(c).to_ascii_lowercase());
             self.next_char();
         }
-        // discard the rest up to '>'
-        while let Some(c) = self.peek() {
-            self.next_char();
-            if c == '>' {
-                break;
-            }
-        }
+        let rest = &self.input[self.pos..];
+        let len = rest.find('>').unwrap_or(rest.len());
+        self.quirks = name != "html" || asks_for_quirks(&rest[..len]);
+        self.pos = (self.pos + len + 1).min(self.input.len());
         Token::Doctype { name }
     }
 

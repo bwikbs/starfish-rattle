@@ -16,8 +16,10 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, style_of};
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::replaced::replaced_size;
-use crate::sizes::{Limits, edges, gap, height_limits, resolve_if_known, width_limits};
+use crate::replaced::{other_side, replaced_size};
+use crate::sizes::{
+    Limits, cut, edges, gap, height_limits, nearest, resolve_if_known, width_limits,
+};
 
 const X: usize = 0;
 const Y: usize = 1;
@@ -112,8 +114,8 @@ struct Item {
 
 /// An item that is an image.
 struct Image {
-    /// Width by height, if it has a size.
-    ratio: Option<f32>,
+    /// Its width and height, if it has a size.
+    natural: Option<(f32, f32)>,
     /// The main size its other one gives it, or its picture.
     main: f32,
 }
@@ -250,9 +252,7 @@ impl Flex {
             }
             let (w, h) = replaced_size(&s, natural, Some(width), self.known[Y]);
             Image {
-                ratio: natural
-                    .filter(|(w, h)| *w > 0.0 && *h > 0.0)
-                    .map(|(w, h)| w / h),
+                natural: natural.filter(|(w, h)| *w > 0.0 && *h > 0.0),
                 main: [w, h][self.main],
             }
         });
@@ -304,9 +304,9 @@ impl Flex {
             it.size[self.cross] = cross;
         }
         let (min, max) = if let Some(image) = &it.image {
-            let main = match (fills, image.ratio) {
-                (Some(h), Some(r)) if self.main == X => h * r,
-                (Some(w), Some(r)) => w / r,
+            let main = match (fills, image.natural) {
+                (Some(h), Some((w, of))) if self.main == X => other_side(h, of, w),
+                (Some(w), Some((of, h))) => other_side(w, of, h),
                 _ => image.main,
             };
             (main, main)
@@ -406,7 +406,10 @@ impl Flex {
             // An image that shrinks gets narrower, too.
             if let Some(image) = it.image.as_ref().filter(|_| fills.is_none()) {
                 let limits = it.limits[X];
-                let of_height = || image.ratio.map_or(0.0, |r| it.size[Y] * r);
+                let of_height = || {
+                    let natural = image.natural;
+                    natural.map_or(0.0, |(w, h)| other_side(it.size[Y], h, w))
+                };
                 it.size[X] = limits.clamp(limits.size.unwrap_or_else(of_height));
             }
             return;
@@ -451,13 +454,15 @@ impl Flex {
         let mut at = 0.0;
         for l in 0..self.lines.len() {
             let line = &mut self.lines[l];
-            line.cross = if self.single {
-                self.size[cross]
-            } else {
-                line.cross + each
-            };
-            line.at = at;
-            at += line.cross + self.cross_gap;
+            let end = at
+                + if self.single {
+                    self.size[cross]
+                } else {
+                    line.cross + each
+                };
+            line.at = nearest(at);
+            line.cross = nearest(end) - line.at;
+            at = end + self.cross_gap;
             self.align_line(l);
         }
     }
@@ -476,7 +481,15 @@ impl Flex {
         let (mut at, between) = if autos > 0.0 && free > 0.0 {
             (0.0, 0.0)
         } else {
-            justified(self.justify, free, items.len() as f32, self.reverse)
+            let n = items.len() as f32;
+            let (at, between) = justified(self.justify, free, n, self.reverse);
+            // The space at the left or top is whole, and what follows from there on.
+            if self.reverse {
+                let inside = between * (n - 1.0);
+                (free - inside - cut(free - inside - at), between)
+            } else {
+                (cut(at), between)
+            }
         };
         for it in items {
             if it.stretch {
@@ -493,15 +506,15 @@ impl Flex {
             } else {
                 at
             };
-            it.at[main] = start + before_after[0];
+            it.at[main] = nearest(start + before_after[0]);
             at += outer + self.main_gap + between;
 
             let free = line.cross - it.outer(cross);
             let autos = count(it.auto_margin[cross]);
             let aligned = match it.align {
-                _ if autos > 0 => shares(it.auto_margin[cross], free, f32::from(autos))[0],
+                _ if autos > 0 => cut(shares(it.auto_margin[cross], free, f32::from(autos))[0]),
                 AlignItems::FlexEnd => free,
-                AlignItems::Center => free / 2.0,
+                AlignItems::Center => cut(free / 2.0),
                 AlignItems::Baseline => line.ascent.unwrap_or(0.0) - it.ascent(cross),
                 AlignItems::Stretch | AlignItems::FlexStart => 0.0,
             };
@@ -630,7 +643,7 @@ fn flex_line(items: &mut [Item], main: usize, room: f32) {
         let mut free = free(items);
         // Factors under 1 in all take only that part of the space.
         if factors < 1.0 && (initial * factors).abs() < free.abs() {
-            free = initial * factors;
+            free = cut(initial * factors);
         }
         let weights: f32 = open.iter().map(|i| weight(&items[*i])).sum();
         // What the limits add in all decides which items are done.
@@ -654,6 +667,13 @@ fn flex_line(items: &mut [Item], main: usize, room: f32) {
             // No item is left when the sums overflow to something that is not a number.
             (violation > 0.0 && by <= 0.0) || (violation < 0.0 && by >= 0.0)
         });
+    }
+    // Whole sizes that add up to that of the line. Chrome can have the odd 1/64 px in another item.
+    let mut rest = 0.0;
+    for it in items {
+        let size = it.size[main] + rest;
+        it.size[main] = -nearest(-size);
+        rest = size - it.size[main];
     }
 }
 

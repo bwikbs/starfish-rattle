@@ -785,7 +785,7 @@ fn edges_of_floats_are_rounded() {
             boxes(&b, css, "div", 400.0)
         };
         let b = page("<div class=f></div>");
-        assert!((b[0].y - h).abs() < 0.01, "{i}: {b:?}");
+        assert!((b[0].y - h).abs() < 1.0 / 64.0, "{i}: {b:?}");
         let margin = 30.0 + i as f32 * 0.37;
         let b = page(&format!(
             "<div><div class=c style='margin-top:{margin}px'></div></div>"
