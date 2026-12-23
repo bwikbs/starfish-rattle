@@ -15,3 +15,4 @@ starfish_font = { path = "../font" }
 starfish_raster = { path = "../raster" }
 starfish_paint = { path = "../paint" }
 starfish_png = { path = "../png" }
+starfish_jpeg = { path = "../jpeg" }
