@@ -351,6 +351,24 @@ fn z_index_values() {
 }
 
 #[test]
+fn numbers_too_large_for_a_float() {
+    assert_eq!(p(&format!("p {{ z-index: {} }}", "9".repeat(50))).z_index, Some(i32::MAX));
+}
+
+#[test]
+fn units_of_the_viewport() {
+    // It is 800 x 600 until the cascade gets the real one.
+    let s = p("p { width: 10vw; height: 10vh }");
+    assert_eq!((s.width, s.height), (Length::Px(80.0), Length::Px(60.0)));
+}
+
+#[test]
+fn an_inherited_shadow_keeps_its_color() {
+    let s = p("div { box-shadow: 2px 2px red } p { color: blue; box-shadow: 1px 1px; box-shadow: inherit }");
+    assert_eq!(s.box_shadow.map(|b| (b.offset_x, b.color)), Some((2.0, RED)));
+}
+
+#[test]
 fn overflow_values() {
     let read = |s: &ComputedStyle| s.overflow == Overflow::Hidden;
     for cut in ["hidden", "SCROLL", "auto", "clip", "overlay", "hidden visible", "visible hidden"] {
