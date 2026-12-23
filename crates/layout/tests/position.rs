@@ -1,0 +1,404 @@
+// Ported from starfish-rs crates/layout/src/lib.rs @ 1a56606 (MIT, Copyright (c) 2026 bwikbs).
+//! `position: absolute` and `fixed`.
+
+use starfish_css::parse_stylesheet;
+use starfish_dom::Document;
+use starfish_html::parse;
+use starfish_layout::{
+    BoxKind, BoxTree, DefaultMeasurer, ImageSizes, NodeId, Rect, Viewport, layout,
+};
+use starfish_style::style_tree;
+
+/// Lay out a page `width` px wide in which all images are 40 x 20.
+fn page(html: &str, css: &str, width: f32) -> (Document, BoxTree) {
+    let doc = parse(html);
+    let styled = style_tree(&doc, &[parse_stylesheet(css)]);
+    let mut images = ImageSizes::new();
+    for node in (0..doc.len()).map(NodeId::from_index) {
+        images.set(node, 40.0, 20.0);
+    }
+    let viewport = Viewport::from_width(width);
+    let tree = layout(&doc, &styled, viewport, &images, &DefaultMeasurer);
+    (doc, tree)
+}
+
+type Area = (i32, i32, i32, i32);
+
+/// Pages 400 px wide, without fonts, and the border boxes of the elements with an area. All numbers
+/// are those of Chrome. `<..>` is a `<div>`, `<s ..>` a `<s>` and `<i ..>` an image, with that style;
+/// `</>` ends a `<div>`. `@` is a relative box 200 x 100, and `abs` an absolute one.
+fn check(pages: &[(&str, &[Area])]) {
+    for (source, want) in pages {
+        let html = source
+            .replace("</s>", "~")
+            .replace("</>", "/")
+            .replace("<s ", "^")
+            .replace("<i ", "|")
+            .replace('<', "<div style='")
+            .replace('^', "<s style='")
+            .replace('|', "<img src=x style='")
+            .replace('>', "'>")
+            .replace('/', "</div>")
+            .replace('~', "</s>")
+            .replace('@', "position:relative;width:200px;height:100px")
+            .replace("abs", "position:absolute");
+        let (_, tree) = page(
+            &html,
+            "html,body{margin:0;font-size:0;line-height:0}",
+            400.0,
+        );
+        let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+        let own = |k: BoxKind| {
+            matches!(
+                k,
+                BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image
+            )
+        };
+        let got: Vec<Area> = boxes
+            .filter(|b| own(b.kind))
+            .map(|b| b.dimensions.border_box())
+            .skip(2)
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .map(|r| (r.x as i32, r.y as i32, r.width as i32, r.height as i32))
+            .collect();
+        assert_eq!(&got, want, "{source}");
+    }
+}
+
+/// The margin box of the element `id`, its padding box and its content box.
+fn areas(html: &str, css: &str, id: &str) -> [Rect; 3] {
+    let (doc, tree) = page(html, css, 300.0);
+    let has_id = |n: &NodeId| doc.get_attribute(*n, "id") == Some(id);
+    let node = (0..doc.len()).map(NodeId::from_index).find(has_id);
+    let d = tree.get(tree.box_for(node.unwrap()).unwrap()).dimensions;
+    [d.margin_box(), d.padding_box(), d.content]
+}
+
+#[test]
+fn absolute_within_relative_parent() {
+    let html = "<div id=p><div id=s>s</div><div id=c>c</div></div>";
+    let css = "body{margin:0} #p{position:relative;padding:5px;margin:0} #s{height:8px;margin:0} \
+        #c{position:absolute;top:10px;left:15px;width:30px;height:20px;margin:0}";
+    let [_, pad, content] = areas(html, css, "p");
+    let [c, _, c_content] = areas(html, css, "c");
+    assert_eq!((c.x, c.y), (pad.x + 15.0, pad.y + 10.0));
+    assert_eq!(c_content.width, 30.0);
+    // `c` takes no room in the flow.
+    assert_eq!(areas(html, css, "s")[2].y, content.y);
+    assert_eq!(content.height, 8.0);
+}
+
+#[test]
+fn absolute_no_positioned_ancestor_uses_viewport() {
+    let css = "body{margin:0} #c{position:absolute;top:0;left:0;width:20px;height:20px;margin:0}";
+    let [c, ..] = areas("<div id=c>c</div>", css, "c");
+    assert_eq!((c.x, c.y), (0.0, 0.0));
+}
+
+#[test]
+fn fixed_positioned_against_viewport() {
+    let css = "body{margin:0} #p{position:relative;margin:20px;padding:10px} \
+        #f{position:fixed;top:5px;right:5px;width:20px;height:20px;margin:0}";
+    let [f, ..] = areas("<div id=p><div id=f>f</div></div>", css, "f");
+    assert_eq!((f.x + f.width, f.y), (295.0, 5.0));
+}
+
+#[test]
+fn insets_on_all_sides() {
+    check(&[
+        (
+            "<@><abs;left:10px;right:20px;top:5px;bottom:7px></></>",
+            &[(0, 0, 200, 100), (10, 5, 170, 88)],
+        ),
+        (
+            "<@><abs;width:30px;height:20px;right:0;bottom:0;margin:4px></></>",
+            &[(0, 0, 200, 100), (166, 76, 30, 20)],
+        ),
+        (
+            "<@><abs;width:30px;height:20px;left:10%;right:0;top:10%;bottom:0></></>",
+            &[(0, 0, 200, 100), (20, 10, 30, 20)],
+        ),
+        (
+            "<@;padding:10px;border:3px solid;margin:20px><abs;left:0;top:0;right:0;bottom:0></></>",
+            &[(20, 20, 226, 126), (23, 23, 220, 120)],
+        ),
+        (
+            "<@><abs;left:10px;right:20px;top:5px;bottom:7px;margin:1px 2px 3px 4px;padding:5%;border:2px solid></></>",
+            &[(0, 0, 200, 100), (14, 6, 164, 84)],
+        ),
+        (
+            "<@><abs;left:150px;right:80px;top:70px;bottom:60px;padding:2px></></>",
+            &[(0, 0, 200, 100), (150, 70, 4, 4)],
+        ),
+    ]);
+}
+
+#[test]
+fn limits_of_what_stretches() {
+    check(&[
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;max-width:50px;max-height:30%></></>",
+            &[(0, 0, 200, 100), (0, 0, 50, 30)],
+        ),
+        (
+            "<@><abs;left:150px;right:0;top:90px;bottom:0;min-width:40%;min-height:25px></></>",
+            &[(0, 0, 200, 100), (150, 90, 80, 25)],
+        ),
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;padding:5px;box-sizing:border-box;max-width:50px;max-height:30px></></>",
+            &[(0, 0, 200, 100), (0, 0, 50, 30)],
+        ),
+        (
+            "<@><abs;width:90%;max-width:100px;height:90%;max-height:20px></></>",
+            &[(0, 0, 200, 100), (0, 0, 100, 20)],
+        ),
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;max-width:50px;max-height:30px;margin:auto></></>",
+            &[(0, 0, 200, 100), (75, 35, 50, 30)],
+        ),
+    ]);
+}
+
+#[test]
+fn auto_margins_share_the_rest() {
+    check(&[
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;margin:auto;width:50px;height:40px></></>",
+            &[(0, 0, 200, 100), (75, 30, 50, 40)],
+        ),
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;margin:auto 0 0 auto;width:50px;height:40px></></>",
+            &[(0, 0, 200, 100), (150, 60, 50, 40)],
+        ),
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;margin:0 auto auto 0;width:50px;height:40px></></>",
+            &[(0, 0, 200, 100), (0, 0, 50, 40)],
+        ),
+        (
+            "<@><abs;left:0;right:0;top:0;bottom:0;margin:auto 10px;width:50px;height:40px></></>",
+            &[(0, 0, 200, 100), (10, 30, 50, 40)],
+        ),
+        (
+            "<@><abs;left:10px;top:10px;margin:auto;width:50px;height:40px></></>",
+            &[(0, 0, 200, 100), (10, 10, 50, 40)],
+        ),
+        (
+            "<@><abs;left:20px;right:0;top:20px;bottom:0;margin:auto;width:250px;height:120px></></>",
+            &[(0, 0, 200, 100), (20, 0, 250, 120)],
+        ),
+        (
+            "<@><abs;left:20px;right:0;top:20px;bottom:0;margin:auto 0 0 auto;width:250px;height:120px></></>",
+            &[(0, 0, 200, 100), (-50, -20, 250, 120)],
+        ),
+        (
+            "<@><abs;left:150px;right:150px;top:80px;bottom:80px;margin:auto;width:10px;height:10px></></>",
+            &[(0, 0, 200, 100), (150, 75, 10, 10)],
+        ),
+        (
+            "<@><abs;left:0;right:0;margin:0 auto;padding:0 5px></></>",
+            &[(0, 0, 200, 100)],
+        ),
+    ]);
+}
+
+#[test]
+fn static_positions() {
+    check(&[
+        (
+            "<height:15px></><abs;width:20px;height:10px;margin:2px></><height:5px></>",
+            &[(0, 0, 400, 15), (2, 17, 20, 10), (0, 15, 400, 5)],
+        ),
+        (
+            "<height:30px;padding:3px><display:inline-block;width:40px;height:20px></><abs;width:20px;height:10px></></>",
+            &[(0, 0, 400, 36), (3, 3, 40, 20), (3, 23, 20, 10)],
+        ),
+        (
+            "<height:30px;padding:3px><display:inline-block;width:40px;height:20px></><s abs;width:20px;height:10px></s></>",
+            &[(0, 0, 400, 36), (3, 3, 40, 20), (43, 3, 20, 10)],
+        ),
+        (
+            "<@;padding:7px><height:15px></><abs;left:50px;width:20px;height:10px></><abs;top:50px;width:20px;height:10px></><abs;right:0;bottom:0;width:20px;height:10px></></>",
+            &[
+                (0, 0, 214, 114),
+                (7, 7, 200, 15),
+                (50, 22, 20, 10),
+                (7, 50, 20, 10),
+                (194, 104, 20, 10),
+            ],
+        ),
+        (
+            "<margin-left:350px><abs><float:left;width:30px;height:10px></><float:left;width:40px;height:10px></></></>",
+            &[(350, 0, 50, 20), (350, 0, 30, 10), (350, 10, 40, 10)],
+        ),
+    ]);
+}
+
+#[test]
+fn heights_that_are_known_inside() {
+    check(&[
+        (
+            "<@;padding:10px><abs;width:20px;height:50%><width:5px;height:50%></></></>",
+            &[(0, 0, 220, 120), (10, 10, 20, 60), (10, 10, 5, 30)],
+        ),
+        (
+            "<@><abs;width:20px;top:10px;bottom:10px><width:5px;height:50%></></></>",
+            &[(0, 0, 200, 100), (0, 10, 20, 80), (0, 10, 5, 40)],
+        ),
+        (
+            "<@><abs;width:20px;bottom:10px><width:5px;height:50%></><width:6px;height:12px></></></>",
+            &[(0, 0, 200, 100), (0, 78, 20, 12), (0, 78, 6, 12)],
+        ),
+        (
+            "<@><abs;width:20px;min-height:20%><width:5px;height:5px></></></>",
+            &[(0, 0, 200, 100), (0, 0, 20, 20), (0, 0, 5, 5)],
+        ),
+    ]);
+}
+
+#[test]
+fn widths_of_the_content() {
+    check(&[
+        (
+            "<@><abs><width:30px;height:5px></></></>",
+            &[(0, 0, 200, 100), (0, 0, 30, 5), (0, 0, 30, 5)],
+        ),
+        (
+            "<@><abs;right:0><float:left;width:30px;height:5px></><float:left;width:40px;height:5px></></></>",
+            &[
+                (0, 0, 200, 100),
+                (130, 0, 70, 5),
+                (130, 0, 30, 5),
+                (160, 0, 40, 5),
+            ],
+        ),
+        (
+            "<@><abs;left:140px><float:left;width:30px;height:5px></><float:left;width:40px;height:5px></></></>",
+            &[
+                (0, 0, 200, 100),
+                (140, 0, 60, 10),
+                (140, 0, 30, 5),
+                (140, 5, 40, 5),
+            ],
+        ),
+        (
+            "<@><abs;right:140px><float:left;width:30px;height:5px></><float:left;width:40px;height:5px></></></>",
+            &[
+                (0, 0, 200, 100),
+                (0, 0, 60, 10),
+                (0, 0, 30, 5),
+                (0, 5, 40, 5),
+            ],
+        ),
+        (
+            "<@><abs;left:190px;right:0><width:30px;height:5px></></></>",
+            &[(0, 0, 200, 100), (190, 0, 10, 5), (190, 0, 30, 5)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_box_in_another() {
+    check(&[
+        (
+            "<abs;left:10px;top:20px;width:100px;height:50px;padding:5px><abs;right:0;bottom:0;width:50%;height:50%><abs;left:100%;top:100%;width:5px;height:5px></></></>",
+            &[(10, 20, 110, 60), (65, 50, 55, 30), (120, 80, 5, 5)],
+        ),
+        (
+            "<@;margin:9px><width:80px;height:30px><abs;right:0;bottom:0;width:10px;height:10px></></></>",
+            &[(9, 9, 200, 100), (9, 9, 80, 30), (199, 99, 10, 10)],
+        ),
+        (
+            "<@><abs;left:30px;top:30px;width:40px><width:7px;height:7px></><abs;width:9px;height:9px></></></>",
+            &[
+                (0, 0, 200, 100),
+                (30, 30, 40, 7),
+                (30, 30, 7, 7),
+                (30, 37, 9, 9),
+            ],
+        ),
+        (
+            "<@;margin:20px><position:fixed;left:30px;bottom:10px;width:40px;height:20px><abs;right:0;top:0;width:9px;height:9px></></></>",
+            &[(20, 20, 200, 100), (30, 270, 40, 20), (61, 270, 9, 9)],
+        ),
+    ]);
+}
+
+#[test]
+fn what_is_a_containing_block() {
+    check(&[
+        (
+            "<padding:10px><float:right;position:relative;width:60px;height:40px><abs;right:0;bottom:0;width:10px;height:10px></></></>",
+            &[(0, 0, 400, 20), (330, 10, 60, 40), (380, 40, 10, 10)],
+        ),
+        (
+            "<padding:10px><display:flex;position:relative;width:60px;height:40px><abs;right:0;bottom:0;width:10px;height:10px></></></>",
+            &[(0, 0, 400, 60), (10, 10, 60, 40), (60, 40, 10, 10)],
+        ),
+        (
+            "<display:flex><position:relative;top:5px;width:60px;height:40px><abs;right:0;bottom:0;width:10px;height:10px></></></>",
+            &[(0, 0, 400, 40), (0, 5, 60, 40), (50, 35, 10, 10)],
+        ),
+        (
+            "<display:inline-block;@;left:20px><abs;right:0;bottom:0;width:10px;height:10px></></>",
+            &[(20, 0, 200, 100), (210, 90, 10, 10)],
+        ),
+        (
+            "<position:relative;height:20px;margin:7px><display:inline-block;width:30px;height:9px></><height:5px></><abs;right:0;bottom:0;width:10px;height:10px></></>",
+            &[
+                (7, 7, 386, 20),
+                (7, 7, 30, 9),
+                (7, 16, 386, 5),
+                (383, 17, 10, 10),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn images_do_not_stretch() {
+    check(&[
+        (
+            "<@><i abs;left:10px;right:10px;top:5px;bottom:5px></>",
+            &[(0, 0, 200, 100), (10, 5, 40, 20)],
+        ),
+        (
+            "<@><i abs;left:0;right:0;top:0;bottom:0;margin:auto></>",
+            &[(0, 0, 200, 100), (80, 40, 40, 20)],
+        ),
+        (
+            "<@><i abs;right:0;height:50%></>",
+            &[(0, 0, 200, 100), (100, 0, 100, 50)],
+        ),
+        (
+            "<@><i abs;width:50%;bottom:0></>",
+            &[(0, 0, 200, 100), (0, 50, 100, 50)],
+        ),
+        (
+            "<@><i abs;left:0;max-width:10%></>",
+            &[(0, 0, 200, 100), (0, 0, 20, 10)],
+        ),
+        (
+            "<@><i abs;top:0;bottom:0;width:80px;margin:auto 0></>",
+            &[(0, 0, 200, 100), (0, 30, 80, 40)],
+        ),
+        (
+            "<@><i abs;height:50%;max-width:60px></>",
+            &[(0, 0, 200, 100), (0, 0, 60, 50)],
+        ),
+    ]);
+}
+
+#[test]
+fn the_page_is_as_high_as_what_is_placed_in_it() {
+    let height = |inset: &str| {
+        let html = format!("<div><p style='{inset}'></p></div>");
+        let css = "body{margin:0} div{position:relative;height:10px} \
+            p{position:absolute;margin:0;width:20px;height:30px}";
+        page(&html, css, 300.0).1.page_height()
+    };
+    assert_eq!(height(""), 30.0);
+    assert_eq!(height("top:100%"), 40.0);
+    assert_eq!(height("bottom:0"), 10.0);
+    // A fixed box is not on the page.
+    assert_eq!(height("position:fixed;top:50px"), 10.0);
+}
