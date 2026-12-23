@@ -367,12 +367,12 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
             layout_fitted(tree, id, cb, cb.content.width, given, cx);
         }
     }
-    let element = tree.get(container).style.node();
-    let mut breaker = Breaker::new(tree, run, element, cb, cb_height, floats, cx);
+    let style = tree.get(container).style;
+    let mut breaker = Breaker::new(tree, run, style.node(), cb, cb_height, floats, cx);
     breaker.break_lines();
     let content = breaker.content();
     if pass == Pass::Place {
-        let children = breaker.place(element, cb_height);
+        let children = breaker.place(style, cb_height);
         tree.get_mut(container).children = children;
     }
     content
@@ -408,6 +408,8 @@ struct Breaker<'a, 'c, M: TextMeasurer> {
     band_height: f32,
     /// The floats that go below it.
     waiting: Vec<BoxId>,
+    /// The left edge of the first line, in page coordinates, before there were floats in the lines.
+    first_left: f32,
 }
 
 impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
@@ -436,8 +438,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             at: cb.content.y,
             band_height: 0.0,
             waiting: Vec::new(),
+            first_left: 0.0,
         };
         new.start_line(0, 0.0);
+        new.first_left = cb.content.x + new.line.left;
         new
     }
 
@@ -781,7 +785,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Make the `LineBox`es with absolute geometry, and move what is in them to its place. Returns
     /// them, and what is out of the flow after the last one.
-    fn place(mut self, element: NodeId, cb_height: Option<f32>) -> Vec<BoxId> {
+    fn place(mut self, container: BoxStyleRef, cb_height: Option<f32>) -> Vec<BoxId> {
+        let element = container.node();
         let align = style_of(self.cx.styled, BoxStyleRef::Node(element)).text_align;
         let mut children: Vec<BoxId> = Vec::with_capacity(self.lines.len());
         for line in std::mem::take(&mut self.lines) {
@@ -794,7 +799,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 height: line.height(),
             };
             if let Some(id) = self.run.marker.filter(|_| children.is_empty()) {
-                place_marker(self.tree, id, &line_box, self.cx);
+                self.place_marker(id, &line_box, container);
                 line_box.children.push(id);
             }
             let start = line_box.dimensions.content.x + line.shift(align);
@@ -822,6 +827,73 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             children.push(out.1);
         }
         children
+    }
+
+    /// Hang the marker `id` left of the border box of its list item, on the baseline of `line`. The
+    /// item can be further out than `container`, which has the lines. As in Chrome, floats that were
+    /// there before the item move the marker, but not those in it, nor what the boxes between the
+    /// two do.
+    // shortcut: with a float before `container` in the item, those outside do not move it either; tell
+    // them apart when the box of the item can be found from here.
+    fn place_marker(&mut self, id: BoxId, line: &LayoutBox, container: BoxStyleRef) {
+        let is_box = matches!(container, BoxStyleRef::Node(_));
+        let element = container.node();
+        let marker = self.tree.get(id);
+        let li = marker.style.node();
+        let style = style_of(self.cx.styled, marker.style);
+        let font = FontQuery::of(&style);
+        let m = self.cx.m.line_metrics(&font);
+        let (gap, width) = match marker_symbol(style.list_style_type, m.ascent) {
+            Some((offset, size)) => (offset + 7.0 - size, size),
+            // A number has a space after it.
+            None => {
+                let text = marker.text.as_deref().unwrap_or_default();
+                let measure = |t: &str| self.cx.m.measure(t, &font);
+                (measure(" "), measure(text))
+            }
+        };
+
+        // The content box of the item, from the boxes in it.
+        let mut content = self.cb.content;
+        let (mut dx, mut dy) = (0.0, 0.0);
+        let mut node = element;
+        if element != li && is_box {
+            let style = style_of(self.cx.styled, BoxStyleRef::Node(element));
+            content = self.cb.margin_box();
+            (dx, dy) = relative_offset(&style, content.width, None);
+            node = self.cx.doc.parent(element).unwrap_or(li);
+        }
+        while node != li {
+            let style = style_of(self.cx.styled, BoxStyleRef::Node(node));
+            let (mut d, cb_width) = edges_around(&style, content.width);
+            d.content = content;
+            content = d.margin_box();
+            let (x, y) = relative_offset(&style, cb_width, None);
+            (dx, dy) = (dx + x, dy + y);
+            node = self.cx.doc.parent(node).unwrap_or(li);
+        }
+        let d = if element == li && is_box {
+            self.cb
+        } else {
+            edges_around(&style, content.width).0
+        };
+
+        let baseline = line.dimensions.content.y + line.baseline;
+        let top = baseline - extent(&style, &m).0;
+        let right = content.x + content.width;
+        let (left, _) = self.floats.band(top, 0.0, content.x, right);
+        let moved = if has_float_before(li, element, self.cx) {
+            0.0
+        } else {
+            (left.min(self.first_left) - content.x).max(0.0)
+        };
+        let edge = content.x - d.padding.left - d.border.left + moved;
+        self.tree.get_mut(id).dimensions.content = Rect {
+            x: edge - width - gap - dx,
+            y: baseline - m.ascent - dy,
+            width,
+            height: m.ascent + m.descent,
+        };
     }
 
     /// Place the word `i` of `line`, whose words start at `start`, before the word `next`. Returns
@@ -915,28 +987,33 @@ fn shared_decorations(styled: &StyledTree, run: BoxStyleRef, space: BoxStyleRef)
     both.take_while(|(a, b)| a == b).count()
 }
 
-/// Hang the marker `id` into the gutter left of the line.
-fn place_marker<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, line: &LayoutBox, cx: &Cx<M>) {
-    let marker = tree.get(id);
-    let style = style_of(cx.styled, marker.style);
-    let font = FontQuery::of(&style);
-    let m = cx.m.line_metrics(&font);
-    let (gap, width) = match marker_symbol(style.list_style_type, m.ascent) {
-        Some((offset, size)) => (offset + 7.0 - size, size),
-        // A number has a space after it.
-        None => {
-            let text = marker.text.as_deref().unwrap_or_default();
-            (cx.m.measure(" ", &font), cx.m.measure(text, &font))
+/// Whether there is a left float in the list item `li` before the box of `element`.
+fn has_float_before<M: TextMeasurer>(li: NodeId, element: NodeId, cx: &Cx<M>) -> bool {
+    let mut stack = vec![li];
+    while let Some(node) = stack.pop().filter(|n| *n != element) {
+        let style = style_of(cx.styled, BoxStyleRef::Node(node));
+        if style.display == Display::None {
+            continue;
         }
+        if node != li && style.float == Float::Left {
+            return true;
+        }
+        stack.extend(cx.doc.children(node).into_iter().rev());
+    }
+    false
+}
+
+/// The edges of a block whose content is `width` wide, and the width of its containing block.
+// shortcut: it fills that block, also with a `width` of its own, and `auto` margins are 0; read the
+// box when it can be found from what is in it.
+fn edges_around(style: &ComputedStyle, width: f32) -> (Dimensions, f32) {
+    let outside = |cb_width: f32| {
+        let d = edges(style, cb_width);
+        d.margin_box().width
     };
-    let at = line.dimensions.content;
-    let content = Rect {
-        x: at.x - width - gap,
-        y: at.y + (line.baseline - m.ascent),
-        width,
-        height: m.ascent + m.descent,
-    };
-    tree.get_mut(id).dimensions.content = content;
+    let part = outside(1.0) - outside(0.0);
+    let cb_width = (width + outside(0.0)) / (1.0 - part).max(0.1);
+    (edges(style, cb_width), cb_width)
 }
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
@@ -952,8 +1029,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     }
     let mut run = Run::of(tree, container, cx.doc);
     let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
-    // Those of the words that stay together, and of the line so far with the floats beside it.
-    let (mut together, mut x, mut beside) = (0.0f32, 0.0f32, 0.0f32);
+    // Those of the words that stay together, of the line so far, of the floats beside each other
+    // since the last `clear`, and the widest such row on the line.
+    let (mut together, mut x) = (0.0f32, 0.0f32);
+    let (mut row, mut beside) = (0.0f32, 0.0f32);
     let (mut min, mut max) = (0.0f32, 0.0f32);
     let mut last_float = Clear::None;
     let mut asides = run.asides.iter().peekable();
@@ -970,12 +1049,12 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             };
             let (narrow, wide) = outer_widths(tree, id, cx);
             min = min.max(narrow);
-            // Below the last one, as Chrome has it.
+            // Below the last one, as Chrome has it. All of the line can be beside either.
             if last_float != Clear::None && (clear == last_float || clear == Clear::Both) {
-                max = max.max(beside);
-                beside = 0.0;
+                row = 0.0;
             }
-            beside += wide.max(0.0);
+            row += wide.max(0.0);
+            beside = beside.max(row);
             last_float = match float {
                 Float::Right => Clear::Right,
                 _ => Clear::Left,
@@ -987,7 +1066,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             break;
         };
         if matches!(word.piece, Piece::Break) {
-            (together, x, beside) = (0.0, 0.0, 0.0);
+            (together, x, row, beside) = (0.0, 0.0, 0.0, 0.0);
             (last_float, starts) = (Clear::None, true);
             continue;
         }
@@ -1197,7 +1276,7 @@ mod tests {
     fn widths_of_the_content() {
         // 5 px per char.
         let css = "div{font-size:10px} .f{float:left;width:30px} .g{float:right;width:50px}
-            .c{clear:left} .k{display:inline-block} .l{display:inline-block;min-width:70px}
+            .c{clear:left} .d{clear:both} .k{display:inline-block} .l{display:inline-block;min-width:70px}
             .m{margin:0 3px;padding:0 2px;border:1px solid red} .p{width:50%}
             .q{max-width:50%} .n{margin-left:-50px}";
         for (html, min, max) in [
@@ -1217,6 +1296,9 @@ mod tests {
                 50.0,
                 95.0,
             ),
+            // The words can be beside either row, before it and after it.
+            ("<u class=g></u><u class='f c'></u>aaaa", 50.0, 100.0),
+            ("<u class=g></u><u class='f d'></u>aaaa<br>bb", 50.0, 70.0),
             ("<u class=f></u>", 30.0, 30.0),
             // A line can break at an atomic box. Percentages count for nothing.
             ("aa<b class=k>bbb c</b>dd", 15.0, 45.0),

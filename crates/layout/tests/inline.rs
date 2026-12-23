@@ -949,6 +949,92 @@ fn marker_positioned_left_of_content() {
     assert_eq!(at("d").0 - at("d").1, 17.0);
 }
 
+/// All with the marker at `x` of `li`, which starts at 40, as in Chrome.
+#[test]
+fn a_marker_hangs_at_the_border_box_of_its_item() {
+    let css = "ul{margin:0;padding:0 0 0 40px} div,p{margin:0} .w{width:60px}";
+    for (html, x) in [
+        ("<ul><li>x</ul>", 23.0),
+        ("<ul><li style=padding-left:9px>x</ul>", 23.0),
+        ("<ul><li style='padding-left:9px'></ul>", 23.0),
+        (
+            "<ul><li style='margin-left:11px;border:4px solid red'>x</ul>",
+            34.0,
+        ),
+        ("<ul><li style=text-align:center>x</ul>", 23.0),
+        // With the line in a block of the item,
+        (
+            "<ul><li><p style='margin-left:13px;padding:5px'>x</ul>",
+            23.0,
+        ),
+        (
+            "<ul><li style=padding-left:5px><div style=padding:9px><p style=margin-left:-7px>x</ul>",
+            23.0,
+        ),
+        ("<ul><li><p style='width:50px;margin:0 auto'>x</ul>", 23.0),
+        ("<ul><li style=padding-left:9px>x<p>y</ul>", 23.0),
+        // also with percentages: of 160, 144 and so on.
+        (
+            "<ul><li style=padding-left:10%><div style='margin-left:5%;padding-left:10%'><p style=margin-left:9px>x</ul>",
+            23.0,
+        ),
+        // That a block in it is relative does not count.
+        (
+            "<ul><li><div style=position:relative;left:8px><p style=position:relative;left:5%>x</ul>",
+            23.0,
+        ),
+        ("<ul><li style=position:relative;left:8px>x</ul>", 31.0),
+        // Floats in the item do not move it,
+        ("<ul><li><u class=L></u>x</ul>", 23.0),
+        ("<ul><li><u class=L></u><p>x</ul>", 23.0),
+        ("<ul><li><div><u class=L></u></div><p>x</ul>", 23.0),
+        (
+            "<ul><li><u class='L w' style=width:140px></u>xxxxx</ul>",
+            23.0,
+        ),
+        // and those before it do, as far as they are in its content box.
+        ("<u class='L w'></u><ul><li>x</ul>", 43.0),
+        ("<u class='L w'></u><ul><li><u class=L></u>x</ul>", 43.0),
+        (
+            "<u class='L w'></u><ul><li style=padding-left:9px>x</ul>",
+            34.0,
+        ),
+        (
+            "<u class='L w'></u><ul><li><p style=padding-left:29px>x</ul>",
+            43.0,
+        ),
+        (
+            "<u class='L w'></u><ul><li style=padding-left:30px>x</ul>",
+            23.0,
+        ),
+        (
+            "<u class='L w' style=height:12px></u><ul><li><p style=padding-top:12px>x</ul>",
+            23.0,
+        ),
+        ("<u class='R w'></u><ul><li>x</ul>", 23.0),
+    ] {
+        let (_, tree) = lines_of(html, css, 200.0);
+        let marker = markers(&tree)[0].dimensions.content;
+        assert!((marker.x - x).abs() < 0.01, "{html}: {}", marker.x);
+    }
+    // Nor does a relative block move it down.
+    let y = |html: &str| {
+        markers(&lines_of(html, css, 200.0).1)[0]
+            .dimensions
+            .content
+            .y
+    };
+    assert_eq!(y("<ul><li><p style=position:relative;top:9px>x</ul>"), 0.0);
+    // Each of a nested list goes by its own item.
+    let html = "<ul><li style=padding-left:20px>x<ul><li style=padding-left:7px>y</ul></ul>";
+    let (_, tree) = lines_of(html, css, 200.0);
+    let x: Vec<f32> = markers(&tree)
+        .iter()
+        .map(|m| m.dimensions.content.x)
+        .collect();
+    assert_eq!(x, [23.0, 40.0 + 20.0 + 23.0]);
+}
+
 #[test]
 fn ol_produces_decimal_markers() {
     let (_, tree) = lines_of("<ol><li>x</li><li>y</li><li>z</li></ol>", "", 400.0);
