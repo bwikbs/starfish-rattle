@@ -6,6 +6,12 @@ const LIMIT: u64 = 1_000_000;
 
 const FIXTURES: [&str; 7] = ["ycc444", "ycc422", "ycc420", "ycc420-restart", "gray", "cmyk", "small"];
 
+/// The same pictures as those without `-progressive`.
+const PROGRESSIVE: [&str; 7] = [
+    "ycc444-progressive", "ycc422-progressive", "ycc420-progressive", "ycc420-progressive-restart",
+    "gray-progressive", "cmyk-progressive", "small-progressive",
+];
+
 fn read(name: &str) -> Vec<u8> {
     let path = format!("{}/../../tests/fixtures/images/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(path).expect("the images are in the repository")
@@ -16,9 +22,16 @@ fn decode(jpeg: &[u8]) -> Result<Image, DecodeError> {
     if let Ok(image) = &result {
         assert_eq!(dimensions(jpeg), Some((image.width, image.height)));
         assert_eq!(image.rgba.len(), image.width as usize * image.height as usize * 4);
-        assert!(image.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        // Whole rows are missing, and only the last ones.
+        let shown = shown_rows(image) * image.width as usize * 4;
+        assert!(image.rgba[..shown].chunks_exact(4).all(|p| p[3] == 255));
+        assert!(image.rgba[shown..].iter().all(|&v| v == 0));
     }
     result
+}
+
+fn shown_rows(image: &Image) -> usize {
+    image.rgba.chunks_exact(image.width as usize * 4).filter(|row: &&[u8]| row[3] == 255).count()
 }
 
 /// The colors of a row, without alpha.
@@ -77,6 +90,11 @@ fn blocks(differences: &[i32]) -> Vec<u8> {
     entropy(&bits)
 }
 
+/// The same for the first scan of a progressive file, where no block has an end.
+fn blocks_of(differences: &[i32], progressive: bool) -> Vec<u8> {
+    if progressive { entropy(&"0000".repeat(differences.len())) } else { blocks(differences) }
+}
+
 fn entropy(bits: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for byte in bits.as_bytes().chunks(8) {
@@ -120,23 +138,15 @@ fn grays(jpeg: &[u8]) -> Vec<u8> {
 
 #[test]
 fn the_same_pixels_as_libjpeg() {
-    for name in FIXTURES {
+    for name in FIXTURES.into_iter().chain(PROGRESSIVE) {
         let image = decode(&read(&format!("{name}.jpg"))).unwrap();
-        let want = inflate(&read(&format!("{}.rgba.z", name.trim_end_matches("-restart")))[2..], usize::MAX).data;
-        assert_eq!((image.width, image.height), if name == "small" { (17, 9) } else { (67, 45) });
+        let picture = name.split('-').next().unwrap();
+        let want = inflate(&read(&format!("{picture}.rgba.z"))[2..], usize::MAX).data;
+        assert_eq!((image.width, image.height), if picture == "small" { (17, 9) } else { (67, 45) });
         // PIL rounds the inks otherwise than Chrome.
-        let far = if name == "cmyk" { 1 } else { 0 };
+        let far = if picture == "cmyk" { 1 } else { 0 };
         assert_eq!(image.rgba.len(), want.len());
         assert!(image.rgba.iter().zip(&want).all(|(&a, &b)| a.abs_diff(b) <= far), "{name}");
-    }
-}
-
-#[test]
-fn progressive_files_are_known_but_not_decoded() {
-    for name in ["ycc444", "ycc422", "ycc420", "gray", "cmyk"] {
-        let jpeg = read(&format!("{name}-progressive.jpg"));
-        assert_eq!(dimensions(&jpeg), Some((67, 45)));
-        assert_eq!(decode(&jpeg), Err(DecodeError::Unsupported));
     }
 }
 
@@ -378,6 +388,164 @@ fn one_block_of_zeros_after_the_data() {
     }
 }
 
+// --- Progressive scans ---
+
+/// The symbols of the AC table of these tests. Each has the 4 bits of its index as the code.
+const SYMBOLS: [u8; 9] = [0x00, 0x01, 0x02, 0x11, 0x12, 0x21, 0x31, 0xF0, 0x10];
+
+fn ac_table() -> Vec<u8> {
+    segment(0xC4, &[&[0x10, 0, 0, 0, 9], &[0; 12][..], &SYMBOLS].concat())
+}
+
+fn dc_table() -> Vec<u8> {
+    segment(0xC4, &[&[0, 0, 0, 0, 12], &[0; 12][..], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]].concat())
+}
+
+/// Symbols in hexadecimal, each with the bits behind it after a `:`.
+fn ac(symbols: &str) -> String {
+    symbols
+        .split_whitespace()
+        .map(|part: &str| {
+            let (symbol, bits) = part.split_once(':').unwrap_or((part, ""));
+            let symbol = u8::from_str_radix(symbol, 16).unwrap();
+            format!("{:04b}{bits}", SYMBOLS.iter().position(|&s| s == symbol).unwrap())
+        })
+        .collect()
+}
+
+fn progressive(width: u16, components: &[(u8, u8)]) -> Vec<u8> {
+    let mut header = frame(width, 8, components);
+    header[1] = 0xC2;
+    [dqt(), header].concat()
+}
+
+/// A scan with a band, the approximation in hexadecimal, and its data.
+fn band(ids: &[u8], first: u8, last: u8, bits: u8, data: &str) -> Vec<u8> {
+    let mut header = sos(ids);
+    let at = header.len() - 3;
+    header[at..].copy_from_slice(&[first, last, bits]);
+    [header, entropy(data)].concat()
+}
+
+#[test]
+fn progressive_scans_of_all_kinds() {
+    // Two blocks: 5, then 3 at 1, -2 at 3 and 1 at 6; and -1, then -1 at 2 and 1 at 20.
+    let first = "0011101".to_string() + &ac("02:11 12:01 21:1 00");
+    let second = "0011001".to_string() + &ac("11:0 f0 11:1 00");
+    let one = [(1, 0x11)];
+    let baseline = file(&[dqt(), dc_table(), ac_table(), frame(16, 8, &one), sos(&[1]), entropy(&(first + &second))]);
+    let want = decode(&baseline).unwrap();
+
+    // The lowest bit comes later: 2 and -1, then 1 at 1, and -1 at 3.
+    let dc = band(&[1], 0, 0, 0x01, "001010001000");
+    let dc_rest = band(&[1], 0, 0, 0x10, "11");
+    // The run is the rest of the first block and all of the second one.
+    let coarse = band(&[1], 1, 63, 0x01, &ac("01:1 11:0 10:0"));
+    // Three zeros up to the new value, and on the way the bits of the two old ones.
+    let fine = band(&[1], 1, 63, 0x10, &ac("31:110 00 11:0 f0 11:1 00"));
+    let head = progressive(16, &one);
+    let show = |parts: &[&Vec<u8>]| {
+        let parts: Vec<Vec<u8>> = parts.iter().map(|&part| part.clone()).collect();
+        decode(&file(&[&[head.clone()], &parts[..]].concat())).unwrap()
+    };
+    let (dc_table, ac_table) = (dc_table(), ac_table());
+    // Each table comes only before the scan that needs it.
+    assert!(show(&[&dc_table, &dc, &dc_rest, &ac_table, &coarse, &fine]) == want);
+    assert!(show(&[&ac_table, &coarse, &fine, &dc_table, &dc, &dc_rest]) == want);
+    assert!(show(&[&ac_table, &coarse, &dc_table, &dc, &fine, &dc_rest]) == want);
+
+    // The same in three bands. The bits of the old values are for those of the band.
+    let low = band(&[1], 1, 2, 0, &ac("02:11 00 11:0"));
+    let middle = band(&[1], 3, 6, 0x01, &ac("01:0 10:0"));
+    let middle_rest = band(&[1], 3, 6, 0x10, &ac("21:10 00 00"));
+    let high = band(&[1], 7, 63, 0, &ac("00 00"));
+    let without_20 = "0011101".to_string() + &ac("02:11 12:01 21:1 00") + "0011001" + &ac("11:0 00");
+    let head = [dqt(), dc_table.clone(), ac_table.clone(), frame(16, 8, &one), sos(&[1])].concat();
+    let want = decode(&file(&[head, entropy(&without_20)])).unwrap();
+    assert!(show(&[&dc_table, &dc, &dc_rest, &ac_table, &high, &middle, &low, &middle_rest]) == want);
+}
+
+#[test]
+fn bits_of_dc_values_need_no_table() {
+    // The second scan alone, for three components at once.
+    let jpeg = file(&[adobe(0), progressive(8, &RGB), band(&[1, 2, 3], 0, 0, 0x43, "101")]);
+    assert_eq!(row(&decode(&jpeg).unwrap(), 0)[0], [136, 128, 136]);
+}
+
+#[test]
+fn a_bit_that_is_there_is_not_added_again() {
+    let head = [progressive(8, &[(1, 0x11)]), dc_table(), ac_table(), band(&[1], 1, 63, 0, &ac("01:1 00"))].concat();
+    let again = band(&[1], 1, 63, 0x10, &ac("00:1"));
+    assert!(decode(&file(&[head.clone(), again])) == decode(&file(&[head])));
+}
+
+#[test]
+fn half_a_block_counts_only_before_a_marker() {
+    // It has a value and no end.
+    let head = [progressive(8, &[(1, 0x11)]), dc_table(), ac_table(), band(&[1], 0, 0, 0, "0000")].concat();
+    let jpeg = file(&[head, band(&[1], 1, 63, 0, &ac("02:11"))]);
+    assert!(row(&decode(&jpeg).unwrap(), 0)[0][0] > 128);
+    assert_eq!(row(&decode(&jpeg[..jpeg.len() - 2]).unwrap(), 0), [[128; 3]; 8]);
+}
+
+#[test]
+fn a_restart_ends_a_run_of_blocks() {
+    // The run is for three blocks more, but the second one has a value of its own.
+    let head = [progressive(16, &[(1, 0x11)]), dc_table(), ac_table(), segment(0xDD, &[0, 1])].concat();
+    let show = |second: &str| {
+        let scan = band(&[1], 1, 63, 0, &ac("10:1"));
+        let jpeg = file(&[head.clone(), scan, vec![0xFF, 0xD0], entropy(&ac(second))]);
+        row(&decode(&jpeg).unwrap(), 0)
+    };
+    let (with, without) = (show("02:11 00"), show("00"));
+    assert_eq!((&with[..8], &without[..]), (&without[..8], &[[128; 3]; 16][..]));
+    assert!(with[8][0] > 128 && with[15][0] < 128);
+}
+
+#[test]
+fn bands_that_do_not_exist() {
+    let tables = [dc_table(), ac_table()].concat();
+    let head = [adobe(0), progressive(8, &RGB), tables].concat();
+    let good = band(&[1, 2, 3], 0, 0, 0, &"00011".repeat(3));
+    for (ids, first, last, bits) in [
+        (&[1_u8][..], 0, 1, 0),
+        (&[1], 0, 63, 0),
+        (&[1], 1, 0, 0),
+        (&[1], 5, 4, 0),
+        (&[1], 1, 64, 0),
+        (&[1], 64, 64, 0),
+        (&[1], 0, 0, 0x0E),
+        (&[1], 0, 0, 0xFE),
+        (&[1], 1, 63, 0x20),
+        (&[1], 1, 63, 0x11),
+        (&[1], 1, 63, 0x12),
+        // Only DC values can come with those of other components.
+        (&[1, 2], 1, 63, 0),
+    ] {
+        let bad = band(ids, first, last, bits, "0000");
+        assert_eq!(decode(&file(&[head.clone(), bad.clone()])), Err(DecodeError::BadHeader));
+        let jpeg = file(&[head.clone(), good.clone(), bad, good.clone()]);
+        assert_eq!(row(&decode(&jpeg).unwrap(), 0)[0], [129; 3]);
+    }
+    // A scan that needs a table that is not there.
+    for (first, table) in [(0, ac_table()), (1, dc_table())] {
+        let jpeg = file(&[progressive(8, &[(1, 0x11)]), table, band(&[1], first, first, 0, "0000")]);
+        assert_eq!(decode(&jpeg), Err(DecodeError::BadHeader));
+    }
+}
+
+#[test]
+fn a_hundred_progressive_scans_are_read() {
+    // Each gives another value, also if there is no end of them.
+    let head = [progressive(8, &[(1, 0x11)]), dc_table()].concat();
+    let (one, two) = (band(&[1], 0, 0, 0, "00011"), band(&[1], 0, 0, 0, "001010"));
+    let sample = |scans: usize| {
+        let jpeg = file(&[head.clone(), one.repeat(scans - 1), two.clone()]);
+        row(&decode(&jpeg).unwrap(), 0)[0][0]
+    };
+    assert_eq!((sample(100), sample(101), sample(100_000)), (130, 129, 129));
+}
+
 // --- Tables and headers ---
 
 #[test]
@@ -600,9 +768,9 @@ fn sizes_are_checked_first() {
 #[test]
 fn a_lot_of_fill_bytes() {
     // Counting them again for every bit that is missing would take minutes.
-    for end in [&[][..], &[0xD9], &[0]] {
+    for (end, shown) in [(&[][..], Err(DecodeError::NoPixels)), (&[0xD9], Ok(8)), (&[0], Err(DecodeError::NoPixels))] {
         let jpeg = gray(9, vec![], [&[0xFF; 10_000_000], end].concat());
-        assert_eq!(decode(&jpeg[..jpeg.len() - 2]).unwrap().rgba.len(), 72 * 8 * 4);
+        assert_eq!(decode(&jpeg[..jpeg.len() - 2]).map(|image| shown_rows(&image)), shown);
     }
 }
 
@@ -616,6 +784,9 @@ fn files_cut_at_every_byte() {
         for cut in 0..jpeg.len() {
             match decode(&jpeg[..cut]) {
                 Ok(image) => {
+                    // What is shown is right, and the rest is missing.
+                    let shown = shown_rows(&image) * width;
+                    assert!(image.rgba[..shown] == whole[..shown], "{name} cut at {cut}");
                     let same = image.rgba.chunks_exact(width).zip(whole.chunks_exact(width)).take_while(|(a, b)| a == b);
                     let now = same.count();
                     assert!(now >= rows, "{name} cut at {cut}: {now} rows after {rows}");
@@ -625,6 +796,94 @@ fn files_cut_at_every_byte() {
             }
         }
         assert!(decode(&jpeg[..jpeg.len() - 2]).unwrap().rgba == whole, "{name} without the end marker");
+    }
+}
+
+#[test]
+fn progressive_files_cut_at_every_byte() {
+    for name in PROGRESSIVE {
+        let jpeg = read(&format!("{name}.jpg"));
+        let whole = decode(&jpeg).unwrap();
+        let far = |image: &Image| image.rgba.iter().zip(&whole.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let scans: Vec<usize> = (0..jpeg.len() - 1).filter(|&at| jpeg[at..at + 2] == [0xFF, 0xDA]).collect();
+        let mut rows = 0;
+        for cut in 0..jpeg.len() {
+            match decode(&jpeg[..cut]) {
+                Ok(image) => {
+                    assert!(shown_rows(&image) >= rows, "{name} cut at {cut}");
+                    rows = shown_rows(&image);
+                    // The first scan has a value for every block.
+                    assert!(cut < scans[1] || rows == whole.height as usize, "{name} cut at {cut}");
+                }
+                Err(_) => assert_eq!(rows, 0, "{name} cut at {cut}"),
+            }
+        }
+        assert!(decode(&jpeg[..jpeg.len() - 2]).unwrap() == whole, "{name} without the end marker");
+
+        // The last scan makes blocks better, also the one that is cut. Filters could sum up what is still wrong.
+        if name != "ycc444-progressive" && name != "gray-progressive" {
+            continue;
+        }
+        let last = scans[scans.len() - 1];
+        let before = far(&decode(&jpeg[..last]).unwrap());
+        for cut in last..jpeg.len() {
+            assert!(far(&decode(&jpeg[..cut]).unwrap()) <= before, "{name} cut at {cut}");
+        }
+    }
+}
+
+#[test]
+fn rows_that_are_missing() {
+    // Three rows of MCUs, of which the third one is not there.
+    let cut = |progressive: bool, components: &[(u8, u8)], blocks_in_mcu: usize| {
+        let ids: Vec<u8> = components.iter().map(|c| c.0).collect();
+        let mut header = frame(8 * (components[0].1 >> 4) as u16, 24 * (components[0].1 & 15) as u16, components);
+        let mut scan = sos(&ids);
+        if progressive {
+            header[1] = 0xC2;
+            let band = scan.len() - 2;
+            scan[band] = 0;
+        }
+        let data = blocks_of(&vec![0; blocks_in_mcu * 2], progressive);
+        let jpeg = file(&[dqt(), dht(), header, scan, data]);
+        // With an end marker there is nothing missing, and it is gray.
+        assert_eq!(shown_rows(&decode(&jpeg).unwrap()) as u32, dimensions(&jpeg).unwrap().1);
+        shown_rows(&decode(&jpeg[..jpeg.len() - 2]).unwrap())
+    };
+    for progressive in [false, true] {
+        assert_eq!(cut(progressive, &[(1, 0x11)], 1), 16);
+        assert_eq!(cut(progressive, &RGB, 3), 16);
+        // The filter would need the samples of the next row.
+        assert_eq!(cut(progressive, &[(1, 0x12), (2, 0x11), (3, 0x11)], 4), 30);
+        assert_eq!(cut(progressive, &[(1, 0x22), (2, 0x21), (3, 0x21)], 8), 30);
+        // These have no filter.
+        assert_eq!(cut(progressive, &[(1, 0x14), (2, 0x11), (3, 0x11)], 6), 64);
+        assert_eq!(cut(progressive, &[(1, 0x42), (2, 0x11), (3, 0x11)], 10), 32);
+    }
+
+    // A row needs all components, and a scan of one component has more rows of blocks than there are MCUs.
+    let head = [dqt(), dht(), frame(16, 48, &[(1, 0x22), (2, 0x11), (3, 0x11)])].concat();
+    let scan = |id: u8, count: usize| [sos(&[id]), blocks(&vec![0; count])].concat();
+    let rows = |scans: &[Vec<u8>]| decode(&[&[0xFF, 0xD8], &head[..], &scans.concat()].concat()).map(|i| shown_rows(&i));
+    assert_eq!(rows(&[scan(1, 12), scan(2, 3)]), Err(DecodeError::NoPixels));
+    assert_eq!(rows(&[scan(2, 3), scan(3, 3), scan(1, 12)]), Ok(48));
+    // Seven of twelve blocks are three rows of them, and so one of MCUs.
+    assert_eq!(rows(&[scan(2, 3), scan(3, 3), scan(1, 7)]), Ok(14));
+    assert_eq!(rows(&[scan(2, 3), scan(3, 3), scan(1, 8)]), Ok(30));
+
+    // Only the first scan of the DC values counts, and a second one takes nothing away.
+    let head = [&[0xFF, 0xD8], &[progressive(16, &[(1, 0x11)]), dc_table(), ac_table()].concat()[..]].concat();
+    let rows = |scan: Vec<u8>| decode(&[&head[..], &scan].concat()).map(|image| shown_rows(&image));
+    let (dc, ac) = (band(&[1], 0, 0, 0, "00000000"), band(&[1], 1, 63, 0, &ac("00 00")));
+    assert_eq!(rows(ac.clone()), Err(DecodeError::NoPixels));
+    assert_eq!(rows([ac, dc.clone()].concat()), Ok(8));
+    assert_eq!(rows([dc, band(&[1], 0, 0, 0, "")].concat()), Ok(8));
+
+    // With two columns of samples there is no filter.
+    for (width, want) in [(4, 16), (5, 14)] {
+        let header = frame(width, 32, &[(1, 0x22), (2, 0x11), (3, 0x11)]);
+        let jpeg = [&[0xFF, 0xD8], &[dqt(), dht(), header, sos(&[1, 2, 3]), blocks(&[0; 6])].concat()[..]].concat();
+        assert_eq!(decode(&jpeg).map(|image| shown_rows(&image)), Ok(want));
     }
 }
 

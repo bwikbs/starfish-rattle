@@ -194,7 +194,7 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, i
             });
         }
         PaintCmd::FillRound { rect, corners, color } => {
-            if let Some(mask) = Mask::new(&round_rect(rect, corners), None, pixmap.clip()) {
+            if let Some(mask) = Mask::inside(&round_rect(rect, corners), pixmap.clip()) {
                 pixmap.fill_mask(&mask, rgba8(*color));
             }
         }
@@ -245,14 +245,20 @@ fn moved(r: &Rect, offset: (f32, f32)) -> Rect {
     Rect { x: r.x + offset.0, y: r.y + offset.1, ..*r }
 }
 
-/// `r` with `spread` more on each side. The round corners grow too (CSS Backgrounds 3 §7.1.1).
-// shortcut: by all of `spread`, as in starfish-rs, where CSS has radii below it grow less; follow the
-// formula there when such shadows look too round.
+/// `r` with `spread` more on each side. The round corners grow too, but one with a radius below the
+/// spread less than by all of it (CSS Backgrounds 3 §6.1.1). starfish-rs has none of that, but Chrome has.
 fn grown(r: &Rect, corners: &Corners, spread: f32) -> RoundRect {
+    let cube = |v: f32| v * v * v;
     let grow = |radii: &[f32; 4]| {
         std::array::from_fn(|i| {
-            let is_round = corners.x[i] > 0.0 && corners.y[i] > 0.0;
-            if is_round { (radii[i] + spread).max(0.0) } else { 0.0 }
+            let (x, y) = (corners.x[i], corners.y[i]);
+            if x <= 0.0 || y <= 0.0 {
+                return 0.0;
+            }
+            // How much of the box's sides the corner takes: a circle stays one.
+            let taken = (2.0 * (x / r.width).min(y / r.height)).min(1.0);
+            let less = if radii[i] < spread { cube(1.0 - radii[i] / spread) * (1.0 - cube(taken)) } else { 0.0 };
+            (radii[i] + spread * (1.0 - less)).max(0.0)
         })
     };
     RoundRect {
@@ -268,18 +274,12 @@ fn grown(r: &Rect, corners: &Corners, spread: f32) -> RoundRect {
 fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: &LinearGradient) {
     let mut shape = round_rect(rect, corners);
     if corners.is_square() {
-        // The pixels that `fill_rect` takes.
-        let snap = |start: f32, size: f32| {
-            let first = round_half_up(start);
-            (first, (round_half_up(start + size) - first).max(1.0))
-        };
-        if rect.width <= 0.0 || rect.height <= 0.0 || rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0 {
+        if rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0 {
             return;
         }
-        (shape.x, shape.width) = snap(rect.x, rect.width);
-        (shape.y, shape.height) = snap(rect.y, rect.height);
+        shape = round_rect(&snapped(rect), corners);
     }
-    let Some(mask) = Mask::new(&shape, None, pixmap.clip()) else { return };
+    let Some(mask) = Mask::inside(&shape, pixmap.clip()) else { return };
     let (width, height) = (rect.width as f64, rect.height as f64);
     let (dx, dy) = match gradient.line {
         GradientLine::Angle(degrees) => {
@@ -347,6 +347,16 @@ fn sin_cos(degrees: f32) -> (f64, f64) {
         3 => (-cos, sin),
         _ => (sin, cos),
     }
+}
+
+/// The whole pixels that `fill_rect` takes for `r`, which are none if it is empty.
+pub(crate) fn snapped(r: &Rect) -> Rect {
+    let snap = |start: f32, size: f32| {
+        let first = round_half_up(start);
+        (first, if size > 0.0 { (round_half_up(start + size) - first).max(1.0) } else { 0.0 })
+    };
+    let ((x, width), (y, height)) = (snap(r.x, r.width), snap(r.y, r.height));
+    Rect { x, y, width, height }
 }
 
 /// `v.round()`, but halves below 0 go up as those above 0 do. A box or a line of text then moves as
@@ -556,6 +566,12 @@ mod tests {
         assert_eq!(seen(&shadow(0.0, 2.0, round(0.0))), [255, 0, 0, 255, 255]);
         // Its corners grow with it only if they are round.
         assert_eq!(rgb(&shadow(0.0, 2.0, round(3.0)), 27, 25), [255; 3]);
+        let radius = |w: f32, r: f32, spread: f32| grown(&rect(0.0, 0.0, w, 30.0), &round(r), spread).rx[0];
+        // 3 + 6 * (1 - 1 / 8), and all of the spread for a circle.
+        assert!((radius(1e4, 3.0, 6.0) - 8.25).abs() < 1e-3);
+        assert_eq!([radius(1e4, 6.0, 6.0), radius(30.0, 15.0, 20.0), radius(30.0, 5.0, -6.0)], [12.0, 35.0, 0.0]);
+        // Chrome 159 has 19.6 to 19.7.
+        assert!((radius(30.0, 6.0, 20.0) - 19.58).abs() < 0.01);
         assert_eq!(seen(&shadow(0.0, -6.0, round(0.0))), [255; 5]);
         let blurred = seen(&shadow(6.0, 0.0, round(0.0)));
         assert!(blurred[0] == 255 && (1..255).contains(&blurred[1]) && (1..255).contains(&blurred[4]), "{blurred:?}");
@@ -684,6 +700,15 @@ mod tests {
             let off = plain.data().iter().zip(layered.data()).map(|(a, b)| a.abs_diff(*b)).max();
             assert!(off <= Some(1), "{cmd:?}: {off:?}");
         }
+    }
+
+    #[test]
+    fn a_layer_holds_all_of_a_wide_shadow() {
+        let (rect, corners, offset) = (rect(100.0, 100.0, 60.0, 60.0), round(0.0), (0.0, 0.0));
+        let shadow = PaintCmd::Shadow { rect, corners, color: BLACK, blur: 60.0, spread: 30.0, offset };
+        let draw = |cmds: &[PaintCmd]| rasterize(cmds, 260, 260, &fonts(), &ImageStore::new());
+        let (plain, layered) = (draw(&[shadow.clone()]), draw(&layer(1.0, &[shadow])));
+        assert!(plain.data().iter().zip(layered.data()).all(|(a, b)| a.abs_diff(*b) <= 1));
     }
 
     #[test]

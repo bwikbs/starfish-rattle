@@ -51,6 +51,10 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()`나 `vw` 위치가 있거나 1024바이트가 넘으면 그릴 수 없는 이미지로 본다(다음 줄). 색 위치는 앞의 64개만 남긴다.
   - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않거나 읽지 못한 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. 인자가 틀린 `url()`이나 그라디언트를 가려내지 못해서 `linear-gradient(x) blue`도 파랑이 되고(Chrome은 버린다), `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
   - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.
+  - 둥근 상자의 테두리는 고리 하나다. 폭이 0인 변이 있으면 이웃 변의 곡선이 그 변 쪽으로 끝까지 가늘어지며 이어진다(Chrome은 모서리의 대각선에서 자른다).
+  - 불투명한 테두리가 있는 둥근 상자의 배경은 테두리 밑으로 들어가지 않으므로, 둘이 만나는 곡선 위의 픽셀에 뒤의 색이 최대 1/4 비친다(starfish-rs와 같다. Chrome은 비치지 않는다).
+  - 둥근 모서리와 `circle` 마커의 안티에일리어싱은 정확한 넓이라서 가장자리 픽셀이 Chrome과 다르다(측정: 무작위 상자에서 채널 차 최대 98. 모양은 같다).
+  - 흐린 그림자는 상자 흐림 세 번이고 반지름을 정수로 반올림한다. 차이는 blur가 작을 때 가장 크다(측정: 3px에서 채널 차 최대 37).
   - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
   - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
@@ -71,6 +75,9 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
   - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
   - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - 덜 읽힌 progressive JPEG는 계수 그대로라 8×8 블록이 보인다(Chrome은 libjpeg의 block smoothing으로 부드럽게 한다. 다 읽힌 파일은 같다).
+  - 끊긴 JPEG는 마지막으로 온전한 MCU 행까지 보인다. Chrome은 `EOI`가 없으면 끝의 MCU 행 하나를, progressive의 첫 스캔에서는 둘이나 셋을 더 비우고, 성분이 스캔마다 따로 오는 baseline은 아예 비운다.
+  - 뒤쪽 스캔의 머리말이나 표가 깨진 progressive JPEG는 그때까지의 그림을 보인다(Chrome은 파일을 한꺼번에 받으면 비워 둔다).
   - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
   - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
   - `src`의 `file:` URL과 `//localhost/…`은 깨진 이미지다(Chrome은 연다). `<base href>`는 보지 않는다. 그 밖의 상대·절대 경로, `%` 이스케이프, `?`와 `#`은 Chrome과 같다(115가지로 측정. 하나, `a.png/.`만 여기서는 열린다).
@@ -648,6 +655,8 @@ impl Mask {
     /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
     /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
     pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
+    /// 구멍 없는 `new`와 같되, 반지름을 `new`의 `hole`처럼 줄이지 않는다. 테두리 안쪽을 채우는 배경에 쓴다(FX).
+    pub fn inside(shape: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
 /// 디코드한 이미지와, 줄여 그릴 때 쓰는 절반 크기들(1 × 1까지). straight RGBA8.
@@ -847,7 +856,7 @@ pub enum DecodeError {
     Unsupported,
     /// `width * height > max_pixels`.
     TooLarge,
-    /// 스캔이 하나도 없다.
+    /// 스캔이 하나도 없거나 온전한 행이 하나도 없다.
     NoPixels,
 }
 
@@ -860,7 +869,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
-- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). JPEG-B가 넣고, JPEG-A에서는 회색(128)에 알파 255다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). 모든 성분의 (progressive는 첫 DC 스캔의) MCU 행이 온전한 데까지가 있는 부분이고, 다음 MCU 행이 있어야 거를 수 있는 끝의 행은 뺀다. 한 행도 없으면 `NoPixels`다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
 - PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
 - JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.
