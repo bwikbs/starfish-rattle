@@ -350,6 +350,8 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, i
                 pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
             }
         }
+        // No letter reaches 40 em, and to look at the outlines of all of a long page takes seconds.
+        PaintCmd::GlyphRun { origin, font, .. } if (origin.1 - page.1 as f32) > 40.0 * font.size => {}
         PaintCmd::GlyphRun { origin, text, font, color, ascent } => {
             place_glyphs(*origin, text, font, *ascent, fonts, |g, at| {
                 let seen = fonts
@@ -702,6 +704,25 @@ mod tests {
         // Off the page but for its foot, then but for its top.
         assert_eq!(ink(30.0), []);
         assert_eq!(ink(-12.0), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_slanted_letter_is_whole_in_a_layer() {
+        let cmd = PaintCmd::GlyphRun {
+            origin: (0.0, 0.0),
+            text: "l".to_string(),
+            font: FontSpec { italic: true, ..plain(40.0) },
+            color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            ascent: 38.0,
+        };
+        // The layer is as large as what is in it.
+        let layer = [PaintCmd::PushLayer { opacity: 0.5 }, cmd.clone(), PaintCmd::PopLayer];
+        let pm = rasterize(&layer, 40, 50, &fonts(), &ImageStore::new());
+        let direct = rasterize(&[cmd], 40, 50, &fonts(), &ImageStore::new());
+        for (x, y) in (0..50).flat_map(|y| (0..40).map(move |x| (x, y))) {
+            let [full, half] = [&direct, &pm].map(|pm| 255 - pm.pixel(x, y).unwrap()[0] as i32);
+            assert!((full - 2 * half).abs() <= 2, "at {x},{y}: {full}, {half}");
+        }
     }
 
     #[test]

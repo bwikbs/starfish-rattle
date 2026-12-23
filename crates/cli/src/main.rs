@@ -29,8 +29,9 @@ fn exit_code(result: Result<(), String>) -> ExitCode {
 }
 
 const USAGE: &str = "\
-usage: starfish render <input.html> -o <out.png> [--width N] [--font PATH] [--font-bold PATH]
-       starfish dump <dom|style|layout|display> <input.html> [--width N] [--font PATH] [--font-bold PATH]";
+usage: starfish render <input.html> -o <out.png> [--width N] [FONTS]
+       starfish dump <dom|style|layout|display> <input.html> [--width N] [FONTS]
+fonts: [--font PATH] [--font-bold PATH] [--font-fallback PATH], the last for characters that the others lack";
 
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut iter = args.into_iter();
@@ -54,6 +55,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let mut width: u32 = 800;
     let mut font = DEFAULT_REGULAR_PATH.to_string();
     let mut font_bold: Option<String> = None;
+    let mut font_fallback: Option<String> = None;
 
     while let Some(arg) = iter.next() {
         let mut value = || iter.next().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
@@ -62,6 +64,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             "--width" => width = parse_width(&value()?)?,
             "--font" => font = value()?,
             "--font-bold" => font_bold = Some(value()?),
+            "--font-fallback" => font_fallback = Some(value()?),
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'\n{USAGE}")),
             positional => {
                 if input.is_some() {
@@ -87,7 +90,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         bold: Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)),
         mono: Some(DEFAULT_MONO_PATH),
         mono_bold: Some(DEFAULT_MONO_BOLD_PATH),
-        fallback: None,
+        fallback: font_fallback.as_deref(),
     })?;
 
     let base = Path::new(&input).parent();
@@ -208,7 +211,7 @@ mod tests {
             let message = error(&["dump", "dom", input]);
             assert!(message.starts_with(&format!("reading {input}: ")), "{message}");
         }
-        for flag in ["--font", "--font-bold"] {
+        for flag in ["--font", "--font-bold", "--font-fallback"] {
             for path in ["/nonexistent.ttf", folder] {
                 let message = error(&["dump", "dom", DEMO, flag, path]);
                 assert!(message.starts_with(&format!("reading font {path}: ")), "{message}");

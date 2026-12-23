@@ -29,14 +29,28 @@ pub struct FontPaths<'a> {
     pub mono: Option<&'a str>,
     /// Not used without `mono`.
     pub mono_bold: Option<&'a str>,
-    /// Not used yet: for characters that the others lack.
+    /// For characters that the others lack. Without it, the first usable file of `FALLBACK_PATHS`.
     pub fallback: Option<&'a str>,
 }
 
-/// Reads the font files. The regular face does for each other file that is not given or cannot be read.
+/// Where a font with Korean may be, the best first. The last one has only Chinese and Japanese.
+pub const FALLBACK_PATHS: &[&str] = &[
+    // Debian and Ubuntu, Fedora before and after 33, Arch
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/nanum-gothic-fonts/NanumGothic.ttf",
+    "/usr/share/fonts/TTF/NanumGothic.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
+    "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+    "/usr/share/fonts/truetype/baekmuk/gulim.ttf",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+];
+
+/// Reads the font files. The regular face does for `bold` if that cannot be read, and for the monospace
+/// ones also if they are damaged. A `fallback` that is given has to be usable.
 /// The error is a message for people.
 pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String> {
-    let FontPaths { regular, bold, mono, mono_bold, .. } = *paths;
+    let FontPaths { regular, bold, mono, mono_bold, fallback } = *paths;
     let read = |path: Option<&str>| path.and_then(|path| std::fs::read(path).ok());
     let unusable = |first: &str, second: Option<&str>, e: FaceError| {
         let second = second.map_or(String::new(), |path| format!(" or {path}"));
@@ -46,10 +60,29 @@ pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String> {
     let bold_data = read(bold);
     let named = bold.filter(|_| bold_data.is_some());
     let fonts = FontDb::from_bytes(data, bold_data).map_err(|e| unusable(regular, named, e))?;
-    let (Some(mono), Some(data)) = (mono, read(mono)) else { return Ok(fonts) };
-    let bold_data = read(mono_bold);
-    let named = mono_bold.filter(|_| bold_data.is_some());
-    fonts.with_mono(data, bold_data).map_err(|e| unusable(mono, named, e))
+    let fonts = match mono.and_then(usable) {
+        Some(data) => {
+            fonts.with_mono(data, mono_bold.and_then(usable)).map_err(|e| unusable(mono.unwrap_or_default(), None, e))?
+        }
+        None => fonts,
+    };
+    let (path, data) = match fallback {
+        Some(path) => (path, std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?),
+        None => match first_usable(FALLBACK_PATHS) {
+            Some(found) => found,
+            None => return Ok(fonts),
+        },
+    };
+    fonts.with_fallback(data).map_err(|e| unusable(path, None, e))
+}
+
+/// The bytes of a font file, if it can be used.
+fn usable(path: &str) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().filter(|data: &Vec<u8>| FontDb::from_bytes(data.clone(), None).is_ok())
+}
+
+fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
+    paths.iter().find_map(|path: &&'a str| Some((*path, usable(path)?)))
 }
 
 /// The text of each `<style>` element, in document order. Each is a sheet of its own, so that an unclosed
@@ -115,7 +148,7 @@ fn clamp_dimension(px: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_font::DEFAULT_REGULAR_PATH;
+    use starfish_font::{DEFAULT_REGULAR_PATH, FontSpec};
 
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/demo.html");
     const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/page.html");
@@ -240,7 +273,27 @@ mod tests {
         let nowhere = Some("/nonexistent.ttf");
         assert!(load(DEFAULT_REGULAR_PATH, nowhere, nowhere, nowhere).is_ok());
         assert!(load(DEFAULT_REGULAR_PATH, None, Some(DEFAULT_REGULAR_PATH), nowhere).is_ok());
-        let not_a_font = load(DEFAULT_REGULAR_PATH, nowhere, Some(DEMO), nowhere).err().unwrap();
-        assert!(not_a_font.starts_with(&format!("unusable font {DEMO}: ")), "{not_a_font}");
+    }
+
+    #[test]
+    fn damaged_files_that_nobody_named_are_as_missing_ones() {
+        let regular = DEFAULT_REGULAR_PATH;
+        let mono = Some(starfish_font::DEFAULT_MONO_PATH);
+        let width = |mono, mono_bold| {
+            let fonts = load_fonts(&FontPaths { regular, mono, mono_bold, ..FontPaths::default() }).unwrap();
+            let font = FontSpec { mono: true, weight: 700, italic: false, size: 2048.0, letter_spacing: 0.0 };
+            fonts.advance_width("i", &font)
+        };
+        assert_eq!(width(Some(DEMO), mono), width(None, None));
+        // The sound one of the two is used.
+        assert_eq!((width(mono, Some(DEMO)), width(None, None)), (1233.0, 569.0));
+
+        assert_eq!(first_usable(&["/nonexistent.ttf", DEMO, regular, "/other.ttf"]).unwrap().0, regular);
+        assert!(first_usable(&["/nonexistent.ttf", DEMO]).is_none());
+        let load = |fallback| load_fonts(&FontPaths { regular, fallback: Some(fallback), ..FontPaths::default() });
+        assert!(load(regular).is_ok());
+        let messages = ["/nonexistent.ttf", DEMO].map(|path| load(path).err().unwrap());
+        assert!(messages[0].starts_with("reading font /nonexistent.ttf: "), "{messages:?}");
+        assert!(messages[1].starts_with(&format!("unusable font {DEMO}: ")), "{messages:?}");
     }
 }
