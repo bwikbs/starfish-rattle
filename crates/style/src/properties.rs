@@ -10,7 +10,7 @@ use starfish_css::{Component, Declaration, Rgba, Value};
 
 use crate::computed::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Display, FlexDirection, FlexWrap,
-    Float, FontWeight, JustifyContent, Length, LineHeight, ListStyleType, Overflow, OverflowWrap, Position,
+    Float, FontSizeKind, FontWeight, JustifyContent, Length, LineHeight, ListStyleType, Overflow, OverflowWrap, Position,
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
@@ -27,9 +27,12 @@ pub(crate) fn in_range(v: f32) -> f32 {
 /// `border-width: medium`, the initial value.
 pub(crate) const MEDIUM: f32 = 3.0;
 
-/// The parsed families of `font-family` and `font` declarations by source order, `None` for an invalid
-/// one. One long list can apply to every element, so it is parsed and stored once.
-pub(crate) type FontFamilies = BTreeMap<usize, Option<Rc<Vec<String>>>>;
+/// The families of a declaration, and whether they are `monospace` alone.
+pub(crate) type Families = (Rc<Vec<String>>, bool);
+
+/// Those of `font-family` and `font` declarations by source order, `None` for an invalid one. One long
+/// list can apply to every element, so it is parsed and stored once.
+pub(crate) type FontFamilies = BTreeMap<usize, Option<Families>>;
 
 /// What is known only when all declarations are applied.
 #[derive(Default)]
@@ -154,18 +157,23 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             pending.shadow_is_current_color = false;
         }
         "opacity" => style.opacity = from.opacity,
-        "font-size" => style.font_size = from.font_size,
-        // The cascade has set the size before.
+        "font-size" => {
+            style.font_size = from.font_size;
+            style.font_size_kind = from.font_size_kind;
+        }
+        // The cascade has set the size and the family before.
         "font" => {
             style.italic = from.italic;
             style.font_weight = from.font_weight;
             style.line_height = from.line_height;
-            style.font_family = Rc::clone(&from.font_family);
         }
         "font-style" => style.italic = from.italic,
         "font-weight" => style.font_weight = from.font_weight,
         "line-height" => style.line_height = from.line_height,
-        "font-family" => style.font_family = Rc::clone(&from.font_family),
+        "font-family" => {
+            style.font_family = Rc::clone(&from.font_family);
+            style.monospace = from.monospace;
+        }
         "text-align" => style.text_align = from.text_align,
         "text-decoration" | "text-decoration-line" => style.text_decoration_line = from.text_decoration_line,
         "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
@@ -403,14 +411,18 @@ fn px(c: &Component, units: &Units) -> Option<f32> {
     }
 }
 
-/// `units` are those of the parent.
-pub(crate) fn font_size_of(c: &Component, units: &Units) -> Option<f32> {
+/// `units` are those of the parent, whose size may be absolute, which makes a relative one absolute too.
+pub(crate) fn font_size_of(c: &Component, units: &Units) -> Option<(f32, FontSizeKind)> {
     if let Some(size) = font_size_word(c, units.em) {
         return Some(size);
     }
     match length(c, units).filter(|_| !is_negative(c))? {
-        Length::Px(px) => Some(px),
-        Length::Percent(percent) => Some(in_range(units.em * percent / 100.0)),
+        // Math with `em` in it is absolute in Chrome.
+        Length::Px(px) if matches!(c, Component::Dimension { unit, .. } if unit == "em") => {
+            Some((px, FontSizeKind::Relative))
+        }
+        Length::Px(px) => Some((px, FontSizeKind::Absolute)),
+        Length::Percent(percent) => Some((in_range(units.em * percent / 100.0), FontSizeKind::Relative)),
         Length::Auto | Length::Calc { .. } => None,
     }
 }
@@ -502,21 +514,49 @@ fn font_style_of(comps: &[Component]) -> Option<(bool, usize)> {
     }
 }
 
-/// The keywords of `font-size`, as Chrome has them for a `medium` of 16 px.
-fn font_size_word(c: &Component, parent: f32) -> Option<f32> {
-    let words = [
-        ("smaller", in_range(parent / 1.2)),
-        ("larger", in_range(parent * 1.2)),
-        ("xx-small", 9.0),
-        ("x-small", 10.0),
-        ("small", 13.0),
-        ("medium", 16.0),
-        ("large", 18.0),
-        ("x-large", 24.0),
-        ("xx-large", 32.0),
-        ("xxx-large", 48.0),
-    ];
-    words.into_iter().find(|(word, _)| is_word(c, word)).map(|(_, size)| size)
+/// The keywords of `font-size` and their sizes in Chrome, the last ones in `monospace` alone.
+const FONT_SIZES: [(&str, f32, f32); 8] = [
+    ("xx-small", 9.0, 9.0),
+    ("x-small", 10.0, 10.0),
+    ("small", 13.0, 12.0),
+    ("medium", 16.0, 13.0),
+    ("large", 18.0, 16.0),
+    ("x-large", 24.0, 20.0),
+    ("xx-large", 32.0, 26.0),
+    ("xxx-large", 48.0, 39.0),
+];
+
+/// `medium` in `FONT_SIZES`.
+pub(crate) const MEDIUM_FONT: u8 = 3;
+
+fn font_size_word(c: &Component, parent: f32) -> Option<(f32, FontSizeKind)> {
+    if is_word(c, "smaller") {
+        return Some((in_range(parent / 1.2), FontSizeKind::Relative));
+    }
+    if is_word(c, "larger") {
+        return Some((in_range(parent * 1.2), FontSizeKind::Relative));
+    }
+    let i = FONT_SIZES.iter().position(|(word, _, _)| is_word(c, word))?;
+    Some((FONT_SIZES[i].1, FontSizeKind::Word(i as u8)))
+}
+
+/// Fits the size, which is still that for the family of `parent`, to the family of `style`.
+pub(crate) fn fit_font_size(style: &mut ComputedStyle, parent: &ComputedStyle) {
+    let ratio = 13.0 / 16.0;
+    match style.font_size_kind {
+        FontSizeKind::Word(i) => {
+            let (_, size, monospace) = FONT_SIZES[usize::from(i)];
+            style.font_size = if style.monospace { monospace } else { size };
+        }
+        FontSizeKind::Relative if parent.font_size_kind == FontSizeKind::Absolute => {
+            style.font_size_kind = FontSizeKind::Absolute;
+        }
+        FontSizeKind::Relative if style.monospace && !parent.monospace => style.font_size *= ratio,
+        FontSizeKind::Relative if !style.monospace && parent.monospace => {
+            style.font_size = in_range(style.font_size / ratio);
+        }
+        _ => {}
+    }
 }
 
 /// Returns whether there is a value.
@@ -908,7 +948,7 @@ fn text_align_of(comps: &[Component]) -> Option<TextAlign> {
 
 /// A comma list of strings and of names written as words. Read from the source
 /// text, because in the components a word such as `Red` is a color. A word that CSS reserves is no name.
-pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
+pub(crate) fn font_family_of(raw: &str) -> Option<Families> {
     let mut tokens = Tokenizer::new(raw);
     let mut out = Vec::new();
     let mut name = String::new();
@@ -931,10 +971,11 @@ pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
                 if !quoted && reserved.iter().any(|word| name.eq_ignore_ascii_case(word)) {
                     return None;
                 }
+                let monospace = !quoted && out.is_empty() && name.eq_ignore_ascii_case("monospace");
                 out.push(std::mem::take(&mut name));
                 quoted = false;
                 if end == Token::Eof {
-                    return Some(out);
+                    return Some((Rc::new(out), monospace));
                 }
             }
             _ => return None,
@@ -946,9 +987,6 @@ pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
 
 /// 1–4 values → [top, right, bottom, left]. If one is invalid, all are.
 pub(crate) fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component) -> Option<T>) -> Option<[T; 4]> {
-    if comps.len() > 4 {
-        return None;
-    }
     let mut vals = Vec::with_capacity(4);
     for c in comps {
         vals.push(parse(c)?);
@@ -1093,4 +1131,20 @@ fn border_shorthand(comps: &[Component], units: &Units) -> Option<(f32, BorderSt
         }
     }
     Some((width.unwrap_or(MEDIUM), line.unwrap_or(BorderStyle::None), color.flatten()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No value that `font` takes has brackets in it yet.
+    #[test]
+    fn a_function_is_one_component() {
+        for (raw, count, rest) in [
+            ("f(1 2) a", 1, " a"), ("f((1) 2) 3 a", 2, " a"), ("f(g(1) 2) 3 a", 2, " a"), ("1 f(2)/3 a", 4, " a"),
+            ("f(1", 1, ""), ("1", 2, ""),
+        ] {
+            assert_eq!(after_components(raw, count), rest, "{raw}");
+        }
+    }
 }
