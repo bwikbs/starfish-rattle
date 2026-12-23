@@ -178,7 +178,7 @@ fn dimension(value: &str) -> Option<String> {
 }
 
 /// HTML, "rules for parsing non-negative integers". `None` also for one that is too large.
-fn integer(value: &str) -> Option<u32> {
+pub(crate) fn integer(value: &str) -> Option<u32> {
     let value = value.trim_start_matches(is_space);
     let value = value.strip_prefix('+').unwrap_or(value);
     value[..digits(value)].parse().ok()
