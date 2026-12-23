@@ -3,7 +3,6 @@
 //! Each box is an element of its own in the document, `::before` or `::after`, with its text in it, so that layout
 //! and paint need not know of it. The HTML parser never makes such names.
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use starfish_css::tokenizer::{Token, Tokenizer};
@@ -34,27 +33,32 @@ pub(crate) enum Item {
 /// `None` is for `none` and all else that makes no box.
 type Content = Option<Rc<Vec<Item>>>;
 
-/// The valid `content` of all rules, by the index of the rule and whether it is `!important`.
+/// The valid `content` of each rule for a pseudo-element: the normal one and the `!important` one.
 pub(crate) struct Contents {
-    of_rules: BTreeMap<(usize, bool), Content>,
+    // Not a map: a look at one for each rule that matches took far longer than the cascade.
+    of_rules: Vec<[Option<Content>; 2]>,
     /// Those before it are of the UA sheet.
     first_author: usize,
 }
 
 impl Contents {
     pub(crate) fn new(rules: &[PlacedRule], first_author: usize) -> Contents {
-        let mut of_rules = BTreeMap::new();
-        for (i, placed) in rules.iter().enumerate() {
+        let mut of_rules = vec![[None, None]; rules.len()];
+        for (placed, of_rule) in rules.iter().zip(&mut of_rules) {
             if placed.rule.selectors.iter().all(|s| s.pseudo.is_none()) {
                 continue;
             }
             for d in placed.rule.declarations.iter().filter(|d| d.name == "content") {
                 if let Some(content) = content_of(&d.value.components) {
-                    of_rules.insert((i, d.important), content);
+                    of_rule[usize::from(d.important)] = Some(content);
                 }
             }
         }
         Contents { of_rules, first_author }
+    }
+
+    pub(crate) fn has_rule(&self, rule: usize) -> bool {
+        self.of_rules[rule].iter().any(|c| c.is_some())
     }
 
     /// The `content` that the cascade of the rules `matched` gives.
@@ -63,7 +67,7 @@ impl Contents {
         let mut best = None;
         for &(rule, specificity) in matched {
             for important in [false, true] {
-                if let Some(content) = self.of_rules.get(&(rule, important)) {
+                if let Some(content) = &self.of_rules[rule][usize::from(important)] {
                     let key = (important, rule >= self.first_author, specificity, rule);
                     if best.as_ref().is_none_or(|(k, _)| *k < key) {
                         best = Some((key, content));
@@ -181,6 +185,7 @@ pub(crate) struct Texts {
 impl Texts {
     /// The text that `items` give at `element`, `None` if they are invalid there. Call it in document order.
     pub(crate) fn text(&mut self, items: &[Item], doc: &Document, element: NodeId) -> Option<String> {
+        let quotes = self.quotes;
         let mut out = String::new();
         for item in items {
             let room = MAX_TEXT.saturating_sub(out.len()).min(MAX_TEXTS.saturating_sub(self.spent));
@@ -189,9 +194,13 @@ impl Texts {
             }
             let part = match item {
                 Item::Text(text) => text,
-                Item::Attr { name, fallback } => match doc.get_attribute(element, name) {
-                    Some(value) => value,
-                    None => fallback.as_deref()?,
+                Item::Attr { name, fallback } => match doc.get_attribute(element, name).or(fallback.as_deref()) {
+                    Some(text) => text,
+                    None => {
+                        // Without a box its quotes do not count.
+                        self.quotes = quotes;
+                        return None;
+                    }
                 },
                 Item::Quote { opens, shows } => self.quote(*opens).filter(|_| *shows).unwrap_or(""),
                 Item::Nothing => "",

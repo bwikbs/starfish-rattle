@@ -221,12 +221,17 @@ fn q_before_after_use_quotes() {
     // Of resets.
     assert_eq!(page("<q>b</q>", "q:before, q:after { content: ''; content: none }"), "b");
     assert_eq!(page("<q>b</q>", "q:before, q:after { content: '' }"), "[]b[]");
+    // A page wins over the browser, whatever the specificity.
+    assert_eq!(page("<q>b</q>", "::before, ::after { content: none }"), "b");
 }
 
 #[test]
 fn quotes_among_strings() {
     assert_eq!(before("Open-Quote \"P\" close-quote").as_deref(), Some("\u{201c}P\u{201d}"));
     assert_eq!(before("close-quote \"B\" close-quote open-quote").as_deref(), Some("B\u{201c}"));
+    // Without a box they do not count.
+    let css = "i::before { content: open-quote attr(title, 5) } b::before { content: open-quote }";
+    assert_eq!(page("<i></i><b></b>", css), "[\u{201c}]");
     assert_eq!(before("no-open-quote open-quote no-close-quote close-quote").as_deref(), Some("\u{2018}\u{201d}"));
 }
 
@@ -293,4 +298,6 @@ fn many_boxes_and_parts() {
     let css = format!("b::before {{ content: {} }} i::after {{ content: attr(title) }}", "'' ".repeat(50_000));
     let (doc, _) = style(&"<b></b><i></i>".repeat(20_000), &css);
     assert_eq!(boxes(&doc), 40_000);
+    let css = format!("b::before {{ content: {} attr(b, 5) }}", "attr(a, 5) ".repeat(50_000));
+    style(&"<b a></b>".repeat(20_000), &css);
 }

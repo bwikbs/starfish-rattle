@@ -394,7 +394,8 @@ impl<'a> Matcher<'a> {
         // neighbors are next to each other in memory.
         of_classes.sort();
         let candidate = Candidate { doc, element, subject, place: self.place };
-        let mut hits = Vec::new();
+        // To grow it for a reset with `*::before` took a third more time for all styles.
+        let mut hits = Vec::with_capacity(16);
         self.collect(&candidate, &of_classes, &mut hits);
         self.collect(&candidate, &self.others, &mut hits);
         let tag = self.by_tag.get(subject.tag);
@@ -429,6 +430,12 @@ impl<'a> Matcher<'a> {
                 hits.push(i);
             }
         }
+    }
+
+    /// Whether one of the selectors that end in `hits` is for a pseudo-element, and `counts` is true of its rule.
+    pub(crate) fn any_pseudo_rule(&self, hits: &[usize], counts: impl Fn(usize) -> bool) -> bool {
+        let steps = hits.iter().map(|i| &self.steps[*i]);
+        steps.filter(|s| s.pseudo.is_some()).any(|s| s.ends.is_some_and(|(rule, _)| counts(rule)))
     }
 
     /// The rules for `pseudo` of the selectors that end in `hits`, with the highest specificity of each. Sorted.

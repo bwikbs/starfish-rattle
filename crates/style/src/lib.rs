@@ -166,6 +166,8 @@ fn cascade_tree(
                     let units = Units::new(parent.font_size, root_font_size, media);
                     let style = Rc::new(cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars));
                     let rem = if is_root { style.font_size } else { root_font_size };
+                    // Most pages have rules for `*::before` without `content`, and that must cost little.
+                    let any = matcher.any_pseudo_rule(&hits, |rule: usize| contents.has_rule(rule));
                     let mut of = |pseudo: PseudoElement| -> PseudoBox {
                         let matched = matcher.matched_rules(&hits, Some(pseudo));
                         let items = contents.of(&matched)?;
@@ -173,7 +175,10 @@ fn cascade_tree(
                         let style = cascade(&rules, &matched, &[], &style, units, &mut families, &mut vars);
                         (style.display != Display::None).then(|| (Rc::new(style), items))
                     };
-                    let boxes = (of(PseudoElement::Before), of(PseudoElement::After));
+                    let mut boxes = (None, None);
+                    if any {
+                        boxes = (of(PseudoElement::Before), of(PseudoElement::After));
+                    }
                     (style, boxes.0, boxes.1)
                 }
             };
@@ -1339,7 +1344,7 @@ mod tests {
         let mut pick = random();
         // How often siblings shared a style, with selectors that look at siblings and without. Few rules, or
         // most sheets have all kinds that forbid the short way.
-        let mut shared = [0, 0];
+        let (mut shared, mut boxes) = ([0, 0], 0);
         for i in 0..3000 {
             let simple = i % 2;
             let compounds: Vec<&str> =
@@ -1348,9 +1353,18 @@ mod tests {
             if simple == 1 {
                 css = css.replace(['+', '~'], ">").replace("[title>=", "[title~=");
             }
+            for (i, end) in ["::before", "::after", "::before"].iter().enumerate() {
+                let compound = compounds[pick(compounds.len())];
+                css += &format!("{compound}{end} {{ content: '{i}' attr(title) open-quote; width: {i}px }}");
+            }
             let doc = parse(&html);
-            let sheets = || [parse_stylesheet(&css)];
-            let (with, without) = (style_tree(&doc, &sheets()), cascade_tree(&doc, &sheets(), &Media::default(), false).0);
+            let tree = |share: bool| cascade_tree(&doc, &[parse_stylesheet(&css)], &Media::default(), share);
+            let ((with, made), (without, alone)) = (tree(true), tree(false));
+            let parts = |made: &[Generated]| -> Vec<(NodeId, bool, String, ComputedStyle)> {
+                made.iter().map(|g| (g.of, g.first, g.text.clone(), (*g.style).clone())).collect()
+            };
+            assert_eq!(parts(&made), parts(&alone), "{html} {css}");
+            boxes += made.iter().filter(|g| Rc::strong_count(&g.style) > 1).count();
             for (a, b) in with.styles.iter().zip(&without.styles) {
                 assert_eq!(a.as_deref(), b.as_deref(), "{html} {css}");
             }
@@ -1358,7 +1372,7 @@ mod tests {
             shared[simple] += styles.iter().filter(|s| Rc::strong_count(s) > 1).count();
             assert!(without.styles.iter().flatten().all(|s| Rc::strong_count(s) == 1));
         }
-        assert!(shared[0] > 200 && shared[1] > 4000, "{shared:?}");
+        assert!(shared[0] > 200 && shared[1] > 4000 && boxes > 1000, "{shared:?} {boxes}");
     }
 
     /// The style of the last of two siblings, which another element may keep apart.
