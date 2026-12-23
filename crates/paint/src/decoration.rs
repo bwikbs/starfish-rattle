@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use starfish_font::{FaceId, FontDb, MAX_FONT_PX, PathSeg};
 use starfish_layout::{BoxId, BoxKind, BoxTree, Rect};
-use starfish_style::{ComputedStyle, Decoration, TextDecorationLine};
+use starfish_style::{ComputedStyle, TextDecorationLine};
 
 use crate::display::{PaintCmd, faded};
 use crate::raster::round_half_up;
@@ -15,6 +15,11 @@ use crate::raster::round_half_up;
 /// The lines drawn before the text, and the one drawn over it.
 pub(crate) const UNDER_TEXT: [TextDecorationLine; 2] = [TextDecorationLine::UNDERLINE, TextDecorationLine::OVERLINE];
 pub(crate) const OVER_TEXT: [TextDecorationLine; 1] = [TextDecorationLine::LINE_THROUGH];
+
+/// How many rects a page has for its lines before it has only those of the innermost elements.
+// shortcut: with more, a word has the lines of the innermost element that decorates it, without those of
+// the others, as up to 32 of them around each word would fill the memory; raise it if a page needs it.
+const MAX_RECTS: usize = 1 << 21;
 
 pub(crate) struct Decorations<'a> {
     tree: &'a BoxTree,
@@ -25,6 +30,8 @@ pub(crate) struct Decorations<'a> {
     goes_on: Vec<(bool, bool)>,
     /// By (is bold, glyph). `None` for a glyph without an outline.
     shapes: BTreeMap<(bool, u16), Option<Shape>>,
+    /// How many rects the page may still have before only the innermost elements draw.
+    rects_left: usize,
 }
 
 /// The outline of a glyph in font units, with y up.
@@ -56,7 +63,7 @@ impl<'a> Decorations<'a> {
                 }
             }
         }
-        Decorations { tree, fonts, canvas, goes_on, shapes: BTreeMap::new() }
+        Decorations { tree, fonts, canvas, goes_on, shapes: BTreeMap::new(), rects_left: MAX_RECTS }
     }
 
     /// Draws `lines` of every element that decorates the word `id`, the outermost first. `opacity` is
@@ -78,7 +85,9 @@ impl<'a> Decorations<'a> {
         let (before, after) = self.goes_on[id.index()];
         let start = if before { round_half_up(content.x) } else { content.x };
         let mut glyphs = None;
-        for (i, d) in decorations.iter().enumerate() {
+        let first = if self.rects_left == 0 { decorations.len().saturating_sub(1) } else { 0 };
+        let rects_before = out.len();
+        for (i, d) in decorations.iter().enumerate().skip(first) {
             let color = faded(d.color, opacity);
             let trail = if i < b.trail_decorations { b.trail } else { 0.0 };
             let end = content.x + (content.width + trail);
@@ -95,12 +104,12 @@ impl<'a> Decorations<'a> {
                 if color.a == 0 || y >= self.canvas.1 || y + height < 0.0 {
                     continue;
                 }
-                // The same line of an inner element covers it.
-                let is_hidden = color.a == 255
-                    && decorations.iter().enumerate().skip(i + 1).any(|(j, inner)| {
-                        let goes_as_far = i >= b.trail_decorations || j < b.trail_decorations;
-                        inner.line.contains(line) && Decoration { line: d.line, ..*inner } == *d && goes_as_far
-                    });
+                // The same line of an inner element is painted over it.
+                let is_hidden = decorations.iter().enumerate().skip(i + 1).any(|(j, inner)| {
+                    let goes_as_far = i >= b.trail_decorations || j < b.trail_decorations;
+                    let is_opaque = faded(inner.color, opacity).a == 255;
+                    inner.line.contains(line) && inner.font_size == d.font_size && is_opaque && goes_as_far
+                });
                 if is_hidden {
                     continue;
                 }
@@ -125,6 +134,7 @@ impl<'a> Decorations<'a> {
                 draw(from, end);
             }
         }
+        self.rects_left = self.rects_left.saturating_sub(out.len() - rects_before);
     }
 
     /// From where to where the glyphs reach inside `band`, which is from its bottom to its top above
@@ -165,7 +175,7 @@ fn place(fonts: &FontDb, text: &str, style: &ComputedStyle, mut x: f32) -> Vec<P
 // shortcut: of the symbols, those that reach a line in DejaVu Sans; measure again for another font.
 fn is_crossed(c: char) -> bool {
     matches!(c,
-        '/' | '\\' | '_' | '\u{1100}'..='\u{11ff}' | '\u{2020}'..='\u{2021}' | '\u{2051}' | '\u{2423}'
+        '/' | '\\' | '_' | '\u{1100}'..='\u{11ff}' | '\u{2017}' | '\u{2020}'..='\u{2021}' | '\u{2051}' | '\u{2423}'
         | '\u{25a0}'..='\u{25a2}' | '\u{25b2}'..='\u{25c7}' | '\u{25c9}' | '\u{25cb}'..='\u{25cc}'
         | '\u{25ce}'..='\u{25d3}' | '\u{25e2}'..='\u{25e5}' | '\u{25ef}' | '\u{2614}' | '\u{2640}'..='\u{266b}'
         | '\u{26a7}' | '\u{2b1a}' | '\u{2e80}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}'
@@ -298,6 +308,7 @@ mod tests {
     #[test]
     fn lines_go_on_across_some_characters() {
         assert_eq!(drawn("<p><u>a/a\\_a</u>").matches('+').count(), 1);
+        assert_eq!(drawn("<p><u>a\u{2017}a</u>").matches('+').count(), 1);
         assert_eq!(drawn("<p><u>\u{2020}\u{25cf}</u>").matches('+').count(), 1);
         // The font has neither character: both are the same box.
         assert_eq!(drawn("<p><u>a\u{4e2d}a</u>"), "0.0..29.2 16+1 #0, a\u{4e2d}a");
@@ -357,7 +368,10 @@ mod tests {
             cmds.split(", ").filter(|c| c.starts_with("9.8..")).map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
         };
         assert_eq!(html("", ""), "9.8..25.0 16+1 #0");
-        assert_eq!(html("color:#0000c8", "color:#000"), "9.8..25.0 16+1 #200, 9.8..25.0 16+1 #0");
+        assert_eq!(html("color:#0000c8", "color:#000"), "9.8..25.0 16+1 #0");
+        assert_eq!(html("color:#0000c880", "color:#000"), "9.8..25.0 16+1 #0");
+        assert_eq!(html("opacity:.5", "").matches("16+1").count(), 2);
+        assert_eq!(html("font-size:16px", "font-size:15px").matches("16+1").count(), 2);
         assert_eq!(html("text-decoration:underline line-through", "").matches("16+1").count(), 1);
         assert_eq!(html("", "text-decoration:overline").matches("16+1").count(), 1);
         // Both show.
@@ -400,6 +414,32 @@ mod tests {
             drawn_on((9e9, 9e9), &html).split_whitespace().next().unwrap().to_string()
         };
         assert_eq!([gap(4096), gap(9000)], ["0.0..483.0", "0.0..483.0"]);
+    }
+
+    #[test]
+    fn a_page_with_many_rects_has_only_the_innermost_lines() {
+        let fonts = fonts();
+        let html = "<p><s style='color:#0000c880'><u style='color:#00000080'>a a a</u></s>";
+        let (_, styled, tree) = page(html, CSS, 800.0, &fonts);
+        let mut decorations = Decorations::new(&tree, &fonts, (800.0, 600.0));
+        decorations.rects_left = 2;
+        let mut counts = Vec::new();
+        for id in tree.preorder().into_iter().filter(|id| tree.get(*id).kind == BoxKind::TextRun) {
+            let mut out = Vec::new();
+            let style = styled.get(tree.get(id).style.node()).unwrap();
+            decorations.draw(id, style, 1.0, &UNDER_TEXT, &mut out);
+            decorations.draw(id, style, 1.0, &OVER_TEXT, &mut out);
+            counts.push(out.len());
+        }
+        assert_eq!(counts, [2, 1, 1]);
+    }
+
+    #[test]
+    fn gaps_go_by_where_the_text_is_between_pixels() {
+        // The line is on a whole pixel, and the "g" reaches further below it or less.
+        let at = |top: f32| drawn(&format!("<p style='margin-top:{top}px;font-size:10px'><u>aga</u>"));
+        assert_eq!(at(9.4), "0.0..6.3 19+1 #0, 12.4..18.6 19+1 #0, aga");
+        assert_eq!(at(9.6), "0.0..6.3 20+1 #0, 11.9..18.6 20+1 #0, aga");
     }
 
     // From the same file.
