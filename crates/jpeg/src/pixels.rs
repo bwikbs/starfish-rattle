@@ -31,19 +31,25 @@ impl Color {
     }
 }
 
-pub fn draw(frame: &Frame, color: Color) -> Vec<u8> {
-    let mut rgba = vec![255; frame.width * frame.height * 4];
+/// Only the first `shown` rows, and the others stay transparent.
+pub fn draw(frame: &Frame, shown: usize, color: Color) -> Vec<u8> {
+    let mut rgba = vec![0; frame.width * frame.height * 4];
     // The rows of the components in the size of the image. A few samples more can come out of the last one.
     let mut rows: Vec<Vec<u8>> =
         frame.components.iter().map(|c| vec![0; c.width * (frame.max_h / c.h)]).collect();
     let mut sums = vec![0; frame.width];
-    for (y, out) in rgba.chunks_exact_mut(frame.width * 4).enumerate() {
+    for (y, out) in rgba.chunks_exact_mut(frame.width * 4).take(shown).enumerate() {
         for (component, row) in frame.components.iter().zip(&mut rows) {
             upsample(component, frame.max_h / component.h, frame.max_v / component.v, y, &mut sums, row);
         }
         convert(color, &rows, out);
     }
     rgba
+}
+
+/// Whether `upsample` with the same `h` and `v` takes samples from two rows.
+pub fn is_filtered_down(component: &Component, h: usize, v: usize) -> bool {
+    v == 2 && (h == 1 || h == 2 && component.width > 2)
 }
 
 /// Row `y` of the image from a component that has one sample for `h` columns and `v` rows.
@@ -100,7 +106,7 @@ fn convert(color: Color, rows: &[Vec<u8>], out: &mut [u8]) {
     let out = out.chunks_exact_mut(4);
     if let Color::Gray = color {
         for (out, &gray) in out.zip(&rows[0]) {
-            out[..3].fill(gray);
+            out.copy_from_slice(&[gray, gray, gray, 255]);
         }
         return;
     }
@@ -108,22 +114,24 @@ fn convert(color: Color, rows: &[Vec<u8>], out: &mut [u8]) {
     match color {
         Color::YCbCr => {
             for (((out, &y), &cb), &cr) in pixels {
-                out[..3].copy_from_slice(&rgb(y, cb, cr));
+                let [r, g, b] = rgb(y, cb, cr);
+                out.copy_from_slice(&[r, g, b, 255]);
             }
         }
         Color::Cmyk => {
             for ((((out, &c), &m), &y), &k) in pixels.zip(&rows[3]) {
-                out[..3].copy_from_slice(&[ink(c, k), ink(m, k), ink(y, k)]);
+                out.copy_from_slice(&[ink(c, k), ink(m, k), ink(y, k), 255]);
             }
         }
         Color::Ycck => {
             for ((((out, &y), &cb), &cr), &k) in pixels.zip(&rows[3]) {
-                out[..3].copy_from_slice(&rgb(y, cb, cr).map(|v| ink(255 - v, k)));
+                let [r, g, b] = rgb(y, cb, cr).map(|v| ink(255 - v, k));
+                out.copy_from_slice(&[r, g, b, 255]);
             }
         }
         _ => {
             for (((out, &r), &g), &b) in pixels {
-                out[..3].copy_from_slice(&[r, g, b]);
+                out.copy_from_slice(&[r, g, b, 255]);
             }
         }
     }

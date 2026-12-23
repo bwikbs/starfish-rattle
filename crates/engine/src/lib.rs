@@ -2,16 +2,18 @@
 //! The pipeline: HTML → DOM → styles → boxes → display list → pixels → PNG.
 
 mod dump;
+mod images;
 
 use std::path::Path;
 
 use starfish_css::{Stylesheet, parse_stylesheet};
 use starfish_dom::{Document, NodeKind};
 use starfish_layout::{BoxTree, Viewport, layout};
-use starfish_paint::{FontMeasurer, ImageStore, paint};
+use starfish_paint::{FontMeasurer, paint};
 use starfish_style::{StyledTree, style_tree};
 
 pub use dump::{DumpStage, dump};
+pub use images::{MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, MAX_PAGE_FILES, MAX_PAGE_PIXELS, load_images};
 pub use starfish_font::FontDb;
 pub use starfish_raster::Pixmap;
 
@@ -53,12 +55,11 @@ pub fn extract_css(doc: &Document) -> Vec<String> {
 }
 
 /// Renders a page. `css` is one more author sheet, after those of the document. Infallible.
-/// `base` is the folder that the paths of images start from.
+/// `base` is the folder that the paths of images start from. Without it no image is read.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-// shortcut: all images are broken; the package IMAGES reads them from `base`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, _base: Option<&Path>, fonts: &FontDb) -> Pixmap {
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>, fonts: &FontDb) -> Pixmap {
     let (doc, styled) = style_page(html, css);
-    let images = ImageStore::new();
+    let images = load_images(&doc, base);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, &images, width, height)

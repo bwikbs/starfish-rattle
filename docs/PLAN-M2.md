@@ -80,8 +80,21 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
   - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
   - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - 덜 읽힌 progressive JPEG는 계수 그대로라 8×8 블록이 보인다(Chrome은 libjpeg의 block smoothing으로 부드럽게 한다. 다 읽힌 파일은 같다).
+  - 끊긴 JPEG는 마지막으로 온전한 MCU 행까지 보인다. Chrome은 `EOI`가 없으면 끝의 MCU 행 하나를, progressive의 첫 스캔에서는 둘이나 셋을 더 비우고, 성분이 스캔마다 따로 오는 baseline은 아예 비운다.
+  - 뒤쪽 스캔의 머리말이나 표가 깨진 progressive JPEG는 그때까지의 그림을 보인다(Chrome은 파일을 한꺼번에 받으면 비워 둔다).
   - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
   - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
+  - `src`의 `file:` URL과 `//localhost/…`은 깨진 이미지다(Chrome은 연다). `<base href>`는 보지 않는다. 그 밖의 상대·절대 경로, `%` 이스케이프, `?`와 `#`은 Chrome과 같다(115가지로 측정. 하나, `a.png/.`만 여기서는 열린다).
+  - 6.3절의 한도를 넘은 이미지는 깨진 이미지다(Chrome은 그린다).
+  - 깨진 이미지는 아이콘이 없고, 크기를 적지 않으면 자리도 차지하지 않는다.
+  - 높이가 정해진 float, `absolute`, inline-block의 내용 폭을 구할 때 그 안 이미지의 백분율 높이를 풀지 않는다. `<div style="float:left;height:69px"><img style="height:100%">`에서 상자가 이미지의 원래 폭에 맞춰진다(30×30 이미지에서 Chrome과 starfish-rs 69, 여기서는 30).
+  - 블록인 이미지의 배경과 테두리를 블록의 층이 아니라 내용과 함께 인라인의 층에 그린다. 앞에서 넘친 이미지나 옆의 float와 겹칠 때만 보인다(starfish-rs와 같다).
+  - `position: relative`인 인라인 안의 블록(`display: block`인 이미지도)은 함께 옮겨지지 않는다(starfish-rs와 같다).
+  - 블록이 쪼갠 인라인의 글꼴이나 줄 높이가 더 크면, 그 앞의 줄은 커지지 않는다(`two words<span style="font-size:24px"><img style="display:block">`. starfish-rs와 같다).
+  - 줄을 넘친 이미지나 inline-block 바로 뒤의 `<span><br></span>`은 그 줄을 끝낸다. Chrome은 `<br>`을 다음 줄로 보내 한 줄이 더 생긴다(`<span>`이 없으면 같다).
+  - 비율로 구한 이미지의 변이 픽셀의 한가운데(.5)에 오면 1px 다를 수 있다(Chrome은 1/64px로 자른다).
+  - 부모보다 넓은 float가 부모 밖으로 나온 자리 옆이나 그 뒤의 줄은 Chrome보다 위에 올 수 있다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -647,7 +660,7 @@ impl Mask {
     /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
     /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
     pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
-    /// 테두리 안쪽의 배경 영역. 안쪽 반지름은 CSS처럼 줄이지 않으므로, 바깥 상자 밖으로 새지 않게 그것으로 자른다(FX).
+    /// 구멍 없는 `new`와 같되, 반지름을 `new`의 `hole`처럼 줄이지 않는다. 테두리 안쪽을 채우는 배경에 쓴다(FX).
     pub fn inside(shape: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
@@ -851,7 +864,7 @@ pub enum DecodeError {
     Unsupported,
     /// `width * height > max_pixels`.
     TooLarge,
-    /// 스캔이 하나도 없다.
+    /// 스캔이 하나도 없거나 온전한 행이 하나도 없다.
     NoPixels,
 }
 
@@ -864,7 +877,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
-- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). JPEG-B가 넣고, JPEG-A에서는 회색(128)에 알파 255다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). 모든 성분의 (progressive는 첫 DC 스캔의) MCU 행이 온전한 데까지가 있는 부분이고, 다음 MCU 행이 있어야 거를 수 있는 끝의 행은 뺀다. 한 행도 없으면 `NoPixels`다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
 - PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
 - JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.
@@ -893,7 +906,7 @@ pub fn dump(
 ```
 
 - 형식은 확장자가 아니라 첫 바이트로 안다(`89 50 4E 47`, `FF D8`). 실패는 조용하다: 깨진 이미지가 되고 오류를 내지 않는다.
-- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정).
+- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정). 확인한 뒤 열기 전에 파일이 FIFO로 바뀌면 열기가 끝없이 기다리므로 `O_NONBLOCK`으로 열고, 보통 파일인지와 길이는 **연 파일의 `metadata()`**로 다시 본다. 장치는 여는 것만으로 일이 생길 수 있어 열기 전의 확인도 남긴다.
 - 디코드 순서: `dimensions`로 픽셀 수를 알아내 페이지의 합에 **먼저 더하고** 디코드한다. 깨진 이미지가 디코드하는 척 시간과 메모리만 쓰는 일도 한도에 든다. 읽은 바이트도 실패와 상관없이 센다.
 - `cli`는 `Path::new(&input).parent()`를 `base`로 넘긴다. 사용법은 그대로다. `viewport`는 `engine`이 `Viewport::from_width`로 만든다.
 

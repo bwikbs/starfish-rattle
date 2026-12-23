@@ -151,6 +151,20 @@ mod tests {
     }
 
     #[test]
+    fn images_are_found_from_the_folder_of_the_page() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+        let (page, golden) = (format!("{root}docs/examples/e2m4/index.html"), format!("{root}tests/golden/m2/e2m4.png"));
+        let out = std::env::temp_dir().join(format!("starfish-cli-test-{}-images.png", std::process::id()));
+        let out = out.to_str().unwrap();
+        let args = ["render", &page, "-o", out, "--width", "500"];
+        run(args.iter().map(|a| a.to_string()).collect()).unwrap();
+        let (png, golden) = (std::fs::read(out).unwrap(), std::fs::read(golden).unwrap());
+        std::fs::remove_file(out).unwrap();
+        // The page is lower without its images.
+        assert_eq!(png[16..24], golden[16..24]);
+    }
+
+    #[test]
     fn bad_arguments_are_errors() {
         let cases: [(&[&str], &str); 10] = [
             (&[], "missing command\nusage: "),
