@@ -48,8 +48,9 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
   - `currentcolor`는 테두리와 `box-shadow`에서만 듣는다. `background`, `background-color`와 그라디언트에서는 선언을 버린다.
-  - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()` 위치는 선언을 버린다. 색 위치는 앞의 64개만 남기고, 4096바이트가 넘는 그라디언트는 버린다.
-  - `background`에 모르는 이미지나 위치, 반복이 섞이면 색만 남고, 색이 없으면 투명하다(앞에 적은 `background: red`로 돌아가지 않는다). `url()`이나 `radial-gradient()`의 인자가 틀린 것은 가려내지 못한다. `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
+  - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()` 위치는 선언을 버린다. 색 위치는 앞의 64개만 남기고, 1024바이트가 넘는 그라디언트는 버린다.
+  - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않는 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. `url()`이나 `radial-gradient()`의 인자가 틀린 것은 가려내지 못하고, `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
+  - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.
   - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
   - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
@@ -992,8 +993,9 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **EFFECTS** (약 400줄) — 그라디언트·모서리·그림자의 파싱
 - 소유: `crates/style/src/effects.rs`, `crates/style/tests/effects.rs`
 - 의존: STYLE(갈고리), ATTR(`parse_components`)
-- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그 밖의 것(`url()`, 위치, 반복)이 섞이면 색만 취한다(M1의 동작). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 선언을 버린다. `box-shadow`의 기본색은 `finish`에서
+- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그라디언트가 상자를 꼭 채우면 함께 적은 것은 무시한다: 백분율·낱말·0인 위치, 모든 반복, `scroll`·`local`, 크기 `auto`·`cover`·`contain`·`100%`(Chrome의 그림과 같다, 측정. px 위치는 그림을 옮긴다). 그 밖의 위치와 크기, `fixed`, origin·clip, 여러 층, 다른 이미지면 색만 취하고, 색이 없으면 선언을 버린다(저자가 앞에 적은 대체 배경이 남는다). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 선언을 버린다. `box-shadow`의 기본색은 `finish`에서
 - 테스트 8: `gradient_to_right_two_stops`, `gradient_angle_deg`, `gradient_default_direction_to_bottom`, `gradient_with_rgba_and_percent_stops`, `background_solid_no_regression`, `border_radius_shorthand_forms`, `box_shadow_forms`, `visual_effects_not_inherited`
+- 비용: 그라디언트는 요소마다 다시 읽고 따로 갖는다. 스타일을 나누지 않는 10만 요소에서 `dump style`이 색 하나면 0.4초와 132 MB, 1 KB 그라디언트면 4.3초와 334 MB다(측정. 한도가 4 KB일 때는 11초). 그래서 1024바이트와 색 위치 64개가 한도다(이 PC의 저장소들에서 한 줄로 적힌 그라디언트 868가지는 모두 300바이트 이하). 더 줄이려면 `cascade.rs`에서 `font-family`처럼 선언마다 한 번만 읽어 나눠 갖는다
 - 확인: `cargo test -p starfish_style`
 
 #### 웨이브 5

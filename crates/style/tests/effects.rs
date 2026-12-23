@@ -104,7 +104,8 @@ fn box_shadow_forms() {
 fn visual_effects_not_inherited() {
     let p = of(
         "<div><p>x</p></div>",
-        "div { border-radius: 10px; opacity: 0.5; box-shadow: 1px 1px #000; background: linear-gradient(red, blue) red }",
+        "div { border-radius: 10px; opacity: 0.5; box-shadow: 1px 1px #000; \
+         background: linear-gradient(red, blue) red }",
         "p",
     );
     assert_eq!(p.border_radius, [Length::Px(0.0); 4]);
@@ -196,32 +197,49 @@ fn background_values() {
         ("blue none", BLUE, None), ("linear-gradient(red, blue)", NONE, Some(RED)),
         ("linear-gradient(red, blue) blue", BLUE, Some(RED)), ("blue linear-gradient(red, blue)", BLUE, Some(RED)),
         ("initial", NONE, None), ("unset", NONE, None), ("inherit", NONE, None),
-        // Chrome also draws the gradient of these.
-        ("linear-gradient(red, blue) no-repeat blue", BLUE, None), ("0 0 linear-gradient(red, blue)", NONE, None),
-        ("linear-gradient(red, blue), blue", BLUE, None), ("none, linear-gradient(red, blue)", NONE, None),
+        ("none, none", NONE, None),
     ] {
         assert_eq!(with(value), (color, image), "{value}");
     }
-    // Each has nothing but its color.
-    for value in [
-        "url(x)", "url('x') blue", "url(x), blue", "url(x), url(y) top, none", "radial-gradient(red, blue)",
-        "-webkit-linear-gradient(top, red, blue)", "repeating-linear-gradient(red, blue)", "image-set('x' 1x)",
-        "left", "top left", "10px", "10px top", "left 10px", "top center", "center left", "center center", "10px center",
-        "center 10px", "left 10px top", "left top 10px", "top left 10px", "top 10px left", "center top 10px",
-        "center left 10px", "left 10px center", "top 10px center", "left 10px top 10px", "top 10px left 10px",
-        "calc(1px + 1%) -5px", "10px / cover", "0 0 / contain", "10px 10px / 10px auto", "left/50%", "repeat-x",
-        "repeat no-repeat", "round space", "fixed", "border-box", "border-box padding-box", "border-box border-box",
-        "text", "border-box text", "border-box fixed padding-box", "center/cover no-repeat fixed",
+    let kept = (LIME, Some(LIME));
+    // A gradient fills the box with all of these, as in Chrome's picture.
+    for part in [
+        "0 0", "0px 0em", "left top", "center", "30% 70%", "right 10% bottom 0", "no-repeat", "repeat-x", "repeat-y",
+        "round", "repeat space", "scroll", "local", "0 0 / auto", "0 0 / cover", "0 0 / contain", "0 0 / 100%",
+        "left / 100% 100%", "0 0 / auto 100%", "center / cover no-repeat local",
     ] {
-        if value.contains("blue") && !value.contains("gradient") {
-            assert_eq!(with(value), (BLUE, None), "{value}");
-        } else {
-            assert_eq!(with(value), (NONE, None), "{value}");
-            assert_eq!(with(&format!("{value} blue")), (BLUE, None), "{value} blue");
-        }
+        assert_eq!(with(part), (NONE, None), "{part}");
+        assert_eq!(with(&format!("url(x) {part} blue")), (BLUE, None), "{part}");
+        assert_eq!(with(&format!("linear-gradient(red, blue) {part}")), (NONE, Some(RED)), "{part}");
+        assert_eq!(with(&format!("{part} linear-gradient(red, blue) blue")), (BLUE, Some(RED)), "{part}");
     }
+    // These change it, so it is not drawn.
+    for part in [
+        "10px", "10px top", "left 10px", "0 1em", "left 10px top", "left top 10px", "top left 10px", "top 10px left",
+        "center top 10px", "center left 10px", "left 10px center", "top 10px center", "center 10px",
+        "left 10px top 10px", "top 10px left 10px", "calc(1px + 1%) -5px", "10px / cover", "0 0 / 10px auto",
+        "left/50%", "0 0 / 100% 50%", "0 0 / 0", "0 0 / calc(100%)", "fixed", "border-box", "border-box padding-box",
+        "border-box border-box", "text", "border-box text", "border-box fixed padding-box",
+        "center/cover no-repeat fixed",
+    ] {
+        assert_eq!(with(part), (NONE, None), "{part}");
+        assert_eq!(with(&format!("linear-gradient(red, blue) {part}")), kept, "{part}");
+        assert_eq!(with(&format!("{part} linear-gradient(red, blue) blue")), (BLUE, None), "{part}");
+    }
+    // Images that are not drawn.
+    for image in [
+        "url(x)", "url('x')", "url(x), url(y) top, none", "radial-gradient(red, blue)", "conic-gradient(red, blue)",
+        "-webkit-linear-gradient(top, red, blue)", "repeating-linear-gradient(red, blue)", "image-set('x' 1x)",
+        "linear-gradient(red, blue), none", "none, linear-gradient(red, blue)", "url(x), linear-gradient(red, blue)",
+        "linear-gradient(red, blue), linear-gradient(red, blue)",
+    ] {
+        assert_eq!(with(image), kept, "{image}");
+        assert_eq!(with(&format!("{image} blue")), (BLUE, None), "{image} blue");
+    }
+    assert_eq!(with("url(x), blue"), (BLUE, None));
     for bad in [
-        "blue bogus", "bogus", "none none", "blue blue", "blue red", "#12", "rgb(1, 2)", "blue, url(x)", "url(x),", ", blue",
+        "blue bogus", "bogus", "none none", "blue blue", "blue red", "#12", "rgb(1, 2)", "blue, url(x)", "url(x),",
+        ", blue",
         "linear-gradient(red, blue) linear-gradient(red, blue)", "linear-gradient(red, foo) blue", "url(x) none",
         "left right", "left left", "top 10px", "10px left", "center 10px top", "left center 10px", "10px 10px 10px",
         "left top left", "left blue top", "left 1px top 1px 1px", "/ cover", "0 0 /", "0 0 / -5px", "0 0 / cover cover",
@@ -230,7 +248,7 @@ fn background_values() {
         // Chrome takes these.
         "currentcolor", "linear-gradient(red) blue", "oklch(0.5 0.1 90)", "1vw",
     ] {
-        assert_eq!(with(bad), (LIME, Some(LIME)), "{bad:?}");
+        assert_eq!(with(bad), kept, "{bad:?}");
     }
 }
 
@@ -250,7 +268,8 @@ fn background_color_values() {
         // Chrome has the color of the text.
         ("currentcolor", LIME),
     ] {
-        assert_eq!(div(&format!("background-color: lime; background-color: {value}")).background_color, want, "{value}");
+        let s = div(&format!("background-color: lime; background-color: {value}"));
+        assert_eq!(s.background_color, want, "{value}");
     }
 }
 
@@ -337,8 +356,8 @@ fn hr_has_the_color_of_its_text() {
 fn reserved_words_are_no_font_families() {
     let with = |v: &str| div(&format!("font-family: kept; font-family: {v}")).font_family.join("|");
     for bad in [
-        "inherit, inherit", "INHERIT, a", "a, inherit", "initial, a", "unset, a", "revert, a", "revert-layer, a", "default",
-        "a, default",
+        "inherit, inherit", "INHERIT, a", "a, inherit", "initial, a", "unset, a", "revert, a", "revert-layer, a",
+        "default", "a, default",
     ] {
         assert_eq!(with(bad), "kept", "{bad}");
     }
@@ -351,7 +370,11 @@ fn reserved_words_are_no_font_families() {
 fn hostile_values() {
     let many = |n: usize| format!("linear-gradient({}blue)", "red,".repeat(n));
     assert_eq!(gradient(&format!("background: {}", many(63))).stops.len(), 64);
-    assert_eq!(gradient(&format!("background: {}", many(1000))).stops.len(), 64);
+    assert_eq!(gradient(&format!("background: {}", many(200))).stops.len(), 64);
+    // The longest one that is read, and one byte more.
+    let of_length = |n: usize| format!("background-image: linear-gradient(red {}%, blue)", "0".repeat(n - 11));
+    assert!(div(&of_length(1024)).background_image.is_some());
+    assert!(div(&of_length(1025)).background_image.is_none());
     // An invalid stop counts even where it would not be kept.
     let invalid = format!("linear-gradient({}x)", "red,".repeat(100));
     for value in [

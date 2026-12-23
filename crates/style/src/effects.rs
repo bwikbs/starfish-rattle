@@ -24,7 +24,7 @@ const MAX_STOPS: usize = 64;
 /// The longest gradient, in bytes, and the longest `background`, in components. Each element that a
 /// declaration applies to reads it again.
 // shortcut: a longer one is dropped; raise them, or parse once as for `font-family`, if a page needs more.
-const MAX_GRADIENT: usize = 4096;
+const MAX_GRADIENT: usize = 1024;
 const MAX_BACKGROUND: usize = 256;
 
 const TRANSPARENT: Rgba = Rgba { r: 0, g: 0, b: 0, a: 0 };
@@ -74,8 +74,8 @@ pub(crate) fn apply(
     }
 }
 
-/// The color and the gradient of `background`. A valid value with anything else, such as `url()`, a
-/// position or a second layer, has only its color.
+/// The color and the gradient of `background`. A valid value with an image that is not drawn has only its
+/// color. Without one it is dropped, so that the fallback before it stays.
 fn background_of(comps: &[Component], em: f32, rem: f32) -> Option<(Option<Rgba>, Option<LinearGradient>)> {
     if comps.len() > MAX_BACKGROUND {
         return None;
@@ -87,17 +87,23 @@ fn background_of(comps: &[Component], em: f32, rem: f32) -> Option<(Option<Rgba>
         if layer.color.is_some() {
             return None;
         }
-        layer = Layer { gradient: None, more: true, ..layer_of(next, em, rem)? };
+        let lost = layer.lost || layer.gradient.is_some();
+        layer = layer_of(next, em, rem)?;
+        layer.lost |= lost || layer.gradient.is_some();
+        layer.gradient = None;
     }
-    Some((layer.color, if layer.more { None } else { layer.gradient }))
+    if layer.lost && layer.color.is_none() {
+        return None;
+    }
+    Some((layer.color, layer.gradient))
 }
 
 #[derive(Default)]
 struct Layer {
     color: Option<Rgba>,
     gradient: Option<LinearGradient>,
-    /// Whether there is anything else.
-    more: bool,
+    /// Whether there is an image that is not drawn.
+    lost: bool,
 }
 
 /// `<image> || <position> [/ <size>]? || <repeat> || <attachment> || <box> || <box> || <color>`.
@@ -108,6 +114,8 @@ fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
     let mut layer = Layer::default();
     let (mut image, mut position, mut repeat, mut attachment) = (false, false, false, false);
     let (mut boxes, mut text) = (0, false);
+    // Whether the image is where one that fills the box is.
+    let mut fills = true;
     let mut rest = comps;
     while let Some(c) = rest.first() {
         let mut len = 1;
@@ -118,26 +126,33 @@ fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
         } else if !image && let Component::Function { name, raw_args } = c && name == "linear-gradient" {
             layer.gradient = Some(gradient_of(raw_args, em, rem)?);
             image = true;
+        } else if !image && is_other_image(c) {
+            image = true;
+            layer.lost = true;
+        } else if !position && let Some(n) = position_len(rest) {
+            (position, len) = (true, n);
+            fills &= is_whole_box(&rest[..n]);
+        } else if !repeat && let Some(n) = repeat_len(rest) {
+            // An image as large as the box repeats only under the border, where M2 draws none.
+            (repeat, len) = (true, n);
+        } else if !attachment && ["scroll", "fixed", "local"].iter().any(|word| is_word(c, word)) {
+            attachment = true;
+            fills &= !is_word(c, "fixed");
+        } else if boxes < 2 && ["border-box", "padding-box", "content-box"].iter().any(|word| is_word(c, word)) {
+            boxes += 1;
+            fills = false;
+        } else if boxes < 2 && !text && is_word(c, "text") {
+            boxes += 1;
+            text = true;
+            fills = false;
         } else {
-            layer.more = true;
-            if !image && is_other_image(c) {
-                image = true;
-            } else if !position && let Some(n) = position_len(rest) {
-                (position, len) = (true, n);
-            } else if !repeat && let Some(n) = repeat_len(rest) {
-                (repeat, len) = (true, n);
-            } else if !attachment && ["scroll", "fixed", "local"].iter().any(|word| is_word(c, word)) {
-                attachment = true;
-            } else if boxes < 2 && ["border-box", "padding-box", "content-box"].iter().any(|word| is_word(c, word)) {
-                boxes += 1;
-            } else if boxes < 2 && !text && is_word(c, "text") {
-                boxes += 1;
-                text = true;
-            } else {
-                return None;
-            }
+            return None;
         }
         rest = &rest[len..];
+    }
+    if !fills && layer.gradient.is_some() {
+        layer.gradient = None;
+        layer.lost = true;
     }
     Some(layer)
 }
@@ -171,6 +186,23 @@ fn is_length(c: &Component) -> bool {
     length_pct(c, 0.0, 0.0).is_some() || is_math(c)
 }
 
+fn is_slash(c: &Component) -> bool {
+    matches!(c, Component::Raw(text) if text == "/")
+}
+
+/// Whether a gradient with the valid `<position> [/ <size>]?` is as large as the box and not moved. A
+/// percentage moves it by none of the space that it leaves.
+fn is_whole_box(comps: &[Component]) -> bool {
+    let mut parts = comps.split(is_slash);
+    let moves = |c: &Component| is_math(c) || matches!(length_pct(c, 1.0, 1.0), Some(Length::Px(v)) if v != 0.0);
+    let is_whole = |c: &Component| match length_pct(c, 1.0, 1.0) {
+        Some(size) => size == Length::Percent(100.0),
+        None => !is_math(c),
+    };
+    !parts.next().is_some_and(|position| position.iter().any(moves))
+        && parts.next().is_none_or(|size| size.iter().all(is_whole))
+}
+
 /// The orders of a horizontal word, a vertical one, `center` and a length in a position.
 const POSITIONS: &str = "H V C L HV VH HC CH VC CV CC HL LV CL LC LL HLV VLH HVL VHL CVL CHL HLC VLC HLVL VLHL";
 
@@ -190,8 +222,7 @@ fn position_len(comps: &[Component]) -> Option<usize> {
         return None;
     }
     let len = kinds.len();
-    let Some(Component::Raw(slash)) = comps.get(len) else { return Some(len) };
-    if slash != "/" {
+    if !comps.get(len).is_some_and(is_slash) {
         return Some(len);
     }
     let size = &comps[len + 1..];
