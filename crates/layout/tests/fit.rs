@@ -371,3 +371,85 @@ fn an_image_with_a_minimum() {
         ("<display:flex><i width:50%;min-width:30px></>", 30, 40),
     ]);
 }
+
+/// Percentages of a height that is known, and items stretched to it, give images their width.
+#[test]
+fn images_as_high_as_the_box() {
+    check(&[
+        ("<float:left;height:60px><i height:100%></>", 120, 120),
+        (
+            "<height:60px;padding:5px;box-sizing:border-box><i display:block;height:100%></>",
+            110,
+            110,
+        ),
+        ("<height:60px;max-height:30px><i height:100%></>", 60, 60),
+        (
+            "<height:60px;min-height:80px><i float:left;height:50%></>",
+            80,
+            80,
+        ),
+        ("<min-height:60px><i height:100%></>", 40, 40),
+        ("<height:60px><height:50%><i height:100%></></>", 60, 60),
+        ("<height:60px><><i height:100%></></>", 40, 40),
+        ("<height:60px><height:50%></><i height:50%></>", 60, 60),
+        (
+            "<display:flex;height:60px><><i height:100%></></>",
+            120,
+            120,
+        ),
+        (
+            "<display:flex;height:60px;align-items:center><><i height:100%></></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex;height:60px><align-self:center><i height:100%></><margin-top:auto><i height:100%></></>",
+            80,
+            80,
+        ),
+        ("<display:flex;height:60px><i margin:0 1px></>", 122, 122),
+        ("<display:flex;height:60px><i align-self:center></>", 40, 40),
+        (
+            "<display:flex;height:60px><i margin-bottom:10px;padding:5px;box-sizing:border-box></>",
+            90,
+            90,
+        ),
+        (
+            "<display:flex;height:60px;flex-wrap:wrap><><i height:100%></></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex;height:60px><margin:5px 0;max-height:20px><i height:100%></></>",
+            40,
+            40,
+        ),
+        (
+            "<display:flex;height:60px;flex-direction:column><i height:100%></>",
+            120,
+            120,
+        ),
+        (
+            "<display:flex;height:60px;flex-direction:column><height:50%><i height:100%></></>",
+            60,
+            60,
+        ),
+        (
+            "<display:flex;height:60px><flex:0 0 50px><i height:100%></></>",
+            120,
+            120,
+        ),
+        (
+            "<display:flex><flex:0 1 50px;height:30px><i height:100%></></>",
+            60,
+            60,
+        ),
+        ("<display:flex;height:60px><i height:100%></>", 120, 120),
+        ("<height:60px><i max-height:25%></>", 30, 30),
+        (
+            "<height:60px><position:absolute;height:90px><i height:100%></></>",
+            0,
+            0,
+        ),
+    ]);
+}

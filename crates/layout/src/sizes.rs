@@ -68,6 +68,11 @@ impl Limits {
         v.min(self.max).max(self.min)
     }
 
+    /// The size within its limits.
+    pub(crate) fn known(self) -> Option<f32> {
+        self.size.map(|v| self.clamp(v))
+    }
+
     /// A size without limits.
     pub(crate) fn fixed(size: Option<f32>) -> Limits {
         Limits {

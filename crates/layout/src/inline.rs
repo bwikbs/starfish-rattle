@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use starfish_dom::{Document, NodeId};
 use starfish_style::{
-    Clear, ComputedStyle, Display, Float, Length, LineHeight, StyledTree, TextAlign,
+    BoxSizing, Clear, ComputedStyle, Display, Float, Length, LineHeight, StyledTree, TextAlign,
 };
 
 use crate::Cx;
@@ -24,7 +24,7 @@ use crate::float::{FloatContext, place_float};
 use crate::intrinsic::content_widths;
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 use crate::replaced::replaced_size;
-use crate::sizes::{edges, width_limits};
+use crate::sizes::{edges, height_limits, width_limits};
 
 /// How far over the end of a line counts as rounding.
 const FITS: f32 = 1.0 / 64.0;
@@ -44,6 +44,13 @@ fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
     let line_height = used_line_height(style, lm);
     let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
     (above, line_height - above)
+}
+
+/// How far the marker of the list item `li` goes above its baseline.
+// Apart from what nests: a style takes a lot of stack.
+pub(crate) fn marker_above<M: TextMeasurer>(tree: &BoxTree, li: BoxId, cx: &Cx<M>) -> f32 {
+    let style = style_of(cx.styled, tree.get(li).style);
+    extent(&style, &cx.m.line_metrics(&FontQuery::of(&style))).0
 }
 
 /// What a line is filled with.
@@ -1017,9 +1024,11 @@ fn edges_around(style: &ComputedStyle, width: f32) -> (Dimensions, f32) {
 }
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
+/// `height` is what percentages of a height are of.
 pub(crate) fn inline_widths<M: TextMeasurer>(
     tree: &mut BoxTree,
     container: BoxId,
+    height: Option<f32>,
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let is_block = |c: &BoxId| tree.get(*c).level == Level::Block;
@@ -1047,7 +1056,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
                 let style = style_of(cx.styled, tree.get(id).style);
                 (style.float, style.clear)
             };
-            let (narrow, wide) = outer_widths(tree, id, cx);
+            let (narrow, wide) = outer_widths(tree, id, height, None, cx);
             min = min.max(narrow);
             // Below the last one, as Chrome has it. All of the line can be beside either.
             if last_float != Clear::None && (clear == last_float || clear == Clear::Both) {
@@ -1072,7 +1081,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
         }
         inlines.size(word, cx);
         let (narrow, wide) = match word.piece {
-            Piece::Atom(id, _) => outer_widths(tree, id, cx),
+            Piece::Atom(id, _) => outer_widths(tree, id, height, None, cx),
             _ => (word.width, word.width),
         };
         together = if glued { together + narrow } else { narrow };
@@ -1086,21 +1095,28 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
 
 /// The `(min, max)` widths of the margin box of a box whose width follows its content, for the
 /// widths of the box it is in. Percentages, which are of that one, count as `auto`, and as 0 at the
-/// edges.
+/// edges. Those of a height are of `cb_height`, if it is known. `height` is a content height that is
+/// given in place of its own.
 pub(crate) fn outer_widths<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
+    cb_height: Option<f32>,
+    height: Option<f32>,
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let b = tree.get(id);
-    let (limits, outside) = {
+    let (limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
         let d = edges(&style, 0.0);
         let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
+        let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
         let outside = d.margin.left + pb + d.margin.right;
         if b.kind == BoxKind::Image {
             let natural = cx.images.get(b.style.node());
-            let (width, _) = replaced_size(&style, natural, None, None);
+            let (width, _) = match height {
+                Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
+                None => replaced_size(&style, natural, None, cb_height),
+            };
             // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
             let of_the_box = |l: Length| matches!(l, Length::Percent(_));
             let gives_way = of_the_box(style.width) || of_the_box(style.max_width);
@@ -1111,16 +1127,33 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
             };
             return (min + outside, width + outside);
         }
-        (width_limits(&style, None, pb), outside)
+        // Percentages in an anonymous block are of the box around it.
+        let height = match b.kind {
+            BoxKind::AnonymousBlock => cb_height,
+            _ => height.or(height_limits(&style, cb_height, pb_v).known()),
+        };
+        (width_limits(&style, None, pb), outside, height)
     };
     let (min, max) = match limits.size {
         Some(size) => (size, size),
         None => {
-            let widths = content_widths(tree, id, cx);
+            let widths = content_widths(tree, id, height, cx);
             (widths.min, widths.max)
         }
     };
     (limits.clamp(min) + outside, limits.clamp(max) + outside)
+}
+
+/// The style of an image whose content is `height` high.
+fn with_height(style: &ComputedStyle, height: f32, pb_v: f32) -> ComputedStyle {
+    let outside = match style.box_sizing {
+        BoxSizing::ContentBox => 0.0,
+        BoxSizing::BorderBox => pb_v,
+    };
+    let mut style = style.clone();
+    style.height = Length::Px(height + outside);
+    (style.min_height, style.max_height) = (Length::Auto, Length::Auto);
+    style
 }
 
 #[cfg(test)]
@@ -1319,7 +1352,7 @@ mod tests {
             ("<s style=position:absolute>aaaaaaaa</s>a", 5.0, 5.0),
         ] {
             on_a(html, css, |tree, a, cx| {
-                assert_eq!(inline_widths(tree, a, cx), (min, max), "{html}");
+                assert_eq!(inline_widths(tree, a, None, cx), (min, max), "{html}");
             });
         }
     }
@@ -1334,7 +1367,7 @@ mod tests {
                 .replace("<br class=o>", "");
             let css = ".g{clear:none;width:20px} img{max-width:none} .m{top:0}";
             let lines = on_a(&html, &format!("{CSS} {css}"), |tree, a, cx| {
-                let (_, max) = inline_widths(tree, a, cx);
+                let (_, max) = inline_widths(tree, a, None, cx);
                 lay(tree, a, Pass::Place, max, cx).2
             });
             assert!(lines <= 1, "{lines}: {html}");
