@@ -91,6 +91,15 @@ expect("a page that waits is wrong", gate, 0, M2B="from=tests/golden/m2/page.png
 expect("a page that waits is wrong, and it is asked for", [*gate, "sel"], 1, M2B="from=tests/golden/m2/page.png")
 expect("a page that waits needs a flag that there is not", gate, 0, M2B="echo unknown flag >&2; exit 1")
 expect("a page that waits crashes the program", gate, 1, M2B="exit 134")
+expect("a page that waits leaves no picture", gate, 1, M2B="exit 0")
+sel, wrong = "sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT", "from=tests/golden/m2/page.png"
+for what, line in (("without a golden", sel.replace("sel ", "none ", 1)), ("without its HTML", sel.replace("sel.html", "none.html")),
+                   ("from nowhere", sel.replace("chrome", "crome")), ("with an unknown criterion", sel + " --regoin 1,2,3,4"),
+                   ("with a region outside of it", sel + " --region 1,2,3,4000")):
+    (few / "tool/m2b-pages.txt").write_text(line + "\n")
+    expect(f"a page that waits, {what}", gate, 1, M2B=wrong)
+(few / "tool/m2b-pages.txt").unlink()
+expect("one of the two lists is not there", gate, 2)
 corner = [(0, 0)]
 picture("e2m2", "a pixel is off by 1", corner, 1, 1)
 picture("e2m1", "a pixel beside a marker is off by 1", [(38, 134)], 1, 1)
@@ -130,8 +139,15 @@ picture("rimg", "a pixel between the round corners is off by 2", [(120, 45)], 2,
 picture("rimg", "a pixel between the round corners is off by 3", [(120, 45)], 3, 1)
 picture("glyphs", "a pixel is off by 48", corner, 48, 0)
 picture("glyphs", "a pixel is off by 49", corner, 49, 1)
-picture("form", "a check box looks different", [(18, 420)], 200, 0)
-picture("form", "a pixel beside it is off by 1", [(18, 412)], 1, 1)
+picture("form", "a check box looks different", [(18, 436)], 200, 0)
+picture("form", "a pixel beside it is off by 1", [(18, 428)], 1, 1)
+for name, x0, y0 in ("form", 11, 429), ("form", 42, 429), ("form", 74, 429), ("signup", 193, 450):
+    width, _, pixels = pngdiff.read_png(ROOT / f"tests/golden/m2b/{name}.png")
+    for y in range(y0, y0 + 15):
+        pixels[y * width + x0:y * width + x0 + 15] = [pixels[y0 * width + x0]] * 15
+    write_png(OUT / f"{name}.png", width, pixels)
+    expect(f"{name}: no control at {x0},{y0}", ["tool/gate-m2.sh", name], 1)
+    (OUT / f"{name}.png").unlink()
 picture("table2", "12 pixels are off", [(x, 0) for x in range(12)], 200, 0)
 picture("table2", "13 pixels are off", [(x, 0) for x in range(13)], 200, 1)
 
@@ -167,8 +183,8 @@ empty = OUT / "empty"
 (empty / "tool").mkdir(parents=True)
 (empty / "tool/gate-m2.sh").write_bytes((ROOT / "tool/gate-m2.sh").read_bytes())
 (empty / "tool/m2-pages.txt").write_text("# no page\n")
-expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 (empty / "tool/m2b-pages.txt").write_text("")
+expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 (empty / "tool/m2-pages.txt").unlink()
 expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 expect("chrome-diff: there is no Chrome", ["tool/chrome-diff.sh", "--write", "neg"], 1, CHROME="no-such-chrome")

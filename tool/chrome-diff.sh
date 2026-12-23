@@ -3,6 +3,7 @@
 # Takes a screenshot of pages of m2-pages.txt and m2b-pages.txt with Chrome, and says how far the golden and our own picture are from it.
 # With --write the screenshot becomes the golden, which is only for the pages where starfish-rs is wrong.
 # Chrome is $CHROME (google-chrome), and ours is $STARFISH (the release build of cargo, skipped if there is none).
+# The goldens hang on the hinting that fontconfig is set to, as it changes the widths of the texts.
 # Text looks different in Chrome, so most pages have it transparent. The pictures stay in out/chrome-diff.
 # Exit code: 0 the comparisons ran, whatever they found, 1 one could not, 2 bad arguments.
 set -euo pipefail

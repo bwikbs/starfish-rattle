@@ -2,7 +2,7 @@
 """Compare PNG A with the reference PNG B, using nothing but Python's standard library.
 
 Exit code: 0 pass, 1 fail, 2 unreadable file, different sizes or bad arguments.
-Without a criterion (--max-*, --far, --probe, --region) every pixel has to be equal.
+Without a criterion (--max-*, --far, --probe, --region) every pixel has to be equal, but for those of a --control.
 """
 import argparse
 import re
@@ -138,6 +138,9 @@ def main():
                         help="A has this opaque color there")
     parser.add_argument("--region", type=region, action="append", default=[], metavar="X0,Y0,X1,Y1",
                         help="pixels differ only inside the regions (corners included)")
+    parser.add_argument("--control", type=region, action="append", default=[], metavar="X0,Y0,X1,Y1",
+                        help="there A may look different, but its ink is half to twice that of B, whose corner is paper;"
+                             " no other criterion looks at it")
     parser.add_argument("--outside-delta", type=natural, default=0, metavar="D",
                         help="with --region: outside of them, a channel may still differ by D")
     parser.add_argument("--ink-tolerance", type=tolerance, metavar="T",
@@ -170,9 +173,9 @@ def main():
     if [width, height] != size_b:
         print(f"pngdiff: sizes differ: {width}x{height} and {size_b[0]}x{size_b[1]}", file=sys.stderr)
         return 2
-    corners = [(x, y) for x, y, _ in args.probe] + [(x1, y1) for _, _, x1, y1 in args.region]
+    corners = [(x, y) for x, y, _ in args.probe] + [(x1, y1) for _, _, x1, y1 in args.region + args.control]
     if any(x >= width or y >= height for x, y in corners):
-        print("pngdiff: a probe or region is outside the image", file=sys.stderr)
+        print("pngdiff: a probe, region or control is outside the image", file=sys.stderr)
         return 2
 
     failures = []
@@ -180,6 +183,14 @@ def main():
     def expect(ok, what):
         if not ok:
             failures.append(what)
+
+    for x0, y0, x1, y1 in args.control:
+        cells = [y * width + x for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+        ink_a, ink_b = (sum(image[i] != b[cells[0]] for i in cells) for image in (a, b))
+        print(f"control {x0},{y0},{x1},{y1} {ink_a} {ink_b}")
+        expect(ink_b <= 2 * ink_a and ink_a <= 2 * ink_b, f"ink of control {x0},{y0},{x1},{y1}")
+        for i in cells:
+            a[i] = b[i]
 
     differing = [i for i in range(width * height) if a[i] != b[i]]
     delta = max((abs(p - q) for i in differing for p, q in zip(a[i], b[i])), default=0)
