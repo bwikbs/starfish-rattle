@@ -131,7 +131,8 @@ fn is_in_positioned_inline(node: NodeId, parent: NodeId, doc: &Document, styled:
 
 /// What is in both. It has no size if there is nothing.
 pub(crate) fn overlap(a: &Rect, b: &Rect) -> Rect {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    // Not `max`: the compilers differ in the sign of the larger one of 0 and -0.
+    let (x, y) = (if a.x > b.x { a.x } else { b.x }, if a.y > b.y { a.y } else { b.y });
     let (right, bottom) = ((a.x + a.width).min(b.x + b.width), (a.y + a.height).min(b.y + b.height));
     Rect { x, y, width: (right - x).max(0.0), height: (bottom - y).max(0.0) }
 }
@@ -141,6 +142,15 @@ mod tests {
     use super::*;
     use crate::tests::{fonts, page};
     use crate::{ImageStore, build_display_list};
+
+    #[test]
+    fn an_overlap_has_the_same_zero_in_both_compilers() {
+        let at = |x: f32| Rect { x, y: x, width: 9.0, height: 9.0 };
+        for (a, b) in [(0.0, -0.0), (-0.0, 0.0)] {
+            let r = overlap(&at(a), &at(b));
+            assert_eq!([r.x.to_bits(), r.y.to_bits()], [b.to_bits(); 2]);
+        }
+    }
 
     /// The commands of a page: `F10` for a fill whose color has a red of 10, a word, `C x y width height` with a
     /// `~radius` for each round box, or `C -`.
