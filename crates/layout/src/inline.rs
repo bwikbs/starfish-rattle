@@ -21,7 +21,7 @@ use crate::dimensions::Dimensions;
 use crate::float::{FloatContext, place_float};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 use crate::sizes::{cut, cut_up, nearest, resolve_or_zero};
-use align::{Inlines, atom_baseline, extent};
+use align::{Inlines, atom_baseline, extent, fallback_extent};
 use run::{Aside, Piece, Run, What, Word};
 pub(crate) use widths::{inline_widths, outer_widths};
 
@@ -540,6 +540,9 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             if let Piece::Atom(id, baseline) = word.piece {
                 let height = self.tree.get(id).dimensions.margin_box().height;
                 add(baseline, height - baseline);
+            }
+            if let Some((a, b)) = fallback_extent(word, self.cx) {
+                add(a, b);
             }
         }
         for a in self.run.asides[next..]
