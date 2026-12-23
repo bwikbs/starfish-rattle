@@ -61,10 +61,15 @@ pub(crate) fn apply_wide_keyword(
     } else if is_word(c, "initial") {
         copy(style, &ComputedStyle::initial(), name, false, pending)
     } else if is_word(c, "unset") {
-        copy(style, &parent.inherit_from(), name, false, pending)
+        unset(style, name, parent, pending)
     } else {
         false
     }
+}
+
+/// Applies `unset`, which is `inherit` or `initial`. `false` if the property is not supported.
+pub(crate) fn unset(style: &mut ComputedStyle, name: &str, parent: &ComputedStyle, pending: &mut Pending) -> bool {
+    copy(style, &parent.inherit_from(), name, false, pending)
 }
 
 /// Copies what the property `name` sets from `from`, which is the parent or has the initial values of all
@@ -1079,7 +1084,6 @@ fn is_substitution(c: &Component) -> bool {
         return false;
     };
     match name.as_str() {
-        "var" => raw_args.starts_with("--"),
         "env" | "attr" | "if" => !raw_args.is_empty(),
         // A function of the page's own.
         _ => name.starts_with("--") && name.len() > 2,
