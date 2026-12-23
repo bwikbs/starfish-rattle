@@ -143,6 +143,23 @@ impl Document {
         self.node_mut(parent).last_child = Some(child);
     }
 
+    /// Insert `child`, which must be detached, before `before`, a child of `parent`. `None` appends it.
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
+        let Some(next) = before else {
+            return self.append_child(parent, child);
+        };
+        debug_assert!(self.node(child).parent.is_none(), "child must be detached");
+        let prev = self.node_mut(next).prev_sibling.replace(child);
+        let node = self.node_mut(child);
+        node.parent = Some(parent);
+        node.prev_sibling = prev;
+        node.next_sibling = Some(next);
+        match prev {
+            Some(prev) => self.node_mut(prev).next_sibling = Some(child),
+            None => self.node_mut(parent).first_child = Some(child),
+        }
+    }
+
     /// Take `child` out of its parent, with all that is in it. Does nothing if it is detached.
     pub fn detach(&mut self, child: NodeId) {
         let node = self.node_mut(child);
@@ -295,6 +312,23 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_before_each_place() {
+        for at in 0..3 {
+            let mut doc = Document::new();
+            let ids = ["a", "b", "new"].map(|name| doc.create_element(name));
+            doc.append_child(doc.root(), ids[0]);
+            doc.append_child(doc.root(), ids[1]);
+            doc.insert_before(doc.root(), ids[2], ids[..2].get(at).copied());
+            let mut want = ids[..2].to_vec();
+            want.insert(at, ids[2]);
+            assert_eq!(doc.children(doc.root()), want);
+            let back = [doc.last_child(doc.root()), doc.prev_sibling(want[2]), doc.prev_sibling(want[1])];
+            assert_eq!(back, [Some(want[2]), Some(want[1]), Some(want[0])]);
+            assert_eq!((doc.parent(ids[2]), doc.prev_sibling(want[0])), (Some(doc.root()), None));
+        }
+    }
 
     #[test]
     fn detach_from_each_place() {
