@@ -32,7 +32,7 @@ const CLIP_COST: usize = 4;
 const MASK_LINE_COST: usize = 100;
 
 /// From how many pixels on `fill_large` takes less time than what it stands for.
-const LARGE: i64 = 1 << 14;
+const LARGE: i64 = 1 << 11;
 
 /// Draws `cmds` in order on a white image of `width × height`, or 1×1 if there can be none of that size.
 pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb, images: &ImageStore) -> Pixmap {
@@ -1192,7 +1192,7 @@ mod tests {
         }
         let is_painted = |x: f32, width: f32| fill_large(&mut ground(0), &rect(x, 0.0, width, 150.0), RED, None);
         assert!(is_painted(0.0, 150.0) && is_painted(-1e9, 2e9));
-        assert!(![(0.0, 90.0), (0.0, f32::INFINITY), (f32::NAN, 150.0), (-200.0, 199.0), (200.0, 150.0), (0.0, -150.0)]
+        assert!(![(0.0, 13.0), (0.0, f32::INFINITY), (f32::NAN, 150.0), (-200.0, 199.0), (200.0, 150.0), (0.0, -150.0)]
             .into_iter()
             .any(|(x, width)| is_painted(x, width)));
         // One side below 0, and the other one so high that one pixel across would do.

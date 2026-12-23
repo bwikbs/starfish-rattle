@@ -169,7 +169,8 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 색이 다른 테두리로 만든 삼각형에 `border-radius`가 있으면 네모로 나온다.
 - 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
 - 낱말은 자르지 않은 자리에 그린다(자르면 `deco`에서 글리프 하나가 옮겨 간다. INLINEBOX가 자른 자리를 쓸 때 다시 본다). 고르지 않게 나눈 flex의 몫은 남은 1/64px이 Chrome과 다른 아이템에 갈 수 있다.
-- 투명하거나 `z-index`가 있는 인라인은 PLAN-M2.md 3.6절대로 낱말과 조각마다 따로 그린다.
+- 투명한 인라인은 배경, 테두리나 그림자가 있으면 줄마다 한 그림이고(줄끼리 겹친 곳은 비친다), 없으면 PLAN-M2.md 3.6절대로 낱말마다 따로 그린다. `z-index`가 있는 인라인도 낱말과 조각마다 따로 그린다.
+- `box-shadow`만 있는 빈 `<span>`이 줄에 혼자 있으면 그리지 않는다(줄이 생기지 않는다).
 - float 바로 앞에서 열리는 인라인에 `edge`가 있고 뒤의 글이 float 옆에 들어가지 않으면, 줄이나 float의 자리가 다를 수 있다(Chrome은 줄을 내리면서 float를 다시 놓는다). 닫히는 인라인 끝의 보존된 공백, 들여쓰기와 float가 함께일 때의 최소 폭도 그렇다.
 - 줄 끝을 넘은 곳에서 만난 `absolute` 상자의 정적 위치는 다를 수 있다: 공백만 넘쳤을 때, 또는 자리를 차지하는 빈 인라인 바로 뒤일 때.
 - 줄 끝의 음수 마진은 최대 폭을 줄이지 않는다(Chrome은 그만큼 좁다).
@@ -307,6 +308,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
+pub background_is_current_color: bool,  // false. 배경을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
 pub overflow: Overflow,                 // Visible

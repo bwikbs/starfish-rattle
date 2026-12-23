@@ -1137,6 +1137,9 @@ mod tests {
             ("Arial, , serif", vec!["before"]),
             ("'Arial' Black", vec!["before"]),
             ("Arial 2", vec!["before"]),
+            ("Monospace any", vec!["before"]),
+            ("Arial, serif x", vec!["before"]),
+            ("x serif, ui-monospace x, initial x", vec!["x serif", "ui-monospace x", "initial x"]),
         ] {
             let s = p_style(&format!("font-family: before; font-family: {value}"));
             assert_eq!(*s.font_family, want, "{value}");

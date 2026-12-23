@@ -5,8 +5,8 @@ use starfish_dom::NodeId;
 use starfish_style::{ComputedStyle, Display, Float, StyledTree};
 
 use super::align::extent;
-use super::run::Piece;
-use super::{Breaker, Line};
+use super::run::{Piece, What};
+use super::{Breaker, Line, Mark, Met};
 use crate::Cx;
 use crate::absolute::{move_relative, relative_offset, set_static_position};
 use crate::boxtree::{
@@ -16,6 +16,18 @@ use crate::dimensions::{Dimensions, Rect};
 use crate::measure::{FontQuery, TextMeasurer};
 use crate::sizes::{edges, nearest};
 
+/// The most `InlineBox`es of a page, as each line can have one for each element around it.
+// shortcut: with more, those that come later are not painted; raise it if a page needs it.
+const MAX_FRAGMENTS: usize = 500_000;
+
+/// An inline box that is painted, on the line that is being placed.
+struct Fragment {
+    /// In `Inlines::all`.
+    inline: usize,
+    /// None over `MAX_FRAGMENTS`.
+    id: Option<BoxId>,
+}
+
 impl<M: TextMeasurer> Breaker<'_, '_, M> {
     /// Make the `LineBox`es with absolute geometry, and move what is in them to its place. Returns
     /// them, and what is out of the flow after the last one.
@@ -23,6 +35,8 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         let element = container.node();
         let align = style_of(self.cx.styled, BoxStyleRef::Node(element)).text_align;
         let mut children: Vec<BoxId> = Vec::with_capacity(self.lines.len());
+        // Those that go on from the line before, the outermost first.
+        let mut open = self.open_at_start(element);
         for line in std::mem::take(&mut self.lines) {
             let mut line_box = LayoutBox::new(BoxKind::LineBox, BoxStyleRef::Anonymous(element));
             line_box.baseline = line.above;
@@ -37,30 +51,148 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
                 line_box.children.push(id);
             }
             let start = line_box.dimensions.content.x + line.shift(align);
-            let mut outs = line.outs.iter().peekable();
+            for f in &mut open {
+                f.id = self.open_fragment(f.inline, start, false, &line);
+                line_box.children.extend(f.id);
+            }
+            let mut met = line.met.iter().peekable();
             for i in line.words.clone() {
-                while let Some(out) = outs.next_if(|o| o.0 <= i) {
-                    self.place_out(out, &line, start, cb_height);
-                    line_box.children.push(out.1);
+                while let Some(m) = met.next_if(|m| m.word <= i) {
+                    let child = self.place_met(m, &line, start, cb_height, &mut open);
+                    line_box.children.extend(child);
                 }
                 let next = Some(i + 1).filter(|n| line.words.contains(n));
                 line_box
                     .children
                     .extend(self.place_word(i, next, &line, start, cb_height));
             }
-            for out in outs {
-                self.place_out(out, &line, start, cb_height);
-                line_box.children.push(out.1);
+            for m in met {
+                let child = self.place_met(m, &line, start, cb_height, &mut open);
+                line_box.children.extend(child);
+            }
+            for f in &open {
+                self.close_fragment(f, start + line.pen.end(), false);
             }
             children.push(self.tree.push(line_box));
         }
         let rest = std::mem::take(&mut self.line);
         let start = self.cb.content.x + rest.left + rest.shift(align);
-        for out in &rest.outs {
-            self.place_out(out, &rest, start, cb_height);
-            children.push(out.1);
+        for m in &rest.met {
+            if let Mark::Out(id) = m.what {
+                self.place_out(id, m, &rest, start, cb_height);
+                children.push(id);
+            }
         }
         children
+    }
+
+    /// The painted inline boxes that a block split before these lines, the outermost first: those
+    /// around the first word or what is before it.
+    fn open_at_start(&mut self, container: NodeId) -> Vec<Fragment> {
+        let parent = |n: NodeId| self.cx.doc.parent(n);
+        let aside = self.run.asides.first().filter(|a| a.word == 0);
+        let mut next = match (aside.map(|a| a.what), self.run.words.first()) {
+            (Some(What::Open { node, .. }), _) => parent(node),
+            (Some(What::Close { node, .. }), _) => Some(node),
+            (Some(What::Out(id)), _) => parent(self.tree.get(id).style.node()),
+            (None, Some(word)) => match word.piece {
+                Piece::Text(_) | Piece::Break(None) => Some(word.style.node()),
+                Piece::Atom(..) | Piece::Break(Some(_)) => parent(word.style.node()),
+            },
+            (None, None) => None,
+        };
+        let mut open = Vec::new();
+        while let Some(node) = next.filter(|n| *n != container) {
+            let inline = self.inlines.find(node, self.cx);
+            if self.inlines.all[inline].is_painted {
+                open.push(Fragment { inline, id: None });
+            }
+            next = self.cx.doc.parent(node);
+        }
+        open.reverse();
+        open
+    }
+
+    /// Returns the box, if there is one, that starts here.
+    fn place_met(
+        &mut self,
+        met: &Met,
+        line: &Line,
+        start: f32,
+        cb_height: Option<f32>,
+        open: &mut Vec<Fragment>,
+    ) -> Option<BoxId> {
+        match met.what {
+            Mark::Out(id) => {
+                self.place_out(id, met, line, start, cb_height);
+                Some(id)
+            }
+            Mark::Open(inline) => {
+                let id = self.open_fragment(inline, start + met.x, true, line);
+                open.push(Fragment { inline, id });
+                id
+            }
+            Mark::Close => {
+                // They nest.
+                let f = open.pop()?;
+                self.close_fragment(&f, start + met.x, true);
+                None
+            }
+        }
+    }
+
+    /// A box for what is on `line` of an inline box, from `x` on. It is as high as its font, whatever
+    /// the line height and the faces of its words.
+    fn open_fragment(
+        &mut self,
+        inline: usize,
+        x: f32,
+        has_start: bool,
+        line: &Line,
+    ) -> Option<BoxId> {
+        if self.tree.fragments >= MAX_FRAGMENTS {
+            return None;
+        }
+        self.tree.fragments += 1;
+        let inline = &self.inlines.all[inline];
+        let mut b = LayoutBox::new(BoxKind::InlineBox, BoxStyleRef::Node(inline.node));
+        b.ends = [has_start, false];
+        let mut d = edges(&style_of(self.cx.styled, b.style), self.cb.content.width);
+        for side in [&mut d.margin, &mut d.border, &mut d.padding] {
+            side.right = 0.0;
+            if !has_start {
+                side.left = 0.0;
+            }
+        }
+        d.content = Rect {
+            x: x + inline.offset.0 + d.margin.left + d.border.left + d.padding.left,
+            y: self.cb.content.y + line.top + (line.above - inline.ascent) + inline.offset.1,
+            width: 0.0,
+            height: inline.ascent + inline.descent,
+        };
+        b.dimensions = d;
+        Some(self.tree.push(b))
+    }
+
+    /// The end of a box from `open_fragment`, at `x`.
+    fn close_fragment(&mut self, f: &Fragment, x: f32, has_end: bool) {
+        let Some(id) = f.id else { return };
+        let b = self.tree.get_mut(id);
+        let mut right = x + self.inlines.all[f.inline].offset.0;
+        if has_end {
+            b.ends[1] = true;
+            let e = edges(&style_of(self.cx.styled, b.style), self.cb.content.width);
+            let d = &mut b.dimensions;
+            d.margin.right = e.margin.right;
+            d.border.right = e.border.right;
+            d.padding.right = e.padding.right;
+            right -= e.margin.right + e.border.right + e.padding.right;
+        }
+        // Negative margins can leave less than nothing between the edges.
+        let d = &mut b.dimensions;
+        let edges = d.border.left + d.padding.left + d.padding.right + d.border.right;
+        // Not `-edges`: the compilers differ in the sign of the larger one of 0 and -0.
+        d.content.width = (right - d.content.x).max(0.0 - edges);
     }
 
     /// Hang the marker `id` left of the border box of its list item, on the baseline of `line`. The
@@ -179,7 +311,8 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
     /// one is where it was met, and a block has a line of its own, if there is something before it.
     fn place_out(
         &mut self,
-        &(word, id, x): &(usize, BoxId, f32),
+        id: BoxId,
+        met: &Met,
         line: &Line,
         start: f32,
         cb_height: Option<f32>,
@@ -198,8 +331,8 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
             Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable
         );
         let (x, down) = if is_inline {
-            (start + x, 0.0)
-        } else if word > line.words.start {
+            (start + met.x, 0.0)
+        } else if met.word > line.words.start {
             (self.cb.content.x, line.height())
         } else {
             (self.cb.content.x, 0.0)
