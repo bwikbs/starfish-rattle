@@ -50,6 +50,10 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: hsl(…) }`인 링크는 UA의 파랑이다.
   - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
+  - 높은 낱말이 float 아래로 밀려난 줄은 그 자리의 좁은 띠로 다시 나누지 않는다.
+  - 넘친 줄의 끝이나 float 아래로 내려간 줄 앞에 있는 빈 인라인과 absolute의 정적 위치는 Chrome과 다를 수 있다. 글 없이 absolute만 있는 블록의 정적 위치는 `text-align`과 float를 보지 않는다.
+  - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
+  - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -927,7 +931,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
   - 원자 상자(`InlineBlock`, `Image`), float를 피하는 띠, 줄 중간의 float(먼저 배치하고, 지금 줄의 남은 폭에 들어가면 이 줄, 아니면 다음 줄), 마커의 위치, `trail`, 인라인 `relative`. `Pass::Measure`에서는 상자를 만들지 않는다
   - **약속 11을 지킨다.** `layout_inline`은 inline-block과 float를 거쳐 재귀한다. 낱말의 스타일을 읽고 줄을 나누는 일은 `layout_fitted`를 부르지 않는 함수에 둔다. `deep_boxes_of_each_kind`(rustc 디버그)가 잡는다
   - `<br>`은 줄을 끝낸다. 줄에 `<br>`만 있어도 한 줄이다. `inline_widths`도 거기서 끊는다
-  - **줄 높이에는 낱말의 인라인 조상이 모두 들어간다**(약속 7). 내용 없는 인라인도 줄에 다른 것이 있으면 들어간다: 수집할 때 `InlineBox`마다 폭 0의 여는 항목을 넣어 다음 낱말(없으면 지금 줄)에 붙인다. 여는 항목뿐이면 줄이 아니다. 여는 항목은 접힌 공백의 앞인지 뒤인지를 기억한다: `a <b> b</b>`의 공백은 `<b>` 앞에, `a<b> b</b>`의 공백은 안에 있다. 지금은 공백에 걸리는 장식(`trail_decorations`)이 이것으로 정해지고, 나중에 패딩의 자리도 그렇다. Chrome이 그렇고 starfish-rs는 빼먹는다(측정, `emptyinl`)
+  - **줄 높이에는 낱말의 인라인 조상이 모두 들어간다**(약속 7). 내용 없는 인라인도 줄에 다른 것이 있으면 들어간다: 수집할 때 `InlineBox`마다 폭 0의 여는 항목을 넣어 앞줄에 남긴다(Chrome. 없으면 다음 줄). 여는 항목뿐이면 줄이 아니다. 여는 항목은 접힌 공백의 앞인지 뒤인지를 기억한다: `a <b> b</b>`의 공백은 `<b>` 앞에, `a<b> b</b>`의 공백은 안에 있다. 지금은 공백에 걸리는 장식(`trail_decorations`)이 이것으로 정해지고, 나중에 패딩의 자리도 그렇다. Chrome이 그렇고 starfish-rs는 빼먹는다(측정, `emptyinl`)
   - 기준선: inline-block은 `Laid::last`, inline-flex는 `Laid::first`, 없으면 아래 마진 변. 이미지는 아래 마진 변
   - `replaced_size`는 오늘 `inline.rs:1162-1218`에서 `aspect-ratio`를 뺀 것. 깨진 이미지에는 비율이 없다
 - 테스트 21: `inline_block_occupies_its_size_on_a_line`, `two_inline_blocks_side_by_side_then_wrap`, `inline_block_wraps_when_exceeding_container`, `ul_li_produces_disc_markers`, `marker_positioned_left_of_content`, `ol_produces_decimal_markers`, `list_style_none_hides_marker`, `nested_ol_numbers_restart_per_list`, `li_with_block_child_has_no_marker`(바꿈), `text_align_center_shifts_text_and_inline_block_equally`, `img_intrinsic_size_no_attrs`, `img_both_attrs_used_verbatim`, `img_one_attr_scales_preserving_aspect`, `img_height_attr_scales_width`, `img_broken_no_attrs_is_zero_box`, `img_css_width_overrides_attr`, `img_inline_flows_in_line_with_text`, `img_display_block_on_own_line`, `img_without_src_produces_no_box`, `left_float_shortens_following_lines`, `right_float_reduces_line_end`. 새로: 조상 줄 높이, 블록으로 쪼개진 인라인의 줄 높이, `trail`과 그 장식 수, 글자 옆 float 512겹, 잰 높이가 놓은 높이와 같음
@@ -953,6 +957,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 - 소유: `crates/layout/src/{intrinsic,absolute}.rs`, `crates/layout/tests/{fit,position}.rs`
 - 의존: INLINE(`inline_widths`, `replaced_size`), FLOAT, ORDER(게이트)
 - 내용: `content_widths`의 규칙
+  - `inline::outer_widths`를 블록에도 쓰고 결과를 `Memo::widths`에 남긴다. 블록 자식이 있는 상자의 `inline_widths`는 `(0, ∞)`를 돌려주므로 그 앞에서 갈라진다
   - 자식의 기여 = `width_limits(style, None, pb)`의 크기나 내용 폭을 그 한도로 자른 것 + 테두리·패딩 + px 마진. 백분율은 크기도 한도도 마진도 없는 것으로 본다. `Positioned`와 `Marker`는 0
   - 블록 수준 `Image`는 `replaced_size(.., None, None)`의 폭이 최소이자 최대다. `width`나 `max-width`가 백분율이면 최소는 0이다(`img { max-width: 100% }`가 좁은 상자에서 줄 수 있게. Chrome과 같고, starfish-rs는 `width: 100%`에서 틀림, 측정). 인라인 이미지도 같은 규칙으로 `inline_widths`가 센다
   - 최소 폭은 자식 중 최대. 최대 폭은 **붙어 있는 float를 더한다**: 왼쪽·오른쪽 합을 따로 두고, `clear`는 그쪽 합을 지우며, 인라인 내용과 자기 문맥을 갖는 블록은 합에 더하고, 보통 블록은 합과 비교해 큰 쪽. Chrome에서 확인한 아홉 가지 값: 70, 50, 80, 60, 40, 50, 46, 50, 40(6.2절 `floatsum`). 오늘의 starfish-rs는 더하지 않아 틀린다
