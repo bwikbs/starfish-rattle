@@ -1135,3 +1135,74 @@ fn used_line_height_of_each_kind() {
     style.line_height = LineHeight::Px(7.0);
     assert_eq!(used_line_height(&style, &lm), 7.0);
 }
+
+/// The numbers are those of Chrome.
+#[test]
+fn a_first_line_makes_room_for_its_marker() {
+    // Tops and heights of the item and of what is in it, and the top of what follows.
+    for (li, inside, want) in [
+        (
+            "line-height:40px",
+            "<p>x</p><p>y</p>",
+            vec![(0, 50), (10, 20), (30, 20), (50, 20)],
+        ),
+        (
+            "line-height:40px",
+            "<div><p>x</p></div>",
+            vec![(0, 30), (10, 20), (10, 20), (30, 20)],
+        ),
+        (
+            "line-height:40px",
+            "<p style='margin:7px 0;padding-top:4px'>x</p>",
+            vec![(7, 30), (13, 24), (44, 20)],
+        ),
+        // One that is high enough, and an item without a marker.
+        (
+            "",
+            "<p style='line-height:40px'>x</p>",
+            vec![(0, 40), (0, 40), (40, 20)],
+        ),
+        (
+            "line-height:40px;list-style:none",
+            "<p>x</p>",
+            vec![(0, 20), (0, 20), (20, 20)],
+        ),
+        // It is measured so, too.
+        (
+            "line-height:40px;display:block",
+            "<p>x</p><div style='display:flex'><ul><li style='line-height:40px'><p>y</p></li></ul></div>",
+            vec![
+                (0, 60),
+                (10, 20),
+                (30, 30),
+                (30, 30),
+                (30, 30),
+                (40, 20),
+                (60, 20),
+            ],
+        ),
+    ] {
+        let html = format!("<ul><li style='{li}'>{inside}</li></ul><div>z</div>");
+        let css = "body,ul,p{margin:0} div,p{line-height:20px}";
+        let (doc, styled) = build(&html, css);
+        let tree = layout(&doc, &styled, 400.0, &Fixed);
+        let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+        let blocks = boxes.filter(|b| b.kind == BoxKind::BlockContainer);
+        let got: Vec<(i32, i32)> = blocks
+            .map(|b| b.dimensions.border_box())
+            .map(|r| (r.y as i32, r.height as i32))
+            .skip(3)
+            .collect();
+        assert_eq!(got, want, "{li} {inside}");
+        // The marker is on the baseline of the line: the fonts are the same.
+        let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+        for line in boxes.filter(|b| b.kind == BoxKind::LineBox) {
+            let words = kids(&tree, line);
+            assert!(
+                words
+                    .iter()
+                    .all(|w| w.dimensions.content.y == words[0].dimensions.content.y)
+            );
+        }
+    }
+}

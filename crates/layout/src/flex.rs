@@ -313,13 +313,16 @@ impl Flex {
             };
             (main, main)
         } else if self.main == X {
-            let widths = content_widths(tree, it.id, cx);
+            // An item that is stretched has that height for the percentages in it (§9.8).
+            let height = inner_height(tree, it, fills, self.known[Y]);
+            let widths = content_widths(tree, it.id, height, cx);
             (widths.min, widths.max)
         } else {
             if fills.is_none() {
                 let limits = it.limits[X];
                 let own = limits.size.unwrap_or_else(|| {
-                    content_widths(tree, it.id, cx).fit(self.size[X] - it.edges[X])
+                    let height = inner_height(tree, it, None, self.known[Y]);
+                    content_widths(tree, it.id, height, cx).fit(self.size[X] - it.edges[X])
                 });
                 it.size[X] = limits.clamp(own);
             }
@@ -584,6 +587,20 @@ impl Flex {
             first,
             last: first,
         }
+    }
+}
+
+/// The height that percentages in an item are of: that it is `stretched` to, or its own. In an
+/// anonymous one they are of the container.
+fn inner_height(
+    tree: &BoxTree,
+    it: &Item,
+    stretched: Option<f32>,
+    container: Option<f32>,
+) -> Option<f32> {
+    match tree.get(it.id).kind {
+        BoxKind::AnonymousBlock => container,
+        _ => stretched.or(it.limits[Y].known()),
     }
 }
 

@@ -9,7 +9,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style
 use crate::dimensions::Dimensions;
 use crate::flex::layout_flex;
 use crate::float::{Adjoining, FITS, FloatContext, place_out_of_flow};
-use crate::inline::layout_inline;
+use crate::inline::{layout_inline, marker_above};
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
@@ -208,7 +208,7 @@ pub(crate) fn box_size<M: TextMeasurer>(
         Pass::MeasureContent => Limits::fixed(None),
         _ => height_limits(&style, given.cb_height, pb_v),
     };
-    let mut height = given.height.or(heights.size.map(|h| heights.clamp(h)));
+    let mut height = given.height.or(heights.known());
     if b.kind == BoxKind::Image {
         let natural = cx.images.get(b.style.node());
         let style = image_style(&style, pb_h, given);
@@ -372,6 +372,14 @@ fn layout_blocks<M: TextMeasurer>(
         cb.content.height = at - lead.margin_top;
         let laid = layout_block(tree, child, cb, given, floats, cx);
         let height = tree.get(child).dimensions.border_box().height;
+        if tree.memo[child.index()].has_marker
+            && let Some(first) = laid.first
+        {
+            // It makes room for a marker that is higher than its first line (as in Chrome).
+            let lower = (marker_above(tree, id, cx) - first).max(0.0);
+            at += lower;
+            translate(tree, child, 0.0, lower);
+        }
         content.first = content.first.or(laid.first.map(|b| at + b));
         content.last = laid.last.map(|b| at + b).or(content.last);
         if lead.through && height == 0.0 {
@@ -479,7 +487,7 @@ pub(crate) fn layout_fitted<M: TextMeasurer>(
         ..given
     };
     if given.width.is_none() {
-        given.width = fitted_width(tree, id, containing.content.width, available, cx);
+        given.width = fitted_width(tree, id, containing.content.width, available, given, cx);
     }
     let laid = layout_block(
         tree,
@@ -508,6 +516,7 @@ fn fitted_width<M: TextMeasurer>(
     id: BoxId,
     cb_width: f32,
     available: f32,
+    given: Given,
     cx: &Cx<M>,
 ) -> Option<f32> {
     let b = tree.get(id);
@@ -518,7 +527,11 @@ fn fitted_width<M: TextMeasurer>(
     let d = edges(&style, cb_width);
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let limits = width_limits(&style, Some(cb_width), pb);
-    Some(limits.clamp(content_widths(tree, id, cx).fit(available - outer_width(&d))))
+    let height = given.height.or_else(|| {
+        let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        height_limits(&style, given.cb_height, pb_v).known()
+    });
+    Some(limits.clamp(content_widths(tree, id, height, cx).fit(available - outer_width(&d))))
 }
 
 /// The content height, and the first baseline from the top of the border box.

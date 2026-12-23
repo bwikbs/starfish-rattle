@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Display, Float, ListStyleType, Position, StyledTree};
+use starfish_style::{ComputedStyle, Display, Float, Length, ListStyleType, Position, StyledTree};
 
 use crate::block::{MeasureKey, Measured};
 use crate::dimensions::Dimensions;
@@ -121,7 +121,13 @@ impl LayoutBox {
 /// What layout keeps about a box that `build_box_tree` made, to find it once.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memo {
-    pub widths: Option<ContentWidths>,
+    /// With the height `content_widths` was given.
+    pub widths: Option<(Option<f32>, ContentWidths)>,
+    /// Whether the widths of its content depend on its height: percentages of that in it, or an item
+    /// that is stretched to it, give an image its width.
+    pub reads_height: bool,
+    /// The marker of the list item it is a child of is on its first line.
+    pub has_marker: bool,
     /// What `measure` was last asked, and its answer.
     pub measured: Option<(MeasureKey, Measured)>,
     /// `Positioned`: which point of the box is at its static position (0 is the left or top edge,
@@ -498,6 +504,8 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         ListStyleType::Decimal => format!("{number}."),
     };
     let mut at = li;
+    // The child of the item that it is in.
+    let mut holder = None;
     loop {
         let children = &tree.get(at).children;
         let is_block = |c: &BoxId| tree.get(*c).level == Level::Block;
@@ -519,12 +527,17 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
             BoxKind::BlockContainer if plain(b.style.node()) => {}
             _ => return,
         }
+        holder = holder.or(Some(*first));
         at = *first;
     }
     let mut marker = LayoutBox::new(BoxKind::Marker, style);
     marker.text = Some(text);
     let marker = tree.push(marker);
     tree.get_mut(at).children.insert(0, marker);
+    if let Some(child) = holder {
+        tree.memo.resize(tree.len(), Memo::default());
+        tree.memo[child.index()].has_marker = true;
+    }
 }
 
 /// A box with no line in it: of nothing but whitespace, empty inline boxes and blocks, and boxes out
@@ -549,6 +562,27 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
     let root = tree.root();
     build_children(&mut tree, doc, styled, root);
     tree.memo.resize(tree.len(), Memo::default());
+    // From the innermost ones outwards.
+    for id in tree.preorder().into_iter().rev() {
+        let stretches = is_flex(&tree, id, styled);
+        let children = tree.get(id).children.iter();
+        let reads = children.copied().any(|c| {
+            let b = tree.get(c);
+            let gives = match b.kind {
+                BoxKind::Image => true,
+                _ => tree.memo[c.index()].reads_height,
+            };
+            // Percentages in an inline box and an anonymous one are of the box around it.
+            let passes = matches!(b.kind, BoxKind::InlineBox | BoxKind::AnonymousBlock);
+            gives && b.level != Level::Positioned && {
+                let s = style_of(styled, b.style);
+                let heights = [s.height, s.min_height, s.max_height];
+                let of_it = |l: &Length| matches!(l, Length::Percent(_));
+                passes || stretches || heights.iter().any(of_it)
+            }
+        });
+        tree.memo[id.index()].reads_height = reads;
+    }
     tree
 }
 
