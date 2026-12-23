@@ -542,7 +542,6 @@ pub(crate) struct MeasureKey {
 /// Lay out the box `id` at the content width `key.width` for its `Measured` alone, or take what
 /// `Memo::measured` has for the same `key`. `key.pass` is `Measure` (with its own height and
 /// limits) or `MeasureContent` (without). Only flex calls it, before it places the box.
-#[allow(dead_code)] // Until the package FLEX.
 pub(crate) fn measure<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
