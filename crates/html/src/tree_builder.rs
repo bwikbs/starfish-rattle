@@ -5,9 +5,12 @@
 //! coalesces text. The full mode lattice, adoption agency, and table foster
 //! parenting are out of scope (see the M1 design note).
 
+mod tables;
+
 use crate::MAX_DEPTH;
 use crate::tokenizer::{Token, Tokenizer, keep_first_of_each_name};
 use starfish_dom::{Attr, Document, NodeId, NodeKind};
+use tables::Tables;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -233,6 +236,20 @@ fn closes_p(name: &str) -> bool {
     CLOSES_P.contains(&name)
 }
 
+fn is_heading(name: &str) -> bool {
+    matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
+/// The elements whose end tag closes all that is open in them, if a table cell or the like does not
+/// hide them. The other end tags stop at any block.
+fn ends_in_scope(name: &str) -> bool {
+    closes_p(name) && !matches!(name, "hr" | "plaintext" | "table" | "xmp")
+        || matches!(
+            name,
+            "applet" | "button" | "marquee" | "object" | "select" | "p"
+        )
+}
+
 /// The elements whose effect goes on after the block they were opened in ("formatting").
 fn is_formatting(name: &str) -> bool {
     matches!(
@@ -320,6 +337,13 @@ struct TreeBuilder {
     copies_left: usize,
     /// Whether an element is no longer in `open` though some inside of it are.
     open_has_gaps: bool,
+    /// Without a doctype or with an old one. Then a `<table>` does not end a paragraph.
+    quirks: bool,
+    /// The `<form>` that is open, also one that is no longer in `open`.
+    form: Option<NodeId>,
+    /// A newline right after `<pre>` and the like is none.
+    skips_newline: bool,
+    tables: Tables,
 }
 
 impl TreeBuilder {
@@ -335,6 +359,10 @@ impl TreeBuilder {
             formatting_is_open: true,
             copies_left: input_len.saturating_mul(16).saturating_add(1 << 20),
             open_has_gaps: false,
+            quirks: true,
+            form: None,
+            skips_newline: false,
+            tables: Tables::default(),
         }
     }
 
@@ -368,19 +396,40 @@ impl TreeBuilder {
         }
         let el = self.doc.create_element(name);
         self.add_attrs(el, attrs);
-        let parent = self.current();
-        self.doc.append_child(parent, el);
+        let (parent, before) = self.place_in(self.current());
+        self.doc.insert_before(parent, el, before);
         el
     }
 
-    fn insert_text(&mut self, c: char) {
-        let parent = self.current();
-        let mut buf = [0u8; 4];
-        let s = c.encode_utf8(&mut buf);
-        if !self.doc.append_text(parent, s) {
-            let t = self.doc.create_text(s);
-            self.doc.append_child(parent, t);
+    /// Insert an element that stays open.
+    fn open_element(&mut self, name: &str, attrs: Vec<Attr>) -> NodeId {
+        let el = self.insert_element(name, attrs);
+        self.open.push(el);
+        if is_formatting(name) || hides_formatting(name) {
+            self.add_formatting(el);
         }
+        self.tables.any |= matches!(name, "table" | "template");
+        el
+    }
+
+    fn insert_char(&mut self, c: char) {
+        self.insert_text(c.encode_utf8(&mut [0u8; 4]));
+    }
+
+    fn insert_text(&mut self, s: &str) {
+        let (parent, before) = self.place_in(self.current());
+        let last = match before {
+            Some(before) => self.doc.prev_sibling(before),
+            None => self.doc.last_child(parent),
+        };
+        if let Some(last) = last
+            && let NodeKind::Text(t) = &mut self.doc.node_mut(last).kind
+        {
+            t.push_str(s);
+            return;
+        }
+        let t = self.doc.create_text(s);
+        self.doc.insert_before(parent, t, before);
     }
 
     fn insert_comment_under(&mut self, parent: NodeId, data: &str) {
@@ -427,9 +476,17 @@ impl TreeBuilder {
             if matches!(token, Token::Eof) {
                 break;
             }
+            if std::mem::take(&mut self.skips_newline) && token == Token::Character('\n') {
+                continue;
+            }
+            if matches!(token, Token::Doctype { .. }) && self.mode == Mode::Initial {
+                self.quirks = tok.quirks;
+            }
             let is_tag = matches!(token, Token::StartTag { .. } | Token::EndTag { .. });
             self.process(token);
             if is_tag {
+                self.end_template_in_head();
+                self.find_table_part();
                 self.formatting_is_open = self.formatting.is_empty();
                 tok.in_svg = self.in_svg(&self.open);
                 // Also right inside an element of SVG that holds HTML.
@@ -437,11 +494,15 @@ impl TreeBuilder {
                 tok.has_cdata = tok.in_svg || self.in_svg(above);
             }
         }
+        self.end_table_text();
         // <html> and <body>, the only ones that later tags add to.
         for el in self.open.iter().take(2) {
             if let NodeKind::Element(e) = &mut self.doc.node_mut(*el).kind {
                 keep_first_of_each_name(&mut e.attrs);
             }
+        }
+        if self.is_in_head() {
+            self.leave_head();
         }
         self.process(Token::Eof);
         self.doc
@@ -463,7 +524,7 @@ impl TreeBuilder {
             Mode::BeforeHead => self.in_before_head(token),
             Mode::InHead => self.in_head(token),
             Mode::AfterHead => self.in_after_head(token),
-            Mode::InBody => self.in_body(token),
+            Mode::InBody => self.in_body_or_table(token),
             Mode::AfterBody => self.in_after_body(token),
         }
     }
@@ -534,7 +595,7 @@ impl TreeBuilder {
         let in_head_child = self.head != Some(self.current());
 
         match token {
-            Token::Character(c) if in_head_child => self.insert_text(c),
+            Token::Character(c) if in_head_child => self.insert_char(c),
             Token::Comment(data) => {
                 let parent = self.current();
                 self.insert_comment_under(parent, &data);
@@ -548,6 +609,11 @@ impl TreeBuilder {
                     let el = self.insert_element(&name, attrs);
                     self.open.push(el);
                 }
+            }
+            // What is in it follows the rules of the body.
+            Token::StartTag { name, attrs, .. } if name == "template" => {
+                self.open_element(&name, attrs);
+                self.mode = Mode::InBody;
             }
             Token::EndTag { ref name } if name == "head" => self.leave_head(),
             Token::EndTag { ref name } if is_head_element(name) => {
@@ -583,7 +649,7 @@ impl TreeBuilder {
                 self.open.push(body);
                 self.mode = Mode::InBody;
             }
-            Token::StartTag { ref name, .. } if is_head_element(name) => {
+            Token::StartTag { ref name, .. } if is_head_element(name) || name == "template" => {
                 // late head element: goes into the head, which stays open until
                 // a non-void one's end tag, so that its text lands in it
                 if let Some(head) = self.head {
@@ -607,6 +673,19 @@ impl TreeBuilder {
         self.close_element("head");
         self.mode = Mode::AfterHead;
         self.head_reopened = false;
+    }
+
+    /// Whether the body has not begun although its rules hold.
+    fn is_in_head(&self) -> bool {
+        self.mode == Mode::InBody && self.open.get(1).copied() == self.head
+    }
+
+    /// Back to the rules of the head after a `<template>` in it.
+    fn end_template_in_head(&mut self) {
+        if self.is_in_head() && self.open.len() == 2 {
+            self.mode = Mode::InHead;
+            self.leave_reopened_head();
+        }
     }
 
     /// Once a re-opened head has no open child left, go back to AfterHead
@@ -643,27 +722,49 @@ impl TreeBuilder {
         raw && !self.in_svg(&self.open[..self.open.len() - 1])
     }
 
-    fn in_body(&mut self, token: Token) {
-        let ends_svg = match &token {
+    /// The rules for SVG come first: an HTML tag ends it, and an end tag can be of an element in it.
+    /// Returns whether this was all there is to do.
+    fn leaves_svg(&mut self, token: &Token) -> bool {
+        let ends_svg = match token {
             Token::StartTag { name, attrs, .. } => ends_svg(name, attrs),
-            Token::EndTag { name } => name == "p" || name == "br",
+            Token::EndTag { name } if name == "p" || name == "br" => true,
+            // Right inside a `<desc>` or the like the current element is one of SVG too.
+            Token::EndTag { name }
+                if self.in_svg(&self.open) || self.in_svg(&self.open[..self.open.len() - 1]) =>
+            {
+                for i in (0..self.open.len()).rev() {
+                    let tag = self.doc.tag_name(self.open[i]);
+                    if tag == Some(name) {
+                        self.open.truncate(i);
+                        return true;
+                    }
+                    if tag == Some("svg") {
+                        break;
+                    }
+                }
+                false
+            }
             _ => false,
         };
         while ends_svg && self.in_svg(&self.open) {
             self.open.pop();
         }
+        false
+    }
+
+    fn in_body(&mut self, token: Token) {
         match token {
             // A NUL is nothing in HTML.
             Token::Character('\0') => {
                 if self.in_svg(&self.open) {
-                    self.insert_text(char::REPLACEMENT_CHARACTER);
+                    self.insert_char(char::REPLACEMENT_CHARACTER);
                 }
             }
             Token::Character(c) => {
                 if !self.formatting_is_open && !self.in_svg(&self.open) && !self.in_raw_text() {
                     self.reopen_formatting();
                 }
-                self.insert_text(c);
+                self.insert_char(c);
             }
             Token::Comment(data) => {
                 let parent = self.current();
@@ -681,17 +782,51 @@ impl TreeBuilder {
                     self.open.push(el);
                 }
             }
-            Token::StartTag { ref name, .. } if name == "head" => {} // there is one
+            // There is a head, and the parts of a table are only read in one.
+            Token::StartTag { ref name, .. }
+                if matches!(
+                    name.as_str(),
+                    "caption"
+                        | "col"
+                        | "colgroup"
+                        | "frame"
+                        | "head"
+                        | "tbody"
+                        | "td"
+                        | "tfoot"
+                        | "th"
+                        | "thead"
+                        | "tr"
+                ) => {}
             // Under <html>, the body is what is open.
             Token::StartTag { name, attrs, .. } if name == "body" => {
-                self.add_attrs(self.open[1], attrs);
+                if !self.is_in_head() {
+                    self.add_attrs(self.open[1], attrs);
+                }
             }
             Token::StartTag {
                 name,
                 attrs,
                 self_closing,
             } => {
+                let name = if name == "image" {
+                    "img".to_string()
+                } else {
+                    name
+                };
+                let in_template = self.tables.any && self.open_has("template");
+                if name == "form" && self.form.is_some() && !in_template {
+                    return;
+                }
+                let in_select = self.in_scope("select", false);
+                if in_select && matches!(name.as_str(), "input" | "select") {
+                    self.close_element("select");
+                    if name == "select" {
+                        return;
+                    }
+                }
                 self.auto_close_for(&name);
+                self.skips_newline = matches!(name.as_str(), "listing" | "pre" | "textarea");
                 // `<a>` and `<nobr>` end the one before them.
                 if name == "a"
                     && let Some(old) = self.last_formatting("a")
@@ -714,15 +849,18 @@ impl TreeBuilder {
                 if is_void(&name) || self_closing && name == "svg" {
                     self.insert_element(&name, attrs);
                 } else {
-                    let el = self.insert_element(&name, attrs);
-                    self.open.push(el);
-                    if is_formatting(&name) || hides_formatting(&name) {
-                        self.add_formatting(el);
+                    let el = self.open_element(&name, attrs);
+                    if name == "form" && !in_template {
+                        self.form = Some(el);
                     }
                 }
             }
             Token::EndTag { name } => match name.as_str() {
-                "body" | "html" => self.mode = Mode::AfterBody,
+                "body" | "html" => {
+                    if self.in_scope("body", false) {
+                        self.mode = Mode::AfterBody;
+                    }
+                }
                 // These two leave an element even if there is none to close.
                 "br" => {
                     self.reopen_formatting();
@@ -731,8 +869,37 @@ impl TreeBuilder {
                 "p" if !self.in_scope("p", true) => {
                     self.insert_element("p", Vec::new());
                 }
+                "form" => self.end_form(),
+                "template" => self.close_element("template"),
+                "li" => {
+                    // A list hides the items outside it.
+                    if self.finds_in_scope(false, |_, tag| matches!(tag, "li" | "ol" | "ul"))
+                        && let Some(i) = self.open.iter().rposition(|n| {
+                            matches!(self.doc.tag_name(*n), Some("li" | "ol" | "ul"))
+                        })
+                        && self.doc.tag_name(self.open[i]) == Some("li")
+                    {
+                        self.open.truncate(i);
+                    }
+                }
+                _ if is_heading(&name) => {
+                    if self.finds_in_scope(false, |_, tag| is_heading(tag)) {
+                        let is_open = |n: &NodeId| self.doc.tag_name(*n).is_some_and(is_heading);
+                        let i = self
+                            .open
+                            .iter()
+                            .rposition(is_open)
+                            .unwrap_or(self.open.len());
+                        self.open.truncate(i);
+                    }
+                }
                 _ if is_formatting(&name) => self.end_formatting(&name),
-                _ => self.close_element(&name),
+                _ if ends_in_scope(&name) => {
+                    if self.in_scope(&name, false) {
+                        self.close_element(&name);
+                    }
+                }
+                _ => self.close_unless_special(&name),
             },
             Token::Eof => {
                 self.open.clear();
@@ -751,7 +918,7 @@ impl TreeBuilder {
                     .unwrap_or_else(|| self.doc.root());
                 self.insert_comment_under(html, &data);
             }
-            Token::Character(c) if c.is_ascii_whitespace() => {}
+            Token::Character(c) if c.is_ascii_whitespace() => self.in_body_or_table(token),
             Token::Eof => {
                 self.open.clear();
             }
@@ -772,8 +939,15 @@ impl TreeBuilder {
             "dt" | "dd" => self.close_item(&["dt", "dd"]),
             _ => {}
         }
-        if closes_p(name) && self.in_scope("p", true) {
+        if closes_p(name) && (name != "table" || !self.quirks) && self.in_scope("p", true) {
             self.close_element("p");
+        }
+        let current = self.doc.tag_name(self.current());
+        if is_heading(name) && current.is_some_and(is_heading) {
+            self.open.pop();
+        }
+        if name == "button" && self.in_scope("button", false) {
+            self.close_element("button");
         }
         // The end tags of the parts of a ruby can be left out. An `<rtc>` holds `<rt>` and `<rp>`.
         if matches!(name, "rb" | "rtc" | "rp" | "rt") && self.in_scope("ruby", false) {
@@ -783,8 +957,12 @@ impl TreeBuilder {
                 ""
             });
         }
-        if name == "option" && self.doc.tag_name(self.current()) == Some("option") {
-            self.open.pop();
+        if matches!(name, "hr" | "optgroup" | "option") {
+            if self.in_scope("select", false) {
+                self.close_implied(if name == "option" { "optgroup" } else { "" });
+            } else if name != "hr" && self.doc.tag_name(self.current()) == Some("option") {
+                self.open.pop();
+            }
         }
     }
 
@@ -982,19 +1160,6 @@ impl TreeBuilder {
     /// block is open inside of the element, the element ends before the block, and a copy of it
     /// takes what the block has so far.
     fn end_formatting(&mut self, name: &str) {
-        // An SVG element of this name comes first.
-        for i in (0..self.open.len()).rev() {
-            if !self.in_svg(&self.open) {
-                break;
-            }
-            let tag = self.doc.tag_name(self.open[i]);
-            if tag == Some(name) {
-                return self.open.truncate(i);
-            }
-            if tag == Some("svg") {
-                break;
-            }
-        }
         if self.doc.tag_name(self.current()) == Some(name)
             && !self.formatting.iter().any(|n| n.el == self.current())
         {
@@ -1060,7 +1225,9 @@ impl TreeBuilder {
                 self.move_to(copy, last);
                 last = copy;
             }
-            self.move_to(self.open[at - 1], last);
+            self.doc.detach(last);
+            let (parent, before) = self.place_in(self.open[at - 1]);
+            self.doc.insert_before(parent, last, before);
 
             let copy = self.detached_copy(element);
             for child in self.doc.children(block) {
@@ -1090,6 +1257,31 @@ impl TreeBuilder {
     fn move_to(&mut self, parent: NodeId, child: NodeId) {
         self.doc.detach(child);
         self.doc.append_child(parent, child);
+    }
+
+    /// A form ends without what is still open in it.
+    fn end_form(&mut self) {
+        if self.tables.any && self.open_has("template") {
+            if self.in_scope("form", false) {
+                self.close_element("form");
+            }
+            return;
+        }
+        let Some(form) = self.form.take() else {
+            return;
+        };
+        if self.finds_in_scope(false, |n, _| n == form) {
+            self.close_implied("");
+            self.open_has_gaps |= self.current() != form;
+            self.open.retain(|n| *n != form);
+        }
+    }
+
+    /// Whether an element named `name` is anywhere on the open stack.
+    fn open_has(&self, name: &str) -> bool {
+        self.open
+            .iter()
+            .any(|n| self.doc.tag_name(*n) == Some(name))
     }
 
     /// Like `close_element`, but a block between hides the element ("any other end tag").
@@ -1123,5 +1315,11 @@ impl TreeBuilder {
 /// Elements nested deeper than `MAX_DEPTH` become siblings.
 pub fn parse(html: &str) -> Document {
     // The BOM belongs to the encoding, not to the document (HTML 13.2.3.2).
-    TreeBuilder::new(html.len()).build(html.strip_prefix('\u{feff}').unwrap_or(html))
+    let html = html.strip_prefix('\u{feff}').unwrap_or(html);
+    if html.contains('\r') {
+        // Line ends are one newline each (HTML 13.2.3.5).
+        let html = html.replace("\r\n", "\n").replace('\r', "\n");
+        return TreeBuilder::new(html.len()).build(&html);
+    }
+    TreeBuilder::new(html.len()).build(html)
 }
