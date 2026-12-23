@@ -306,8 +306,11 @@ mod tests {
         let c = compound("div:not(.x, [y])");
         let [Pseudo::Not(list)] = &c.pseudos[..] else { panic!("{c:?}") };
         assert_eq!((list.len(), &list[0].classes[..]), (2, &["x".to_string()][..]));
-        // Not yet: it matches nothing rather than all.
-        assert!(matches!(compound(":not(a b)").pseudos[..], [Pseudo::Never]));
+        // One with a combinator matches few elements, so to leave it out is nearly right.
+        for (css, len) in [(":not(.a .b)", 0), (":not(.a .b, .c)", 1), (":not(.c, .a > .b)", 1)] {
+            let c = compound(css);
+            assert!(matches!(&c.pseudos[..], [Pseudo::Not(list)] if list.len() == len), "{css}: {c:?}");
+        }
         assert!(!valid(":not()") && !valid(":not(a,)") && !valid(":not(> a)") && !valid(":not(::before)"));
     }
 

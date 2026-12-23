@@ -80,8 +80,10 @@ pub enum Pseudo {
     Checked,
     Disabled,
     Enabled,
-    /// None of these. A list with a combinator in it is `Never` instead.
-    // shortcut: `:not(a b)` matches nothing; upgrade when `Matcher` can take steps in a list.
+    /// An empty text field with a `placeholder`.
+    PlaceholderShown,
+    /// None of these. One with a combinator is left out.
+    // shortcut: `:not(a b)` matches all; upgrade when `Matcher` can take steps in a list.
     Not(Vec<Compound>),
     /// `:is()` and `:where()`: any of these. What is invalid or has a combinator is left out.
     Is(Vec<Compound>),

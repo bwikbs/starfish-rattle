@@ -1182,7 +1182,7 @@ mod tests {
                 Pseudo::Link => doc.tag_name(node) == Some("a") && has("href"),
                 Pseudo::Not(list) => !list.iter().any(|c| compound_naively(doc, node, c)),
                 Pseudo::Is(list) => list.iter().any(|c| compound_naively(doc, node, c)),
-                Pseudo::Checked | Pseudo::Disabled | Pseudo::Enabled | Pseudo::Never => false,
+                Pseudo::Checked | Pseudo::Disabled | Pseudo::Enabled | Pseudo::PlaceholderShown | Pseudo::Never => false,
             })
     }
 

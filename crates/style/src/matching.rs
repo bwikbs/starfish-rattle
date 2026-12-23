@@ -56,6 +56,7 @@ pub(crate) struct Subject<'a> {
     empty: bool,
     link: bool,
     checked: bool,
+    placeholder: bool,
     /// `None` if it can't be, or no selector asks.
     disabled: Option<bool>,
     /// The `style` attribute.
@@ -77,6 +78,7 @@ struct Uses<'a> {
     attrs: BTreeSet<&'a str>,
     link: bool,
     checked: bool,
+    placeholder: bool,
     disabled: bool,
     empty: bool,
     nth: bool,
@@ -96,6 +98,7 @@ impl<'a> Uses<'a> {
                 Pseudo::Nth { .. } => self.nth = true,
                 Pseudo::Link => self.link = true,
                 Pseudo::Checked => self.checked = true,
+                Pseudo::PlaceholderShown => self.placeholder = true,
                 Pseudo::Disabled | Pseudo::Enabled => self.disabled = true,
                 Pseudo::Not(list) | Pseudo::Is(list) => {
                     for inner in list {
@@ -121,6 +124,8 @@ struct Step<'a> {
 enum Key<'a> {
     Id(&'a str),
     Class(&'a str),
+    /// An attribute and its whole value.
+    Value(&'a str, &'a str),
     Tag(&'a str),
     Attr(&'a str),
     None,
@@ -132,6 +137,9 @@ fn key(compound: &Compound) -> Key<'_> {
     }
     if let Some(class) = compound.classes.first() {
         return Key::Class(class);
+    }
+    if let Some(test) = compound.attrs.iter().find(|t| t.op == AttrOp::Equals && !t.ignore_case) {
+        return Key::Value(&test.name, &test.value);
     }
     if let Some(tag) = &compound.tag {
         return Key::Tag(tag);
@@ -184,6 +192,7 @@ pub(crate) struct Matcher<'a> {
     /// Each step is in one of these, by its `Key`.
     by_id: BTreeMap<&'a str, Vec<usize>>,
     by_class: BTreeMap<&'a str, Vec<usize>>,
+    by_value: BTreeMap<(&'a str, &'a str), Vec<usize>>,
     by_tag: BTreeMap<&'a str, Vec<usize>>,
     by_attr: BTreeMap<&'a str, Vec<usize>>,
     others: Vec<usize>,
@@ -219,6 +228,7 @@ impl<'a> Matcher<'a> {
             steps: Vec::new(),
             by_id: BTreeMap::new(),
             by_class: BTreeMap::new(),
+            by_value: BTreeMap::new(),
             by_tag: BTreeMap::new(),
             by_attr: BTreeMap::new(),
             others: Vec::new(),
@@ -252,6 +262,7 @@ impl<'a> Matcher<'a> {
             let steps = match key(compound) {
                 Key::Id(id) => self.by_id.entry(id).or_default(),
                 Key::Class(class) => self.by_class.entry(class).or_default(),
+                Key::Value(name, value) => self.by_value.entry((name, value)).or_default(),
                 Key::Tag(tag) => self.by_tag.entry(tag).or_default(),
                 Key::Attr(name) => self.by_attr.entry(name).or_default(),
                 Key::None => &mut self.others,
@@ -283,10 +294,8 @@ impl<'a> Matcher<'a> {
         }
         attrs.sort_by_key(|a| a.0);
         let has = |name: &str| doc.get_attribute(element, name).is_some();
-        let button = || {
-            let kind = doc.get_attribute(element, "type").unwrap_or("");
-            kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio")
-        };
+        let kind = || doc.get_attribute(element, "type").unwrap_or("").to_ascii_lowercase();
+        let button = || matches!(kind().as_str(), "checkbox" | "radio");
         let disabled = || match tag {
             "button" | "input" | "select" | "textarea" | "fieldset" => Some(has("disabled") || self.disabled),
             "optgroup" => Some(has("disabled")),
@@ -303,6 +312,17 @@ impl<'a> Matcher<'a> {
             }
             child.is_none()
         };
+        // As in Chrome, where an empty `placeholder` will do. What HTML takes out of a value does not count.
+        let blank = || {
+            let value = doc.get_attribute(element, "value").unwrap_or("");
+            match kind().as_str() {
+                "date" | "time" | "month" | "week" | "datetime-local" | "range" | "color" | "checkbox" | "radio"
+                | "file" | "hidden" | "submit" | "image" | "reset" | "button" => false,
+                "number" => !value.parse::<f64>().is_ok_and(|n| n.is_finite()),
+                "email" | "url" => value.trim_ascii().is_empty(),
+                _ => value.bytes().all(|b| matches!(b, b'\n' | b'\r')),
+            }
+        };
         Subject {
             tag,
             id: doc.get_attribute(element, "id"),
@@ -312,6 +332,9 @@ impl<'a> Matcher<'a> {
             link: self.uses.link && matches!(tag, "a" | "area") && has("href"),
             checked: self.uses.checked
                 && ((tag == "input" && has("checked") && button()) || (tag == "option" && has("selected"))),
+            placeholder: self.uses.placeholder
+                && has("placeholder")
+                && ((tag == "input" && blank()) || (tag == "textarea" && empty())),
             disabled: if self.uses.disabled { disabled() } else { None },
             style: doc.get_attribute(element, "style"),
             hints: hints::attributes(doc, element, tag),
@@ -374,8 +397,8 @@ impl<'a> Matcher<'a> {
         for steps in [tag, id].into_iter().flatten() {
             self.collect(&candidate, steps, &mut hits);
         }
-        for (name, _) in &subject.attrs {
-            if let Some(steps) = self.by_attr.get(name) {
+        for attr in &subject.attrs {
+            for steps in [self.by_attr.get(attr.0), self.by_value.get(attr)].into_iter().flatten() {
                 self.collect(&candidate, steps, &mut hits);
             }
         }
@@ -500,6 +523,7 @@ impl Candidate<'_, '_> {
             }
             Pseudo::Link => self.subject.link,
             Pseudo::Checked => self.subject.checked,
+            Pseudo::PlaceholderShown => self.subject.placeholder,
             Pseudo::Disabled => self.subject.disabled == Some(true),
             Pseudo::Enabled => self.subject.disabled == Some(false),
             Pseudo::Not(list) => !list.iter().any(|c| self.matches(c)),

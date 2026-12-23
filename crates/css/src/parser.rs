@@ -336,11 +336,11 @@ const MAX_SELECTOR_DEPTH: usize = 8;
 /// Pseudo-classes that are valid, as in Chrome 159, but true of nothing here: there is no pointer, no focus,
 /// no history and no script.
 // shortcut: some of these a page without all that can match, such as `:optional`, `:read-only`,
-// `:placeholder-shown` or `:lang(en)`; give them a `Pseudo` when a page needs one.
+// `:required` or `:lang(en)`; give them a `Pseudo` when a page needs one.
 const NEVER: &[&str] = &[
     "hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "target-current",
     "target-before", "target-after", "default", "indeterminate", "valid", "invalid", "user-valid",
-    "user-invalid", "required", "optional", "read-only", "read-write", "placeholder-shown", "autofill",
+    "user-invalid", "required", "optional", "read-only", "read-write", "autofill",
     "-webkit-autofill", "in-range", "out-of-range", "fullscreen", "-webkit-full-screen",
     "-webkit-full-page-media", "-webkit-full-screen-ancestor", "-webkit-drag", "modal", "popover-open", "open",
     "picture-in-picture", "playing", "paused", "muted", "seeking", "buffering", "stalled", "volume-locked",
@@ -555,8 +555,8 @@ impl Parser<'_> {
             "not" => {
                 let list = all(args)?;
                 let specificity = max(&list);
-                let compounds: Option<Vec<Compound>> = list.into_iter().map(Selector::into_compound).collect();
-                (vec![compounds.map_or(Pseudo::Never, Pseudo::Not)], specificity)
+                let compounds = list.into_iter().filter_map(Selector::into_compound).collect();
+                (vec![Pseudo::Not(compounds)], specificity)
             }
             "is" | "where" => {
                 let parts = split_commas(args).into_iter();
@@ -620,6 +620,7 @@ fn pseudo_class(name: &str) -> Option<Vec<Pseudo>> {
         "checked" => vec![Pseudo::Checked],
         "disabled" => vec![Pseudo::Disabled],
         "enabled" => vec![Pseudo::Enabled],
+        "placeholder-shown" => vec![Pseudo::PlaceholderShown],
         // True of all, custom elements too: pages hide them by `:not(:defined)` until a script comes.
         "defined" => vec![Pseudo::Is(vec![Compound::new()])],
         _ if NEVER.contains(&name) => vec![Pseudo::Never],

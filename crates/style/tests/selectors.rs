@@ -97,9 +97,22 @@ fn values_of_attributes() {
         ("[t$=S]", "2"), ("[t$='']", ""), ("[t$=longer-than-all-of-them]", ""), ("[t*=n]", "1 2 5"), ("[t*='']", ""),
         ("[t*=N i]", "1 2 3 5"), ("[t='']", "4"), ("[T=enx]", "5"), ("*|*[*|t=en]", "1"), ("|b[t]", ""),
         ("[t][t^=e][t$=x]", "5"), ("b:not([t*=n])", "3 4"),
+        // Each is found by the value alone, so the rest must count too.
+        ("i[t=en]", ""), ("b[t=en]:last-child", ""), ("b[t=enx][t^=e]", "5"), ("[t=en][t=enx]", ""),
     ]);
     // The first of two attributes with a name counts, and the order of the others does not.
     check("<b id=1 t=a t=b></b><b u=1 t=a id=2></b>", &[("[t=a]", "1 2"), ("[t=b]", ""), ("[u][t]", "2")]);
+}
+
+/// It took seconds until the rules were found by the value.
+#[test]
+fn many_values() {
+    let css: String = (0..20_000).map(|i| format!("b[title=x{i}],[title=x{i}] {{ width: {i}px }}")).collect();
+    let html: String = (0..20_000).map(|i| format!("<b title=x{i}></b>")).collect();
+    let doc = parse(&html);
+    let t = style_tree(&doc, &[parse_stylesheet(&css)]);
+    let widths = (0..doc.len()).filter_map(|i| t.get(NodeId::from_index(i))).map(|s| s.width).filter(|w| *w != Length::Auto);
+    assert!(widths.eq((0..20_000).map(|i| Length::Px(i as f32))));
 }
 
 /// Which values have no case depends on the name of the attribute, not on the element.
@@ -116,7 +129,8 @@ fn attr_case_sensitive_flag() {
 #[test]
 fn is_attr_keys_the_cache() {
     let html = "<p id=1 class=x data-x>has</p><p id=2 class=x>none</p><p id=3 class=x data-x>has</p>";
-    check(html, &[("p:is([data-x])", "1 3"), ("p:not([data-x])", "2"), ("p:not(:not(:where([data-x])))", "1 3")]);
+    check(html, &[("p:is([data-x])", "1 3"), ("p:not([data-x])", "2"),
+        ("p:not(.y .x)", "1 2 3"), ("p:not(.y .x, [data-x])", "2"), ("p:not(:not(:where([data-x])))", "1 3")]);
 }
 
 #[test]
@@ -133,11 +147,39 @@ fn where_zero_specificity_loses() {
 
 #[test]
 fn states_that_never_are() {
-    let html = "<a id=l href=x>x</a><b id=b href=x></b>";
+    let html = "<a id=l href=x>x</a><b id=b href=x></b><link href=x>";
     check(html, &[
         ("a:hover, b", "b"), ("a:not(:hover)", "l"), ("b:is(:focus, #b)", "b"), ("a:hover + b", ""), ("a:visited", ""), (":link", "l"),
-        ("b::before", ""), ("b::selection, b", "b"), ("a:foo, b", ""), (":is(a:foo, b)", "b"), ("body :defined", "l b"),
+        ("b::before", ""), ("b::selection, b", "b"), ("a:foo, b", ""), (":is(a:foo, b)", "b"), ("body :defined", "l b -"),
     ]);
+}
+
+/// Pages tell by it whether a label may float above the field.
+#[test]
+fn placeholders_that_show() {
+    let shown = |html: &str| hits(html, ":placeholder-shown") == "x";
+    for attrs in [
+        "", "type=text", "type=SEARCH", "type=url", "type=tel", "type=email", "type=password", "type=number", "type=foo",
+        "value", "value='&#10;'", "type=number value=abc", "type=number value=' 5'", "type=number value=inf",
+        "type=email value=' '", "disabled readonly",
+    ] {
+        assert!(shown(&format!("<input id=x placeholder=' ' {attrs}>")), "{attrs}");
+    }
+    for attrs in [
+        "value=a", "value=' '", "type=number value=5", "type=number value=-1.5e3", "type=tel value=' '", "type=url value=a", "type=date",
+        "type=time", "type=month", "type=week", "type=datetime-local", "type=range", "type=color", "type=checkbox",
+        "type=radio", "type=file", "type=hidden", "type=submit", "type=image", "type=reset", "type=button",
+    ] {
+        assert!(!shown(&format!("<input id=x placeholder=a {attrs}>")), "{attrs}");
+    }
+    assert!(shown("<input id=x placeholder>"));
+    let html = "<textarea id=a placeholder=x></textarea><textarea id=b placeholder=x value=a>\n</textarea>\
+        <textarea id=c placeholder=x> </textarea><textarea id=d></textarea><input id=e><b id=f placeholder=x></b>\
+        <select id=g placeholder=x></select>";
+    check(html, &[(":placeholder-shown", "a b"), ("[id]:not(:placeholder-shown)", "c d e f g")]);
+    // Siblings that only their values tell apart.
+    let twins = "<input placeholder=x value=a><input placeholder=x>";
+    assert_eq!(hits(twins, "input:not(:placeholder-shown)"), "-");
 }
 
 #[test]
