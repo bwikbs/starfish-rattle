@@ -38,6 +38,12 @@ impl TextMeasurer for FontMeasurer<'_> {
         let m = self.0.line_metrics(&font);
         LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: self.0.x_height(&font) }
     }
+
+    /// Its `x_height` is 0, as only that of the element's own font counts.
+    fn fallback_metrics(&self, text: &str, font: &FontQuery) -> Option<LineMetrics> {
+        let m = self.0.fallback_metrics(text, &spec(font))?;
+        Some(LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: 0.0 })
+    }
 }
 
 fn spec(font: &FontQuery) -> FontSpec {
@@ -165,6 +171,18 @@ mod tests {
             // The pen goes as far, but for the size that is cut.
             assert!((fonts.advance_width(text, &font_of(style)) - width).abs() < 0.06, "{css}: {text}");
         }
+    }
+
+    #[test]
+    fn the_metrics_of_the_fallback_are_those_of_its_face() {
+        let read = |path: &str| std::fs::read(path).unwrap();
+        let mono = FontDb::from_bytes(read(starfish_font::DEFAULT_MONO_PATH), None).unwrap();
+        let fonts = mono.with_fallback(read(starfish_font::DEFAULT_REGULAR_PATH)).unwrap();
+        let weight = starfish_style::FontWeight(400);
+        let q = FontQuery { family: &[], weight, italic: false, size: 16.0, letter_spacing: 0.0 };
+        let metrics = ["a", "a\u{5d0}"].map(|text| FontMeasurer(&fonts).fallback_metrics(text, &q));
+        let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 0.0 };
+        assert_eq!(metrics, [None, Some(want)]);
     }
 
     #[test]

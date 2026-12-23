@@ -464,6 +464,8 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, fonts: &FontDb, images: &ImageStore
                 pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
             }
         }
+        // No letter reaches 40 em, and to look at the outlines of all of a long page takes seconds.
+        PaintCmd::GlyphRun { origin, font, .. } if (origin.1 - bottom as f32) > 40.0 * font.size => {}
         PaintCmd::GlyphRun { origin, text, font, color, ascent } => {
             place_glyphs(*origin, text, font, *ascent, fonts, |g, at| {
                 let seen = fonts
@@ -814,6 +816,39 @@ mod tests {
         // Off the page but for its foot, then but for its top.
         assert_eq!(ink(30.0), []);
         assert_eq!(ink(-12.0), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_slanted_letter_is_whole_in_a_layer() {
+        let cmd = PaintCmd::GlyphRun {
+            origin: (0.0, 0.0),
+            text: "l".to_string(),
+            font: FontSpec { italic: true, ..plain(40.0) },
+            color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            ascent: 38.0,
+        };
+        // The layer is as large as what is in it.
+        let layer = [PaintCmd::PushLayer { opacity: 0.5 }, cmd.clone(), PaintCmd::PopLayer];
+        let pm = rasterize(&layer, 40, 50, &fonts(), &ImageStore::new());
+        let direct = rasterize(&[cmd], 40, 50, &fonts(), &ImageStore::new());
+        for (x, y) in (0..50).flat_map(|y| (0..40).map(move |x| (x, y))) {
+            let [full, half] = [&direct, &pm].map(|pm| 255 - pm.pixel(x, y).unwrap()[0] as i32);
+            assert!((full - 2 * half).abs() <= 2, "at {x},{y}: {full}, {half}");
+        }
+    }
+
+    #[test]
+    fn letters_near_the_end_of_the_page_are_drawn() {
+        // The baseline is at the top of the run, so a run below the page still reaches into it.
+        let is_seen = |y: f32| {
+            let mut cmd = run("l", 3.0);
+            if let PaintCmd::GlyphRun { origin, ascent, .. } = &mut cmd {
+                (origin.1, *ascent) = (y, 0.0);
+            }
+            let pm = rasterize(&[cmd], 20, 24, &fonts(), &ImageStore::new());
+            (0..20).any(|x| (0..24).any(|y| pm.pixel(x, y) != WHITE))
+        };
+        assert_eq!([20.0, 30.0, 60.0, 1e6].map(is_seen), [true, true, false, false]);
     }
 
     #[test]

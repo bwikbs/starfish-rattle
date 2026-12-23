@@ -313,6 +313,16 @@ mod tests {
     }
 
     #[test]
+    fn lines_go_on_below_letters_of_another_face() {
+        let read = |path: &str| std::fs::read(path).unwrap();
+        let mono = FontDb::from_bytes(read(starfish_font::DEFAULT_MONO_PATH), None).unwrap();
+        let fonts = mono.with_fallback(read(starfish_font::DEFAULT_REGULAR_PATH)).unwrap();
+        // The final kaf reaches below the baseline, as the "g" does.
+        let line = drawn_with(&fonts, (800.0, 600.0), "<p><u>a\u{5da}g\u{5d0}</u>");
+        assert_eq!(line, "0.0..13.7 16+1 #0, 18.4..18.6 16+1 #0, 27.8..38.6 16+1 #0, a\u{5da}g\u{5d0}");
+    }
+
+    #[test]
     fn letter_spacing_is_under_the_line() {
         assert_eq!(drawn("<p style='letter-spacing:3px'><u>aa</u>"), "0.0..25.6 16+1 #0, aa");
         assert_eq!(drawn("<p style='letter-spacing:-3px'><u>a|a</u>"), "0.0..7.2 16+1 #0, 11.8..16.0 16+1 #0, a|a");
