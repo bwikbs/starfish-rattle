@@ -5,7 +5,7 @@ use starfish_dom::NodeId;
 use starfish_style::{ComputedStyle, Display, Float, StyledTree};
 
 use super::align::extent;
-use super::run::{Piece, What};
+use super::run::{HYPHEN, Piece, SOFT_HYPHEN, What, hyphen_width};
 use super::{Breaker, Line, Mark, Met};
 use crate::Cx;
 use crate::absolute::{move_relative, relative_offset, set_static_position};
@@ -61,7 +61,10 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
                     let child = self.place_met(m, &line, start, cb_height, &mut open);
                     line_box.children.extend(child);
                 }
-                let next = Some(i + 1).filter(|n| line.words.contains(n));
+                if self.run.words[i].is_rest && i > line.words.start {
+                    continue;
+                }
+                let next = self.join(i, &line);
                 line_box
                     .children
                     .extend(self.place_word(i, next, &line, start, cb_height));
@@ -84,6 +87,37 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
             }
         }
         children
+    }
+
+    /// Have the word `i` be all of its text up to the end of the longer word or of `line`. Returns the
+    /// word after that on the line.
+    fn join(&mut self, i: usize, line: &Line) -> Option<usize> {
+        let rest = &self.run.words[i + 1..line.words.end];
+        let end = i + 1 + rest.iter().take_while(|w| w.is_rest).count();
+        let next = Some(end).filter(|n| line.words.contains(n));
+        let over = match next {
+            Some(_) => 0.0,
+            None => self.run.over(end - 1),
+        };
+        if end > i + 1 || over != 0.0 {
+            let mut text = String::new();
+            for word in &self.run.words[i..end] {
+                if let Piece::Text(part) = &word.piece {
+                    text.push_str(part);
+                }
+            }
+            let word = &mut self.run.words[i];
+            let style = style_of(self.cx.styled, word.style);
+            let font = FontQuery::of(&style);
+            word.width = self.cx.m.measure(&text, &font);
+            if over != 0.0 && text.ends_with(SOFT_HYPHEN) {
+                text.pop();
+                text.push_str(HYPHEN);
+                word.width += hyphen_width(&font, self.cx);
+            }
+            word.piece = Piece::Text(text);
+        }
+        next
     }
 
     /// The painted inline boxes that a block split before these lines, the outermost first: those

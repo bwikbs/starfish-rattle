@@ -26,11 +26,7 @@ pub struct FontMeasurer<'a>(pub &'a FontDb);
 
 impl TextMeasurer for FontMeasurer<'_> {
     fn measure(&self, text: &str, font: &FontQuery) -> f32 {
-        // Chrome takes widths at a size in whole 1/64 px. A heading of 18.72 px is 1/4 px narrower by that
-        // in 150 px, which can save a line.
-        let whole = font.size < 10_000.0;
-        let size = if whole { (font.size * 64.0).trunc() / 64.0 } else { font.size };
-        self.0.advance_width(text, &FontSpec { size, ..spec(font) })
+        self.0.advance_width(text, &measured(font))
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
@@ -44,6 +40,28 @@ impl TextMeasurer for FontMeasurer<'_> {
         let m = self.0.fallback_metrics(text, &spec(font))?;
         Some(LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: 0.0 })
     }
+
+    /// Of a syllable made of jamo, too, all is at its first char.
+    fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32> {
+        let mut glyphs = self.0.shape(text, &measured(font)).into_iter().peekable();
+        let mut widths = Vec::with_capacity(text.len());
+        for (at, c) in text.char_indices() {
+            let mut width = 0.0;
+            while let Some(g) = glyphs.next_if(|g| g.cluster < at + c.len_utf8()) {
+                width += g.x_advance;
+            }
+            widths.push(width);
+        }
+        widths
+    }
+}
+
+/// The font at the size that Chrome takes widths at: in whole 1/64 px. A heading of 18.72 px is 1/4 px
+/// narrower by that in 150 px, which can save a line.
+fn measured(font: &FontQuery) -> FontSpec {
+    let whole = font.size < 10_000.0;
+    let size = if whole { (font.size * 64.0).trunc() / 64.0 } else { font.size };
+    FontSpec { size, ..spec(font) }
 }
 
 fn spec(font: &FontQuery) -> FontSpec {
@@ -140,6 +158,32 @@ mod tests {
         assert_eq!(FontMeasurer(&fonts).measure("AVfi", &q), pen);
         let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 8.75 };
         assert_eq!(FontMeasurer(&fonts).line_metrics(&q), want);
+    }
+
+    /// Together they are as wide as the text, and what is drawn as one is all at its first char.
+    #[test]
+    fn each_char_has_its_width() {
+        let fonts = fonts();
+        let weight = starfish_style::FontWeight(400);
+        let of = |text: &str, size: f32, letter_spacing: f32| {
+            let q = FontQuery { family: &[], weight, italic: false, size, letter_spacing };
+            let widths = FontMeasurer(&fonts).char_widths(text, &q);
+            assert_eq!(widths.len(), text.chars().count(), "{text}");
+            let sum = widths.iter().fold(0.0, |sum, w| sum + w);
+            assert!((sum - FontMeasurer(&fonts).measure(text, &q)).abs() < 0.001, "{text}");
+            widths
+        };
+        // The kerning is at the first of the two.
+        let (pair, alone) = (of("AV", 16.0, 0.0), of("A", 16.0, 0.0));
+        assert!(pair[0] < alone[0] - 0.5);
+        assert_eq!(pair[1], of("V", 16.0, 0.0)[0]);
+        // A ligature and a mark.
+        let office = of("office", 16.0, 0.0);
+        assert!(office[1] > 10.0 && office[2..4] == [0.0, 0.0]);
+        assert_eq!(of("e\u{301}a", 16.0, 0.0)[1], 0.0);
+        // At the size that is cut, as `measure` has it.
+        assert!(of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 18.72, 3.0)[0] > 14.0);
+        assert!(of("", 16.0, 0.0).is_empty());
     }
 
     /// As measured in Chrome, in 1/64 px, rounded up.

@@ -12,7 +12,7 @@ mod widths;
 use std::ops::Range;
 
 use starfish_dom::NodeId;
-use starfish_style::{Clear, ComputedStyle, LineHeight, TextAlign};
+use starfish_style::{Clear, ComputedStyle, LineHeight, OverflowWrap, TextAlign};
 
 use crate::Cx;
 use crate::block::{Content, Given, Pass, layout_fitted};
@@ -22,7 +22,7 @@ use crate::float::{FloatContext, place_float};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 use crate::sizes::{cut, cut_up, nearest, resolve_or_zero};
 use align::{Inlines, atom_baseline, extent, fallback_extent};
-use run::{Aside, Piece, Run, What, Word};
+use run::{Aside, Piece, Run, SOFT_HYPHEN, What, Word};
 pub(crate) use widths::{inline_widths, outer_widths};
 
 /// How far over the end of a line counts as rounding.
@@ -85,6 +85,23 @@ impl Pen {
             // A negative `letter-spacing` does not take what follows to the left of the text.
             drawn: self.drawn - self.text.min(0.0),
         };
+    }
+
+    /// Have the word `i` of `run`, the last one, be as wide as at the end of a line. Returns how much
+    /// further that is.
+    fn end_line(&mut self, run: &Run, i: usize) -> f32 {
+        let over = run.over(i);
+        if over == 0.0 {
+            return 0.0;
+        }
+        let end = self.end();
+        // As in Chrome, a hyphen is a text of its own.
+        if run.words[i].has_soft_hyphen() {
+            self.end_text();
+        }
+        self.text += over;
+        self.drawn += over;
+        self.end() - end
     }
 
     /// The space before `word`.
@@ -224,6 +241,7 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     let indent = text_indent(tree, container, cb.content.width, cx);
     let mut breaker = Breaker::new(tree, run, style.node(), cb, cb_height, floats, cx);
     breaker.line.pen = Pen::at(indent);
+    breaker.split_words();
     breaker.break_lines();
     let content = breaker.content();
     if pass == Pass::Place {
@@ -314,16 +332,37 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         new
     }
 
+    /// Cut the words that may be too long for a line where `overflow-wrap` lets them.
+    fn split_words(&mut self) {
+        // What can be beside them on a line.
+        let taken = self.run.asides.iter().map(|a| match a.what {
+            What::Out(id) if self.tree.get(id).level == Level::Float => {
+                self.tree.get(id).dimensions.margin_box().width.max(0.0)
+            }
+            what => what.edge().max(0.0),
+        });
+        let taken = taken.fold(self.line.pen.start.max(0.0), |sum, w| sum + w);
+        let limit = self.band(f32::MAX).1 - taken;
+        self.run.split_words(Some(limit), self.cx);
+        self.run.share_ligatures();
+    }
+
     /// Greedy line breaking.
     fn break_lines(&mut self) {
         let mut asides = 0;
         let mut i = 0;
         while i < self.run.words.len() {
+            // What stays together, but no more than is too wide for any line, if it can be cut there.
+            let mut width = self.line.pen.start.min(0.0) + self.run.words[i].width;
             let mut end = i + 1;
-            while end < self.run.words.len() && !self.run.words[end].can_break {
+            while let Some(word) = self.run.words.get(end)
+                && !word.can_break
+                && (word.splits == OverflowWrap::Normal || width <= self.cb.content.width + 1.0)
+            {
+                width += word.space + word.width;
                 end += 1;
             }
-            asides = self.add_words(i..end, asides);
+            (asides, end) = self.add_words(i..end, asides);
             if let Piece::Break(clear) = self.run.words[i].piece {
                 // Here the white space at the end counts for `text-align`, as far as there is room.
                 self.line.hang = 0.0;
@@ -351,8 +390,9 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     }
 
     /// Put `words`, which stay together, on the line or, without room there, on the next one that
-    /// has it. `aside` is the first of `Run::asides` that is not on a line; returns the next such.
-    fn add_words(&mut self, words: Range<usize>, aside: usize) -> usize {
+    /// has it. `aside` is the first of `Run::asides` that is not on a line; returns the next such, and
+    /// the next word: `overflow-wrap` can leave the end of `words` for the next line.
+    fn add_words(&mut self, mut words: Range<usize>, aside: usize) -> (usize, usize) {
         let first = &self.run.words[words.start];
         let (is_break, has_space) = (
             matches!(first.piece, Piece::Break(_)),
@@ -424,7 +464,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             spaced.space(&self.run.words[words.start]);
         }
 
-        let (above, below) = self.extent(&words, next);
+        let (mut above, mut below) = self.extent(&words, next);
         let mut same_line = true;
         loop {
             let is_empty = self.line.words.is_empty();
@@ -447,7 +487,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 self.line.avail
             };
             let start = if space { spaced } else { self.line.pen };
-            if is_break || self.fits(&words, next, start, avail) {
+            if is_break || self.too_far(&words, next, start, avail).is_none() {
                 break;
             }
             if !is_empty {
@@ -461,13 +501,24 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 same_line = false;
                 continue;
             }
-            // Below all floats, or without one beside it, the line overflows.
-            let below = self.floats.next_bottom(self.at);
+            // As much of a long word as there is room for, also beside a float.
+            let splits = |i: &usize| self.run.words[*i].splits != OverflowWrap::Normal;
+            let mut ends = (words.start + 1..words.end).filter(splits);
+            let bottom = self.floats.next_bottom(self.at);
             let moves = self.wraps && !self.line.stays;
-            match below.filter(|_| avail < self.cb.content.width && moves) {
-                Some(y) => self.move_line(y),
-                None => break,
+            let bottom = bottom.filter(|_| avail < self.cb.content.width && moves);
+            let end = self.last_fit(&words, next, start, avail);
+            // Below all floats, or without one beside it, the line overflows.
+            match (end, bottom) {
+                (None, Some(y)) => {
+                    self.move_line(y);
+                    continue;
+                }
+                (None, None) => words.end = ends.next().unwrap_or(words.end),
+                (Some(end), _) => words.end = end,
             }
+            (above, below) = self.extent(&words, next);
+            break;
         }
 
         if space && same_line {
@@ -505,7 +556,21 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         self.line.above = self.line.above.max(above);
         self.line.below = self.line.below.max(below);
         self.fit_band();
-        next
+        (next, words.end)
+    }
+
+    /// The end of the most of `words` that have room, for which see `too_far`, where they can be cut.
+    fn last_fit(&self, words: &Range<usize>, next: usize, pen: Pen, avail: f32) -> Option<usize> {
+        let over = self.too_far(words, next, pen, avail)?;
+        // A soft hyphen stays with what is before it if that is not all there is.
+        let is_hyphen = |i: usize| matches!(&self.run.words[i].piece, Piece::Text(t) if t.starts_with(SOFT_HYPHEN));
+        (words.start + 1..=over).rev().find(|end| {
+            self.run.words[*end].splits != OverflowWrap::Normal
+                && !is_hyphen(*end)
+                && self
+                    .too_far(&(words.start..*end), next, pen, avail)
+                    .is_none()
+        })
     }
 
     /// After the first float from the aside `next` on, before the same word, that fits on the line only
@@ -578,13 +643,19 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         (above, below)
     }
 
-    /// Whether `words`, with what is among them from the aside `next` on, have room from `pen`, after
-    /// the space, in a line `avail` wide.
-    fn fits(&self, words: &Range<usize>, mut next: usize, mut pen: Pen, mut avail: f32) -> bool {
+    /// The first of `words` that has no room from `pen`, after the space, in a line `avail` wide, with
+    /// what is among them from the aside `next` on. The last one if it is what comes after it.
+    fn too_far(
+        &self,
+        words: &Range<usize>,
+        mut next: usize,
+        mut pen: Pen,
+        mut avail: f32,
+    ) -> Option<usize> {
         // A float right after the space does not need that.
         let extra = pen.end() - self.line.pen.end();
         let mut hang = 0.0;
-        let words_fit = words.clone().all(|i| {
+        let over = words.clone().find(|&i| {
             let word = &self.run.words[i];
             let is_first = i == words.start;
             let mut space = !is_first && word.space_before.is_some();
@@ -614,10 +685,14 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             }
             pen.put(word, width);
             hang = word.hang_after(hang, width, !is_first);
-            pen.end() - hang <= avail + FITS
+            if i + 1 == words.end {
+                pen.end_line(&self.run, i);
+            }
+            pen.end() - hang > avail + FITS
         });
         let edges = self.edges_after(words.end, next);
-        words_fit && (hang > 0.0 || edges <= 0.0 || pen.end() + edges <= avail + FITS)
+        let is_over = hang <= 0.0 && edges > 0.0 && pen.end() + edges > avail + FITS;
+        over.or((words.end - 1..words.end).find(|_| is_over))
     }
 
     /// The edges that no line ends before after the word `end - 1`. `next` is the first aside after it.
@@ -781,7 +856,13 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     /// Put the line below the others, the floats that wait below it, and an empty line there. That
     /// goes below the floats that `clear`, of a `<br>`, names.
     fn end_line(&mut self, clear: Clear) {
-        let line = std::mem::take(&mut self.line);
+        let mut line = std::mem::take(&mut self.line);
+        if let Some(last) = line.words.clone().last() {
+            let over = line.pen.end_line(&self.run, last);
+            for met in line.met.iter_mut().filter(|m| m.word > last) {
+                met.x += over;
+            }
+        }
         let (end, bottom) = (line.words.end, line.top + line.height());
         self.lines.push(line);
         self.start_line(end, bottom);
