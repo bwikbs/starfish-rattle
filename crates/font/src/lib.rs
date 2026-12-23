@@ -141,7 +141,9 @@ impl FontDb {
     /// Default ignorable characters, such as the soft hyphen, are the glyph of the space without
     /// an advance, or are left out if the face has none. They keep their own cluster.
     /// So are private use characters that no face has: they are icons of a font that is not here, for
-    /// which nothing is better than a box.
+    /// which nothing is better than a box. And combining marks that no face has, which would hide a letter.
+    ///
+    /// Jamo become the syllable that they spell, if a face has it.
     ///
     /// `letter_spacing` is part of `x_advance`, also of the last glyph. As in Chrome, it is cut to
     /// 1/65536 px, keeps letters from becoming a ligature but not kerning, and is not added to what has no
@@ -155,16 +157,15 @@ impl FontDb {
         let mut part: Vec<Letter> = Vec::new();
         let mut now = self.face_for(font);
         let mut has_marks = false;
-        for (at, c) in text.char_indices() {
-            let (id, glyph_id) = if is_default_ignorable(c) { (now, 0) } else { self.find(c, font) };
+        self.for_letters(text, font, |id, letter| {
             if id != now {
                 self.shape_in(now, &part, font, &mut out);
                 part.clear();
                 now = id;
             }
-            has_marks |= is_mark(c);
-            part.push((at as u32, c, glyph_id));
-        }
+            has_marks |= is_mark(letter.1);
+            part.push(letter);
+        });
         self.shape_in(now, &part, font, &mut out);
         if has_marks {
             // Some fonts, as those of monospace text, have marks with a width, but these take no place.
@@ -182,6 +183,25 @@ impl FontDb {
         out
     }
 
+    /// Calls `f` with each letter and its face. One that is not drawn has that of the letter before it.
+    fn for_letters(&self, text: &str, font: &FontSpec, mut f: impl FnMut(FaceId, Letter)) {
+        let mut now = self.face_for(font);
+        let mut chars = text.char_indices().peekable();
+        while let Some((at, mut c)) = chars.next() {
+            while let Some(&(_, next)) = chars.peek() {
+                let joined = join_jamo(c, next).filter(|&syllable| self.find(syllable, font).1 != 0);
+                let Some(syllable) = joined else { break };
+                c = syllable;
+                chars.next();
+            }
+            let (id, glyph_id) = if is_default_ignorable(c) { (now, 0) } else { self.find(c, font) };
+            if !is_hidden(c, glyph_id) {
+                now = id;
+            }
+            f(now, (at as u32, c, glyph_id));
+        }
+    }
+
     /// Shape `letters`, which are all of the face `id`.
     fn shape_in(&self, id: FaceId, letters: &[Letter], font: &FontSpec, out: &mut Vec<ShapedGlyph>) {
         let face = self.face(id);
@@ -192,7 +212,7 @@ impl FontDb {
         // The glyphs since the last character that keeps ligatures apart.
         let mut part: Vec<GlyphInfo> = Vec::new();
         for &(at, c, glyph_id) in letters {
-            if is_default_ignorable(c) || (glyph_id == 0 && is_private(c)) {
+            if is_hidden(c, glyph_id) {
                 ignorables.push(at);
                 if splits_ligatures(c) && !part.is_empty() {
                     starfish_otl::substitute(gsub, &mut part);
@@ -257,8 +277,9 @@ impl FontDb {
     /// The metrics of the fallback face, if it draws any character of `text`.
     pub fn fallback_metrics(&self, text: &str, font: &FontSpec) -> Option<FontMetrics> {
         self.fallback.as_ref()?;
-        let is_drawn = |c: char| !is_default_ignorable(c) && self.find(c, font).0 == FaceId::Fallback;
-        if text.chars().any(is_drawn) { Some(self.metrics_of(FaceId::Fallback, font.size)) } else { None }
+        let mut is_used = false;
+        self.for_letters(text, font, |id, _| is_used |= id == FaceId::Fallback);
+        if is_used { Some(self.metrics_of(FaceId::Fallback, font.size)) } else { None }
     }
 
     fn metrics_of(&self, id: FaceId, size: f32) -> FontMetrics {
@@ -347,6 +368,21 @@ fn parse(data: Option<Vec<u8>>) -> Result<Option<Face>, FaceError> {
         Some(data) => Ok(Some(Face::parse(data)?)),
         None => Ok(None),
     }
+}
+
+/// The syllable of a leading consonant and a vowel, or of one without a final consonant and that (Unicode 3.12).
+fn join_jamo(first: char, second: char) -> Option<char> {
+    let (a, b) = (first as u32, second as u32);
+    match (a, b) {
+        (0x1100..=0x1112, 0x1161..=0x1175) => char::from_u32(0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28),
+        (0xac00..=0xd7a3, 0x11a8..=0x11c2) if (a - 0xac00) % 28 == 0 => char::from_u32(a + b - 0x11a7),
+        _ => None,
+    }
+}
+
+/// Whether nothing is drawn for the character, which has no width then.
+fn is_hidden(c: char, glyph_id: u16) -> bool {
+    is_default_ignorable(c) || (glyph_id == 0 && (is_private(c) || is_mark(c)))
 }
 
 fn is_private(c: char) -> bool {
@@ -541,6 +577,7 @@ mod tests {
         let want = [(other, 1369.0, 0), (other, 0.0, 2), (own, 1233.0, 5)];
         assert_eq!(shaped(&f, "\u{5d0}\u{200b}\u{4e00}", &sans), want);
         assert_eq!(f.shape("\u{4e00}", &sans)[0].glyph_id, 0);
+        assert_eq!(shaped(&f, "\u{200b}\u{5d0}", &sans), [(own, 0.0, 0), (other, 1369.0, 3)]);
         // The fallback is asked before a private character is left out.
         assert_eq!(shaped(&f, "\u{f015}", &sans), [(own, 0.0, 0)]);
         assert!(matches!(shaped(&f, "\u{f400}", &sans)[..], [(FaceId::Fallback, width, 0)] if width > 0.0));
@@ -562,10 +599,63 @@ mod tests {
     fn the_fallback_has_metrics_only_where_it_draws() {
         let f = with_hebrew();
         let metrics = |text: &str| f.fallback_metrics(text, &font(400, 28.0));
-        assert_eq!([metrics("a\u{ad}\u{4e00}"), metrics("")], [None; 2]);
+        // The font of the text has no zero width space, but nothing is drawn for one.
+        assert_eq!([metrics("a\u{ad}\u{4e00}"), metrics(""), metrics("\u{200b}a\u{200b}")], [None; 3]);
         assert_eq!(metrics("a\u{5d0}"), Some(FontMetrics { ascent: 26.0, descent: 7.0, line_gap: 0.0 }));
         assert_eq!(all().fallback_metrics("\u{4e00}", &mono(400)), None);
         assert!(all().with_fallback(vec![0; 9]).is_err());
+    }
+
+    #[test]
+    fn marks_that_no_face_has_are_nothing() {
+        let f = all();
+        for text in ["1\u{fe0f}\u{20e3}", "1\u{20dd}", "1\u{3099}"] {
+            for font in [font(400, 16.0), mono(400)] {
+                assert_eq!(f.advance_width(text, &font), f.advance_width("1", &font), "{text}");
+                let marks = &f.shape(text, &font)[1..];
+                assert!(marks.iter().all(|g| f.glyph_outline(g.face, false, g.glyph_id, 16.0).is_none()), "{text}");
+            }
+        }
+    }
+
+    /// DejaVu Sans with another `cmap`: ASCII, the jamo of the syllables from U+AC00 on, and these up to U+AC1C.
+    fn with_syllables() -> FontDb {
+        let mut data = std::fs::read(DEFAULT_REGULAR_PATH).unwrap();
+        let record = (12..).step_by(16).find(|&at| data[at..at + 4] == *b"cmap").unwrap();
+        let cmap = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+        let jamo = [[0x1100, 0x1101, 100], [0x1161, 0x1162, 110], [0x11a8, 0x11c2, 120]];
+        let groups = [&[[0x20, 0x7e, 3]], &jamo[..], &[[0xac00, 0xac1c, 200]]].concat();
+        let mut table = vec![0u8, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        let numbers = [16 + 12 * groups.len() as u32, 0, groups.len() as u32];
+        for number in numbers.iter().chain(groups.iter().flatten()) {
+            table.extend(number.to_be_bytes());
+        }
+        data[cmap..cmap + table.len()].copy_from_slice(&table);
+        FontDb::from_bytes(std::fs::read(DEFAULT_MONO_PATH).unwrap(), None).unwrap().with_fallback(data).unwrap()
+    }
+
+    #[test]
+    fn jamo_become_syllables() {
+        let f = with_syllables();
+        let shaped = |text: &str| -> Vec<(u16, usize)> {
+            f.shape(text, &font(400, 16.0)).iter().map(|g| (g.glyph_id, g.cluster)).collect()
+        };
+        assert_eq!(shaped("\u{1100}\u{1161}"), [(200, 0)]);
+        assert_eq!(shaped("\u{1100}\u{1161}\u{11a8}\u{1100}\u{1161}\u{11c2}"), [(201, 0), (227, 9)]);
+        assert_eq!(shaped("\u{ac00}\u{11a8}"), [(201, 0)]);
+        // The first has a final consonant. The font has the second only without one.
+        assert_eq!(shaped("\u{ac01}\u{11a8}"), [(201, 0), (120, 3)]);
+        assert_eq!(shaped("\u{1100}\u{1162}\u{11a8}"), [(228, 0), (120, 6)]);
+        // No syllable of the font, and none at all.
+        assert_eq!(shaped("\u{1101}\u{1161}"), [(101, 0), (110, 3)]);
+        assert_eq!(shaped("\u{1100}\u{11a8}\u{1161}"), [(100, 0), (120, 3), (110, 6)]);
+        assert!(f.fallback_metrics("a\u{1100}\u{1161}", &font(400, 16.0)).is_some());
+        // The first and the last of all.
+        assert_eq!(join_jamo('\u{1112}', '\u{1175}').and_then(|lv| join_jamo(lv, '\u{11c2}')), Some('\u{d7a3}'));
+        // Old ones, and no final consonant.
+        for (a, b) in [('\u{1113}', '\u{1161}'), ('\u{1100}', '\u{1176}'), ('\u{ac00}', '\u{11c3}'), ('\u{ac00}', '\u{11a7}')] {
+            assert_eq!(join_jamo(a, b), None);
+        }
     }
 
     #[test]

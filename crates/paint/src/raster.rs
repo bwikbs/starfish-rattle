@@ -726,6 +726,20 @@ mod tests {
     }
 
     #[test]
+    fn letters_near_the_end_of_the_page_are_drawn() {
+        // The baseline is at the top of the run, so a run below the page still reaches into it.
+        let is_seen = |y: f32| {
+            let mut cmd = run("l", 3.0);
+            if let PaintCmd::GlyphRun { origin, ascent, .. } = &mut cmd {
+                (origin.1, *ascent) = (y, 0.0);
+            }
+            let pm = rasterize(&[cmd], 20, 24, &fonts(), &ImageStore::new());
+            (0..20).any(|x| (0..24).any(|y| pm.pixel(x, y) != WHITE))
+        };
+        assert_eq!([20.0, 30.0, 60.0, 1e6].map(is_seen), [true, true, false, false]);
+    }
+
+    #[test]
     fn halves_go_up_and_all_else_to_the_nearest() {
         let cases = [(-1.5, -1.0), (-0.5, 0.0), (0.5, 1.0), (1.5, 2.0), (-0.75, -1.0), (-0.25, 0.0), (-2.0, -2.0)];
         for (v, want) in cases {
