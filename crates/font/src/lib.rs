@@ -4,17 +4,17 @@
 
 use starfish_glyph::Outline;
 use starfish_otl::{GlyphInfo, GlyphPosition};
-use starfish_ttf::{Face, PathSeg};
+use starfish_ttf::Face;
 
 pub use starfish_glyph::GlyphBitmap;
-pub use starfish_ttf::FaceError;
+pub use starfish_ttf::{FaceError, PathSeg};
 
 /// The default regular face, the file that starfish-rs embeds (md5 `6d5eb3d5b2ed190cab2be8a39e8877a5`).
 pub const DEFAULT_REGULAR_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 pub const DEFAULT_BOLD_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
-/// Upper bound on the font size, to bound what rasterising costs.
-const MAX_FONT_PX: f32 = 4096.0;
+/// Upper bound on the font size, to bound what rasterising costs. A larger one gives glyphs of this size.
+pub const MAX_FONT_PX: f32 = 4096.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceId { Regular, Bold }
@@ -166,6 +166,12 @@ impl FontDb {
         Some(b)
     }
 
+    /// The outline in font units with y up, and the px per unit. `None` for a glyph without an outline.
+    pub fn glyph_outline(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<(Vec<PathSeg>, f32)> {
+        let face = self.face(face);
+        Some((face.outline_glyph(glyph_id)?, sane_size(size) / face.units_per_em() as f32))
+    }
+
     pub fn rasterize_indexed_glyph(&self, face: FaceId, glyph_id: u16, size: f32) -> GlyphBitmap {
         let face = self.face(face);
         let mut outline = Outline::new(face.units_per_em());
@@ -254,6 +260,22 @@ mod tests {
         assert_eq!(f.shape("To", 700, 16.0), f.shape("To", 400, 16.0));
         let g = glyph(&f, 'x');
         assert_eq!(f.rasterize_indexed_glyph(FaceId::Bold, g, 16.0), f.rasterize_indexed_glyph(FaceId::Regular, g, 16.0));
+    }
+
+    #[test]
+    fn outlines_are_those_of_the_glyph_box() {
+        let f = db();
+        let g = glyph(&f, 'l');
+        for face in [FaceId::Regular, FaceId::Bold] {
+            let (outline, scale) = f.glyph_outline(face, g, 32.0).unwrap();
+            let Some(PathSeg::MoveTo { x, .. }) = outline.first() else { panic!("{outline:?}") };
+            // The stem is a box.
+            let [left, _, right, _] = f.glyph_box(face, g, 32.0).unwrap();
+            assert_eq!(scale, 32.0 / 2048.0);
+            assert!([left, right].contains(&(x * scale)), "{x}");
+        }
+        assert_eq!(f.glyph_outline(FaceId::Regular, glyph(&f, ' '), 32.0), None);
+        assert_eq!(f.glyph_outline(FaceId::Regular, g, f32::NAN).unwrap().1, 0.0);
     }
 
     #[test]

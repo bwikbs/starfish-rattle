@@ -9,6 +9,7 @@ use starfish_font::FontDb;
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
 use starfish_style::{ComputedStyle, Display, FontWeight, LinearGradient, Rgba, StyledTree};
 
+use crate::decoration::{Decorations, OVER_TEXT, UNDER_TEXT};
 use crate::effects::{emit_box, emit_marker};
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
@@ -59,6 +60,7 @@ pub fn build_display_list(
     canvas: (f32, f32),
 ) -> Vec<PaintCmd> {
     let mut out = Vec::new();
+    let mut decorations = Decorations::new(tree, fonts, canvas);
     let source = canvas_source(doc, styled, tree.get(tree.root()).style.node());
     walk(tree, doc, styled, |step| match step {
         Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
@@ -85,7 +87,11 @@ pub fn build_display_list(
                 }
             } else if let Some(style) = styled.get(b.style.node()) {
                 match b.kind {
-                    BoxKind::TextRun => emit_text(b, style, opacity, fonts, &mut out),
+                    BoxKind::TextRun => {
+                        decorations.draw(id, style, opacity, &UNDER_TEXT, &mut out);
+                        emit_text(b, style, opacity, fonts, &mut out);
+                        decorations.draw(id, style, opacity, &OVER_TEXT, &mut out);
+                    }
                     BoxKind::Marker if !emit_marker(b, style, fonts, &mut out) => {
                         emit_text(b, style, opacity, fonts, &mut out)
                     }
@@ -146,9 +152,13 @@ fn emit_text(b: &LayoutBox, style: &ComputedStyle, opacity: f32, fonts: &FontDb,
         text: text.to_string(),
         font_size: style.font_size,
         weight: style.font_weight,
-        color: Rgba { a: (style.color.a as f32 * opacity).round() as u8, ..style.color },
+        color: faded(style.color, opacity),
         ascent: fonts.line_metrics(style.font_weight.0, style.font_size).ascent,
     });
+}
+
+pub(crate) fn faded(color: Rgba, opacity: f32) -> Rgba {
+    Rgba { a: (color.a as f32 * opacity).round() as u8, ..color }
 }
 
 #[cfg(test)]
@@ -436,6 +446,38 @@ mod tests {
         assert_eq!(markers("ul{list-style:circle}"), ring);
         let PaintCmd::FillRound { rect, .. } = markers("li{font-size:32px}") else { panic!() };
         assert_eq!((rect.width, rect.height), (10.0, 10.0));
+    }
+
+    #[test]
+    fn marker_is_not_decorated() {
+        let html = "<html><body><ul><li>a</li></ul></body></html>";
+        let css = "body{margin:0} ul{list-style:square;text-decoration:underline} li{text-decoration:underline}";
+        let cmds = list(html, css);
+        // The marker is a shape and not a glyph. The two lines are the same.
+        assert_eq!(fills(&cmds), [(rect(23.0, 23.0, 5.0, 5.0), BLACK), (rect(40.0, 32.0, 9.8046875, 1.0), BLACK)]);
+    }
+
+    #[test]
+    fn underline_emits_fillrect_below_baseline() {
+        let cmds = list(
+            "<html><body><p>hi</p></body></html>",
+            "body{margin:0} p{margin:0;color:#000000;font-size:20px;text-decoration:underline}",
+        );
+        let [(line, color)] = fills(&cmds)[..] else { panic!("{cmds:?}") };
+        // A tenth of the font size high.
+        assert_eq!((line.x, line.y, line.height, color), (0.0, 20.0, 2.0, BLACK));
+        assert!(line.width > 0.0);
+    }
+
+    #[test]
+    fn combined_decoration_emits_three_rects() {
+        let cmds = list(
+            "<html><body><p>hi</p></body></html>",
+            "body{margin:0} p{margin:0;font-size:20px;text-decoration-line:underline overline line-through}",
+        );
+        assert_eq!(fills(&cmds).len(), 3, "{cmds:?}");
+        // The line through the text is over it.
+        assert!(matches!(cmds[..], [_, _, PaintCmd::GlyphRun { .. }, _]), "{cmds:?}");
     }
 
     #[test]
