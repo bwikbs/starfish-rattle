@@ -504,8 +504,8 @@ fn all_sets_every_property() {
     let html = "<div><h2 style='--x: 5px'>x</h2></div>";
     let parent = "div { color: red; font: italic 20px monospace; letter-spacing: 3px; border: 2px solid; overflow: hidden; \
                   background: currentcolor; width: 50px; text-decoration: underline; line-height: 2; box-shadow: 1px 1px lime }";
-    let own = "h2 { --y: 1; color: blue; font: bold 30px serif; border: 1px dotted lime; overflow: hidden; float: left; \
-               box-shadow: 1px 1px; background: linear-gradient(red, blue); margin: 3px; text-align: right }";
+    let values: String = ALL.iter().map(|(name, value)| format!("{name}: {value};")).collect();
+    let own = format!("h2 {{ --y: 1; {values} }}");
     for word in ["inherit", "initial", "unset"] {
         let each: String = ALL.iter().map(|(name, _)| format!("{name}: {word};")).collect();
         let want = of(html, &format!("{parent} {own} h2 {{ {each} }}"), "h2");
@@ -525,6 +525,29 @@ fn all_sets_every_property() {
     for all in ["red", "currentcolor", "1px", "unset unset", "none"] {
         assert_eq!(of(html, &format!("{parent} {own} h2 {{ all: {all} }}"), "h2"), without, "{all}");
     }
+}
+
+/// As in Chrome, where they have a size without `display: inline-block`.
+#[test]
+fn an_inline_control_is_an_inline_block() {
+    let display = |html: &str, css: &str, tag: &str| of(html, css, tag).display;
+    for tag in ["button", "input", "select", "textarea"] {
+        let html = format!("<u><{tag}>");
+        for css in ["all: unset", "all: initial", "all: inherit", "display: inline"] {
+            assert_eq!(display(&html, &format!("{tag} {{ {css} }}"), tag), Display::InlineBlock, "{tag} {css}");
+        }
+        for (css, want) in [("block", Display::Block), ("none", Display::None), ("inline-flex", Display::InlineFlex)] {
+            assert_eq!(display(&html, &format!("{tag} {{ all: unset; display: {css} }}"), tag), want, "{tag} {css}");
+        }
+        // The line of the <u> goes into it, but not into a real inline-block.
+        let lines = |css: &str| of(&html, &format!("{tag} {{ {css} }}"), tag).decorations.map_or(0, |d| d.len());
+        assert_eq!((lines("all: unset"), lines("")), (1, 0), "{tag}");
+    }
+    assert_eq!(display("<label>x", "label { all: unset }", "label"), Display::Inline);
+    let css = "button { all: unset } button::before { content: 'a'; display: inline }";
+    let mut doc = parse("<button>x</button>");
+    let t = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
+    assert_eq!(t.computed(first(&doc, |n| doc.tag_name(n) == Some("::before"))).display, Display::Inline);
 }
 
 #[test]
