@@ -11,7 +11,7 @@ use starfish_style::{
 };
 
 use crate::block::{MeasureKey, Measured};
-use crate::dimensions::{Dimensions, EdgeSizes};
+use crate::dimensions::{Dimensions, EdgeSizes, Rect};
 use crate::intrinsic::ContentWidths;
 use crate::sizes::edges;
 use crate::text::{collapse, is_letter, makes_a_line, transform};
@@ -104,7 +104,8 @@ pub struct LayoutBox {
     /// and those of a `Row` `Cell`s (CSS 2.1 §17.2.1). What is missing of these is an anonymous
     /// box.
     pub part: Option<TablePart>,
-    /// The borders of a cell with `border-collapse`, in place of those of its style.
+    /// With `border-collapse: collapse`: what a cell or table has in place of the borders of its
+    /// style.
     pub borders: Option<Box<CellBorders>>,
 }
 
@@ -117,11 +118,26 @@ pub enum TablePart {
     Cell,
 }
 
-/// Top, right, bottom, left.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CellBorders {
+    /// Half of the lines on the top, right, bottom and left.
     pub width: [f32; 4],
-    pub color: [Rgba; 4],
+    /// Of a cell: it is painted above the lines, so its background ends at them.
+    pub is_raised: bool,
+    /// Of a table: all its lines, in the order they are painted in.
+    pub lines: Vec<Line>,
+}
+
+/// A line between two crossings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    /// From the top left of the content box of the table. Before layout it is from the crossing
+    /// `at`, and its length what it is longer than the way to the next one.
+    pub rect: Rect,
+    pub color: Rgba,
+    /// The row and column that start at the crossing where it does.
+    pub(crate) at: [u32; 2],
+    pub(crate) is_down: bool,
 }
 
 impl LayoutBox {
@@ -147,9 +163,12 @@ impl LayoutBox {
         }
     }
 
-    /// `edges` of its style, but a cell with `borders` has these.
+    /// `edges` of its style, but one with `borders` has these, and a table then no padding.
     pub(crate) fn edges(&self, style: &ComputedStyle, cb_width: f32) -> Dimensions {
         let mut d = edges(style, cb_width);
+        if self.borders.is_some() && self.part == Some(TablePart::Table) {
+            d.padding = EdgeSizes::default();
+        }
         if let Some(CellBorders { width, .. }) = self.borders.as_deref() {
             let [top, right, bottom, left] = *width;
             d.border = EdgeSizes {
@@ -267,6 +286,11 @@ impl BoxTree {
         let id = BoxId(u32::try_from(self.boxes.len()).expect("box index fits in u32"));
         self.boxes.push(b);
         id
+    }
+
+    /// All boxes in the arena.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = BoxId> + use<> {
+        (0..self.boxes.len() as u32).map(BoxId)
     }
 
     /// The boxes reachable from the root, in pre-order.

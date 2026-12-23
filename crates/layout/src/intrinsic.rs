@@ -211,7 +211,7 @@ fn stretched_height<M: TextMeasurer>(
     if !stretches || style.height != Length::Auto || auto_margin {
         return None;
     }
-    let d = edges(&style, 0.0);
+    let d = tree.get(item).edges(&style, 0.0);
     let limits = height_limits(&style, Some(line), d.border_box().height);
     Some(limits.clamp((line - d.margin_box().height).max(0.0)))
 }
@@ -264,7 +264,7 @@ fn basis_of<M: TextMeasurer>(
     let Length::Px(basis) = style.flex_basis else {
         return None;
     };
-    let d = edges(&style, 0.0);
+    let d = tree.get(id).edges(&style, 0.0);
     let pb = d.border_box().width;
     let pb_v = d.border_box().height;
     let inside = match style.box_sizing {
