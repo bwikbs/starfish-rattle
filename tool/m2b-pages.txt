@@ -34,7 +34,7 @@ iblk tests/fixtures/m2b/iblk.html 400 chrome wait:INLINEBOX --region 29,87,48,96
 ua tests/fixtures/m2b/ua.html 400 chrome wait:INLINEBOX
 brk tests/fixtures/m2b/brk.html 400 chrome wait:BREAK
 vars tests/fixtures/m2b/vars.html 400 chrome wait:VARS
-gen tests/fixtures/m2b/gen.html 400 chrome wait:PSEUDO
+gen tests/fixtures/m2b/gen.html 400 chrome
 valign tests/fixtures/m2b/valign.html 400 chrome wait:VALIGN
 table2 tests/fixtures/m2b/table2.html 400 chrome wait:COLLAPSE --max-diff-pixels 12
 form tests/fixtures/m2b/form.html 400 chrome wait:FORM --control 11,429,25,443 --control 42,429,56,443 --control 74,429,88,443
