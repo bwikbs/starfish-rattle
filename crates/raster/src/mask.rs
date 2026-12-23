@@ -5,7 +5,8 @@
 /// A rect with rounded corners. The radii are for TL, TR, BR, BL, `rx` across and `ry` down.
 /// A corner is square if either is 0 or less. If two radii do not fit the side they share, all
 /// four corners are scaled down alike (CSS Backgrounds 3, 5.5); as in Chrome, the radius that is
-/// left of a square corner counts there. Those of a hole are not scaled.
+/// left of a square corner counts there. `Mask::new` does that; what is inside or around a box keeps
+/// the radii it is given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoundRect {
     pub x: f32,
@@ -34,12 +35,18 @@ impl Mask {
     /// The radii of `hole` are what a border leaves of those of `shape`. One may be longer than the
     /// side of the hole if the other one there is 0; the arc then ends where it leaves the hole.
     pub fn new(shape: &RoundRect, hole: Option<&RoundRect>, clip: [i32; 4]) -> Option<Mask> {
-        Mask::with_margin(shape, hole, 0, clip)
+        Mask::with_margin(shape, shape.fitted(), hole, 0, clip)
+    }
+
+    /// As `new` without a hole, but the radii are as those of a hole: what fills the inside of a border.
+    pub fn inside(shape: &RoundRect, clip: [i32; 4]) -> Option<Mask> {
+        Mask::with_margin(shape, shape.radii(), None, 0, clip)
     }
 
     /// The shadow of a box: `shape`, which is the box moved and grown by the spread, blurred by `blur`
     /// px as CSS counts them, less the pixels that `border_box` covers whole. `clip` is that of the
-    /// pixmap; the mask goes past it as far as the blur looks. `None` as in `new`.
+    /// pixmap; the mask goes past it as far as the blur looks. `None` as in `new`. The radii of `shape`
+    /// are not scaled: what a spread below 0 leaves of a box is like a hole in it.
     pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask> {
         // The cast takes NaN and what is below 0 to 0.
         let radius = ((blur / 2.0).round() as u32).min(MAX_BLUR);
@@ -52,14 +59,20 @@ impl Mask {
             right.saturating_add_unsigned(reach),
             bottom.saturating_add_unsigned(reach),
         ];
-        let mut mask = Mask::with_margin(shape, None, reach, seen)?;
+        let mut mask = Mask::with_margin(shape, shape.radii(), None, reach, seen)?;
         mask.blur(radius as usize);
         mask.cut(border_box);
         Some(mask)
     }
 
-    /// As `new`, with `margin` more pixels on each side of `shape`.
-    fn with_margin(shape: &RoundRect, hole: Option<&RoundRect>, margin: u32, clip: [i32; 4]) -> Option<Mask> {
+    /// As `new`, with these radii (across, down) for `shape` and `margin` more pixels on each side of it.
+    fn with_margin(
+        shape: &RoundRect,
+        radii: [(f64, f64); 4],
+        hole: Option<&RoundRect>,
+        margin: u32,
+        clip: [i32; 4],
+    ) -> Option<Mask> {
         if !shape.is_finite() || hole.is_some_and(|h| !h.is_finite()) || shape.is_empty() {
             return None;
         }
@@ -84,7 +97,7 @@ impl Mask {
             bounds: [x, y, x + shape.width as f64, y + shape.height as f64],
             lines: Vec::new(),
         };
-        edges.add(shape, shape.fitted(), 1.0);
+        edges.add(shape, radii, 1.0);
         if let Some(hole) = hole.filter(|h| !h.is_empty()) {
             edges.add(hole, hole.radii(), -1.0);
         }
@@ -376,6 +389,10 @@ mod tests {
         Mask::new(shape, None, PAGE).unwrap()
     }
 
+    fn shadow_mask(shape: &RoundRect, margin: u32, clip: [i32; 4]) -> Option<Mask> {
+        Mask::with_margin(shape, shape.radii(), None, margin, clip)
+    }
+
     /// The covered area in px.
     fn area_of(mask: &Mask) -> f64 {
         mask.coverage.iter().map(|&c| c as f64).sum::<f64>() / 255.0
@@ -492,12 +509,18 @@ mod tests {
             assert_eq!(cut(&rect(x, y, 9.0, 9.0)), all, "{x} {y}");
             assert_eq!(cut(&round(x, y, 9.0, 9.0, 4.5)), all, "{x} {y}");
         }
-        // This circle crosses the side in the third row, and only what is left of 10.5 px counts.
-        let m = Mask::new(&rect(0.0, 0.0, 10.5, 40.0), Some(&round(-20.0, 0.0, 40.0, 40.0, 20.0)), PAGE).unwrap();
-        for y in 0..6 {
-            let rows = (0..1000).map(|i| 20.0 - y as f64 - (i as f64 + 0.5) / 1000.0);
-            let left = rows.map(|y| 0.5 - ((400.0 - y * y).sqrt() - 10.0).clamp(0.0, 0.5)).sum::<f64>() * 0.255;
-            assert!((m.at(10, y) as f64 - left).abs() < 1.0, "{y}: {}, not {left}", m.at(10, y));
+        // These circles cross the side at (10.5, 20), and only what is left of it counts. The lines of
+        // the large one are longer than a pixel.
+        for (radius, down) in [(20.0f64, 17.3), (2000.0, 1414.2)] {
+            let (cx, cy) = (10.5 - (radius * radius - down * down).sqrt(), 20.0 - down);
+            let hole = round((cx - radius) as f32, (cy - radius) as f32, 2.0 * radius as f32, 2.0 * radius as f32, radius as f32);
+            let m = Mask::new(&rect(0.0, 0.0, 10.5, 40.0), Some(&hole), PAGE).unwrap();
+            for y in 14..26 {
+                let rows = (0..1000).map(|i| y as f64 + (i as f64 + 0.5) / 1000.0 - cy);
+                let left = rows.map(|y| 0.5 - (cx + (radius * radius - y * y).max(0.0).sqrt() - 10.0).clamp(0.0, 0.5));
+                let left = left.sum::<f64>() * 0.255;
+                assert!((m.at(10, y) as f64 - left).abs() < 2.0, "{radius} {y}: {}, not {left}", m.at(10, y));
+            }
         }
     }
 
@@ -516,6 +539,15 @@ mod tests {
             let want = if y < 35 { &whole } else { &tall };
             for x in 0..100 {
                 assert!(ring.at(x, y).abs_diff(want.at(x, y)) <= 1, "{x} {y}");
+            }
+        }
+        // What fills the hole, and a shadow of that shape, are the rest.
+        let inside = Mask::inside(&hole, PAGE).unwrap();
+        assert_eq!(Mask::shadow(&hole, 0.0, &rect(0.0, 0.0, 0.0, 0.0), PAGE), Some(inside.clone()));
+        for y in 35..59 {
+            for x in 1..99 {
+                let sum = inside.at(x, y) as i32 + ring.at(x, y) as i32;
+                assert!((sum - whole.at(x, y) as i32).abs() <= 1, "{x} {y}");
             }
         }
         // The same turned: the arcs leave the hole at its side.
@@ -587,7 +619,7 @@ mod tests {
     #[test]
     fn box_blur_spreads_alpha() {
         // A crisp 255-block in the middle, blurred: edge values become partial.
-        let mut m = Mask::with_margin(&rect(8.0, 8.0, 4.0, 4.0), None, 8, PAGE).unwrap();
+        let mut m = shadow_mask(&rect(8.0, 8.0, 4.0, 4.0), 8, PAGE).unwrap();
         m.blur(3);
         // A pixel just outside the original block is now non-zero (spread).
         assert!(m.at(6, 10) > 0, "blur should spread coverage outward");
@@ -611,7 +643,7 @@ mod tests {
             data
         };
         // The edges of the clip cut it, and some radii are longer than its sides.
-        let m = Mask::with_margin(&round(-3.0, 4.0, 12.0, 9.5, 4.0), None, 5, [0, 0, 11, 16]).unwrap();
+        let m = shadow_mask(&round(-3.0, 4.0, 12.0, 9.5, 4.0), 5, [0, 0, 11, 16]).unwrap();
         for radius in [0, 1, 2, 5, 10, 11, 40, MAX_BLUR as usize] {
             let mut blurred = m.clone();
             blurred.blur(radius);

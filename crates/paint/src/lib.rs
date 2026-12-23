@@ -204,6 +204,17 @@ mod tests {
     // Not from there.
 
     #[test]
+    fn nothing_shows_outside_a_round_border() {
+        // The upper right radius that is left inside the border is longer than that side.
+        let css = "width:67px;height:26px;border:solid #0000ff;border-width:0 5px 35px 35px;border-radius:0 55px 0 0";
+        for background in ["#00ff00", "linear-gradient(#00ff00,#00ff00)"] {
+            let pm = div(&format!("{css};background:{background}"));
+            let seen = [(78, 0), (95, 15), (50, 5), (98, 27)].map(|(x, y)| rgb(&pm, x, y));
+            assert_eq!(seen, [[255; 3], [255; 3], [0, 255, 0], [0, 0, 255]], "{background}");
+        }
+    }
+
+    #[test]
     fn what_overlaps_in_a_layer_does_not_show_through() {
         let css = "body{margin:0} div{opacity:.5} p{margin:0;width:20px;height:20px;background:#000000} #b{margin-top:-10px}";
         let pm = painted("<div><p></p><p id=b></p></div>", css);

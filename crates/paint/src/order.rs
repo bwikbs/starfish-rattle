@@ -271,6 +271,7 @@ mod tests {
     fn flex_items_are_painted_whole() {
         let html = "<div id=f><div id=a>one<div id=b></div></div><div id=c>two</div>three</div><div id=d>four</div>";
         assert_eq!(order(html, "#f{display:flex}"), "#f #d #a #b one #c two three four");
+        assert_eq!(order(html, "#f{display:inline-flex}"), "#d #f #a #b one #c two three four");
         // What is in an item is not one.
         assert_eq!(order(html, ""), "#f #a #b #c #d one two three four");
     }
