@@ -174,7 +174,7 @@ fn background_image_values() {
         // Chrome takes these.
         "linear-gradient(red)", "linear-gradient(45deg, red 5px)", "linear-gradient(red, 30%, blue)",
         "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)",
-        "linear-gradient(red calc(1px), blue)", "linear-gradient(red, blue), linear-gradient(red, blue)",
+        "linear-gradient(red calc(1px + 1), blue)", "linear-gradient(red, blue), linear-gradient(red, blue)",
         "url(x)", "radial-gradient(red, blue)",
     ] {
         assert_eq!(with(bad).background_image, kept, "{bad:?}");
@@ -218,7 +218,7 @@ fn background_values() {
         "10px", "10px top", "left 10px", "0 1em", "left 10px top", "left top 10px", "top left 10px", "top 10px left",
         "center top 10px", "center left 10px", "left 10px center", "top 10px center", "center 10px",
         "left 10px top 10px", "top 10px left 10px", "calc(1px + 1%) -5px", "10px / cover", "0 0 / 10px auto",
-        "left/50%", "0 0 / 100% 50%", "0 0 / 0", "0 0 / calc(100%)", "fixed", "border-box", "padding-box",
+        "left/50%", "0 0 / 100% 50%", "0 0 / 0", "0 0 / calc(100% - 1px)", "calc(1px) 0", "calc(1px + 1%) 0", "round(1px, 2px) 0", "0 0 / 1vw", "fixed", "border-box", "padding-box",
         "border-box padding-box", "border-box border-box", "text", "border-box text", "border-box fixed padding-box",
         "center/cover no-repeat fixed",
     ] {
@@ -234,7 +234,7 @@ fn background_values() {
         "linear-gradient(red, blue), none", "none, linear-gradient(red, blue)", "url(x), linear-gradient(red, blue)",
         "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(red, 30%, blue)",
         "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)", "linear-gradient(red)",
-        "linear-gradient(red calc(1px), blue)", "linear-gradient(red 1vmax, blue)", &long,
+        "linear-gradient(red 1cap, blue)", &long,
         // Chrome drops this one with its color.
         "linear-gradient(red, foo)",
     ] {
@@ -252,7 +252,7 @@ fn background_values() {
         "border-box padding-box content-box", "padding-box border-box text", "text text", "1s", "'x'", "foo(x) blue", "blue inherit",
         "",
         // Chrome takes these.
-        "currentcolor", "oklch(0.5 0.1 90)", "1vmax",
+        "currentcolor", "oklch(0.5 0.1 90)", "1cap", "min(1%, 2px)",
     ] {
         assert_eq!(with(bad), kept, "{bad:?}");
     }
@@ -286,11 +286,12 @@ fn border_radius_values() {
     for (value, want) in [
         ("10%", [pct(10.0); 4]), ("10% 5px", [pct(10.0), px(5.0), pct(10.0), px(5.0)]), ("0", [px(0.0); 4]),
         ("1em 1rem", [px(10.0), px(16.0), px(10.0), px(16.0)]), ("initial", [px(0.0); 4]), ("unset", [px(0.0); 4]),
-        ("1e99px", [px(1e9); 4]),
+        ("1e99px", [px(1e9); 4]), ("calc(1px)", [px(1.0); 4]), ("calc(-1px)", [px(0.0); 4]),
+        ("calc(1% - 1px) 1%", [Length::Calc { percent: 1.0, px: -1.0 }, pct(1.0), Length::Calc { percent: 1.0, px: -1.0 }, pct(1.0)]),
         ("1px 2px 3px 4px 5px", kept), ("5", kept), ("-1px", kept), ("1px -1px", kept), ("1px /", kept),
         ("/ 1px", kept), ("auto", kept), ("none", kept), ("1px, 2px", kept), ("1px bogus", kept), ("", kept),
         // Chrome takes these.
-        ("1px / 2px", kept), ("calc(1px)", kept),
+        ("1px / 2px", kept),
     ] {
         let s = div(&format!("font-size: 10px; border-radius: 77px; border-radius: {value}"));
         assert_eq!(s.border_radius, want, "{value}");
@@ -314,6 +315,8 @@ fn box_shadow_values() {
         ("1px 1px rgba(0, 0, 0, .5)", [1.0, 1.0, 0.0, 0.0], rgba(0, 0, 0, 128)),
         ("hsl(120 100% 50% / .5) 1em 1rem", [10.0, 16.0, 0.0, 0.0], rgba(0, 255, 0, 128)),
         ("1e99px -1e99px 1e99px", [1e9, -1e9, 1e9, 0.0], text),
+        ("calc(1px - 2px) 1vw calc(1em - 9px) calc(-1px)", [-1.0, 8.0, 1.0, -1.0], text),
+        ("0 0 calc(1px - 2px) red", [0.0; 4], RED),
     ] {
         assert_eq!(with(value), shadow(lengths, color), "{value}");
     }
@@ -322,7 +325,7 @@ fn box_shadow_values() {
         "0 0 -1px", "1px 1px 10%", "1px 5", "none none", "none, 1px 1px", "1px 1px none", "1px 1px,", "1px 1px bogus",
         "red", "1px 1px / 2px", "",
         // Chrome takes these.
-        "inset 1px 1px", "1px 1px red inset", "1px 1px, 2px 2px", "calc(1px) 1px",
+        "inset 1px 1px", "1px 1px red inset", "1px 1px, 2px 2px",
     ] {
         assert_eq!(with(bad), shadow([77.0, 77.0, 0.0, 0.0], LIME), "{bad:?}");
     }
