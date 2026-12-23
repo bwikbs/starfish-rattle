@@ -1138,3 +1138,20 @@ fn percentage_heights_as_in_chrome() {
 "##,
     );
 }
+
+#[test]
+fn columns_without_rows_as_in_chrome() {
+    // The spacing above the first group of rows is there even if no group has a row.
+    check(
+        r##"
+<table @ style="border-spacing:3px 7px"><col width=30><col width=20></table>
+  0,0,59,0
+<table @ style="border-spacing:3px 7px"><col width=30><col width=20><tbody></table>
+  0,0,59,7
+<table @ style="border-spacing:3px 7px"><col width=30><col width=20><tbody style="height:9px"></table>
+  0,0,59,16
+<table @ style="border-spacing:3px 7px;height:50px"><col width=30><col width=20><tbody></table>
+  0,0,59,50
+"##,
+    );
+}

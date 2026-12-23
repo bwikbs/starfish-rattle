@@ -169,7 +169,7 @@ pub(crate) fn layout_table<M: TextMeasurer>(
         layout.y.push(top as f32);
         bottom = top + f64::from(r.height);
     }
-    if !layout.rows.is_empty() {
+    if !sections.is_empty() {
         bottom += f64::from(spacing[1]);
     }
     bottom += f64::from(end);
