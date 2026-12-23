@@ -7,7 +7,7 @@ use crate::Cx;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
-use crate::sizes::{Limits, edges, height_limits, resolve_if_known, width_limits};
+use crate::sizes::{Limits, edges, gap, height_limits, width_limits};
 
 /// The min-content and max-content width of the content box (CSS Sizing 3 §5.1). `min <= max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -268,7 +268,7 @@ fn flex_row<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> (bool, bo
     (
         style.flex_direction.is_row(),
         style.flex_wrap == FlexWrap::Wrap,
-        resolve_if_known(style.column_gap, None).unwrap_or(0.0),
+        gap(style.column_gap, None),
     )
 }
 

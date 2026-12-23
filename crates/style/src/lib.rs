@@ -9,6 +9,7 @@ mod hints;
 mod matching;
 mod properties;
 mod ua;
+mod vars;
 
 use std::rc::Rc;
 
@@ -17,12 +18,14 @@ use starfish_dom::Document;
 
 pub use computed::{
     AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Decoration, Display,
-    FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length, LineHeight,
-    LinearGradient, ListStyleType, Position, TextAlign, TextDecorationLine,
+    FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
+    LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
+    TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
+pub use vars::CustomProps;
 
 use cascade::{Origin, cascade, place_rules};
 use matching::{Matcher, Subject};
@@ -339,7 +342,7 @@ mod tests {
         );
         let p = t.computed(find(&doc, "p"));
         assert_eq!(p.color, red());
-        assert_eq!(p.border_color, blue());
+        assert_eq!(p.border_color, [blue(); 4]);
     }
 
     #[test]
@@ -490,8 +493,8 @@ mod tests {
         let p = t.computed(find(&doc, "p"));
         assert_eq!(p.border_top_width, 2.0);
         assert_eq!(p.border_left_width, 2.0);
-        assert_eq!(p.border_style, BorderStyle::Solid);
-        assert_eq!(p.border_color, red());
+        assert_eq!(p.border_style, [BorderStyle::Solid; 4]);
+        assert_eq!(p.border_color, [red(); 4]);
     }
 
     #[test]
@@ -709,8 +712,8 @@ mod tests {
         let b = t.computed(box_el);
         assert_eq!(b.background_color, red());
         assert_eq!(b.border_top_width, 1.0);
-        assert_eq!(b.border_style, BorderStyle::Solid);
-        assert_eq!(b.border_color, blue());
+        assert_eq!(b.border_style, [BorderStyle::Solid; 4]);
+        assert_eq!(b.border_color, [blue(); 4]);
 
         let a = t.computed(find(&doc, "a"));
         assert_eq!(a.display, Display::Inline);
@@ -791,8 +794,8 @@ mod tests {
         assert_eq!(card.margin_left, Length::Px(0.0));
         assert_eq!(card.padding_left, Length::Px(12.0));
         assert_eq!(card.border_left_width, 4.0);
-        assert_eq!(card.border_style, BorderStyle::Solid);
-        assert_eq!(card.border_color, rgb(0xe0, 0x7b, 0x39));
+        assert_eq!(card.border_style, [BorderStyle::Solid; 4]);
+        assert_eq!(card.border_color, [rgb(0xe0, 0x7b, 0x39); 4]);
 
         let tag = t.computed(find_class(&doc, "tag"));
         assert_eq!(tag.display, Display::Inline);
@@ -824,7 +827,7 @@ mod tests {
         );
         let mut want = ComputedStyle::initial();
         want.color = green();
-        want.border_color = green(); // currentColor
+        want.border_color = [green(); 4]; // currentColor
         want.font_size = 20.0;
         want.font_weight = FontWeight(700);
         want.line_height = LineHeight::Number(2.0);
@@ -940,7 +943,7 @@ mod tests {
         for css in ["border-width: 4px", "border: 4px red", "border: 4px none", "border: 4px hidden red"] {
             let s = p_style(css);
             assert_eq!(border_widths(&s), [0.0; 4], "{css}");
-            assert_eq!(s.border_style, BorderStyle::None, "{css}");
+            assert_eq!(s.border_style, [BorderStyle::None; 4], "{css}");
         }
         let s = p_style("border: 4px solid; border-style: hidden");
         assert_eq!(border_widths(&s), [0.0; 4]);
@@ -952,7 +955,7 @@ mod tests {
     fn border_shorthand_resets_what_it_omits() {
         let border = |css: &str| {
             let s = p_style(&format!("color: green; {css}"));
-            (border_widths(&s)[3], s.border_style, s.border_color)
+            (border_widths(&s)[3], s.border_style[3], s.border_color[3])
         };
         let solid = BorderStyle::Solid;
         assert_eq!(border("border: 2px solid red; border: 1px solid"), (1.0, solid, green()));
@@ -1266,6 +1269,7 @@ mod tests {
                 let p = t.computed(find(&doc, "p"));
                 let len = |l: Length| match l {
                     Length::Px(v) | Length::Percent(v) => v,
+                    Length::Calc { percent, px } => percent + px,
                     Length::Auto => 0.0,
                 };
                 let line_height = match p.line_height {
@@ -1296,7 +1300,7 @@ mod tests {
         let p = t.computed(find(&doc, "p"));
         let transparent = Rgba { r: 0, g: 0, b: 0, a: 0 };
         assert_eq!(p.background_color, transparent);
-        assert_eq!(p.border_color, transparent);
+        assert_eq!(p.border_color, [transparent; 4]);
         assert_eq!(p.border_top_width, 2.0);
     }
 

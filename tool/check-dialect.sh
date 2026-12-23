@@ -37,7 +37,8 @@ forbid() {
 # These look for the bare names, since `use` lets a name stand without its path.
 forbid 'not in the dialect' '\b(include_bytes|union|global_asm|naked_asm|asm|arch|extern|proc_macro|Command|set_var)\b|static\s+mut\b'
 forbid 'needs a proof by hand' '\bunsafe\b'
-forbid 'not in M1' '\b(dyn|Arc|((Ref|Once|Unsafe|Lazy)?Cell)|thread_local|OnceLock|LazyLock)\b'
+forbid 'not in M1' '\b(dyn|Arc|(Ref|Once|Unsafe|Lazy)Cell|thread_local|OnceLock|LazyLock)\b'
+forbid 'not in M1' '\bCell\s*(<|::)|\bcell\s*::'
 forbid 'iteration order differs' '\bHash(Map|Set)\b'
 forbid 'a glob import takes in unchecked functions' '\b(vec|slice|alloc|io|fs|os)\s*::\s*(\w+\s*::\s*)*(\*|\{[^;]*\*)|\bSliceIndex\b'
 forbid 'Rattle silently drops the code' '#!?\s*\[\s*cfg|\bcfg\s*!' '#\[cfg\(test\)\]'

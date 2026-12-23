@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Display, Float, Length, ListStyleType, Position, StyledTree};
+use starfish_style::{ComputedStyle, Display, Float, ListStyleType, Position, Rgba, StyledTree};
 
 use crate::block::{MeasureKey, Measured};
 use crate::dimensions::Dimensions;
@@ -90,6 +90,27 @@ pub struct LayoutBox {
     pub trail: f32,
     /// How many decorations are on `trail`: the first ones of `ComputedStyle::decorations`.
     pub trail_decorations: usize,
+    /// Of an `InlineBox`: whether its left and its right end are in this box. Else `[true, true]`.
+    pub ends: [bool; 2],
+    pub part: Option<TablePart>,
+    /// The borders of a cell with `border-collapse`, in place of those of its style.
+    pub borders: Option<Box<CellBorders>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TablePart {
+    Table,
+    Caption,
+    Group,
+    Row,
+    Cell,
+}
+
+/// Top, right, bottom, left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellBorders {
+    pub width: [f32; 4],
+    pub color: [Rgba; 4],
 }
 
 impl LayoutBox {
@@ -109,6 +130,9 @@ impl LayoutBox {
             level,
             trail: 0.0,
             trail_decorations: 0,
+            ends: [true; 2],
+            part: None,
+            borders: None,
         }
     }
 
@@ -309,8 +333,11 @@ fn box_type(
         Position::Absolute | Position::Fixed => Level::Positioned,
         _ if in_flex => Level::Block,
         _ if s.float != Float::None => Level::Float,
-        _ if matches!(s.display, Display::Block | Display::Flex) => Level::Block,
-        _ => Level::Inline,
+        _ => match s.display {
+            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable => Level::Inline,
+            // shortcut: the parts of a table are blocks; upgrade with its layout.
+            _ => Level::Block,
+        },
     };
     let kind = if doc.tag_name(id) == Some("img") {
         doc.get_attribute(id, "src")?;
@@ -577,8 +604,7 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
             gives && b.level != Level::Positioned && {
                 let s = style_of(styled, b.style);
                 let heights = [s.height, s.min_height, s.max_height];
-                let of_it = |l: &Length| matches!(l, Length::Percent(_));
-                passes || stretches || heights.iter().any(of_it)
+                passes || stretches || heights.iter().any(|l| l.has_percent())
             }
         });
         tree.memo[id.index()].reads_height = reads;

@@ -353,7 +353,7 @@ fn inherit() {
 
 #[test]
 fn hr_has_the_color_of_its_text() {
-    let hr = |css: &str| of("<hr>", css, "hr").border_color;
+    let hr = |css: &str| of("<hr>", css, "hr").border_color[0];
     assert_eq!(hr("body { color: lime }"), rgba(128, 128, 128, 255));
     assert_eq!(hr("hr { color: red }"), RED);
 }
