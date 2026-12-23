@@ -705,7 +705,7 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 - 의존: BREAK(`inline.rs`), INLINEBOX
 - 내용: 약속 23, `Anchor`와 `rise`(오늘 `inline.rs:3519-3782`의 식). `top`·`bottom`은 다른 것이 정한 줄 높이에 맞춘 뒤 줄을 늘린다
 - 테스트: `sup_raised_and_sub_lowered`, `img_vertical_align_middle_centered_on_x_height`, `vertical_align_top_and_bottom_align_to_line_box`, `raised_box_makes_line_taller`, `nested_inline_ancestor_shifts_accumulate`, `text_top_and_text_bottom`, `percentage_vertical_align_and_following_line_shift`, `inline_decoration_moves_with_vertical_align`
-- 확인: `G valign`(레퍼런스가 Chrome과 1~3px 다르다. Chrome을 따른다)
+- 확인: `G valign`(레퍼런스가 Chrome과 1~3px 다르다. Chrome을 따른다). Chrome의 `ex`는 정수 px로 반올림된다(14px에서 7.66이 아니라 8, TOOL2의 측정). `middle`도 그 값을 쓰는지 재고 시작한다
 
 **COLLAPSE** (약 450줄) — 붙은 테두리
 - 소유: `crates/layout/src/{table.rs,table/collapse.rs}`, `crates/layout/tests/table.rs`, `crates/paint/src/effects.rs`
@@ -803,11 +803,13 @@ R3-e의 파일 부분(약 250줄)까지 되면 문서 페이지가 온전히 보
 
 ### 6.2 페이지
 
-`8866dd1`과 Chrome의 차이는 모두 측정이다. 조건의 기본은 "다른 픽셀 0"이다.
+`8866dd1`과 Chrome의 차이는 모두 측정이다. 조건의 기본은 "다른 픽셀 0"이다. **실제 목록과 조건은 `tool/m2b-pages.txt`다.** 아래 표에 없는 것: `cut`, `kw`(낱말로 된 값), `sel2`, `mono13`(크기를 적지 않은 고정폭 글자의 13px), `clipsize`, `foster`, `cols`, `ua`, `glyphs`(글자의 모양, 레퍼런스의 그림), `fallback`과 `monofall`(대체 글꼴), 손으로 쓴 네 쪽. `wait:패키지`가 붙은 페이지는 이유만 알리고 세지 않으며, 통과하면 게이트가 실패한다. 그 패키지가 낱말을 지운다.
+
+**둥근 모서리의 한도는 48이 아니라 80이고 모서리의 영역 안에만 준다**: M2의 `radius`도 Chrome과 최대 73 다르다(측정). 검사하지 못하는 것: 한글과 한자의 줄바꿈, `<legend>`, 굵은 대체 글꼴.
 
 | 이름 | 보는 것 | 여는 패키지 | 레퍼런스와 Chrome | 조건 |
 |---|---|---|---|---|
-| `bside` | 한 변의 테두리, 변마다의 색 | STYLE2 | 폭을 적지 않은 `border-bottom-style: solid`에서 3px 다름 | 색이 만나는 대각선만 ≤ 60픽셀 |
+| `bside` | 한 변의 테두리, 변마다의 색 | STYLE2 | 폭을 적지 않은 `border-bottom-style: solid`에서 3px 다름 | ≤ 40픽셀(색이 만나는 대각선이 30이다) |
 | `sel` | 셀렉터 전부 | SELECT | 같음 | 0 |
 | `ws` | `white-space` 5종, 탭(뒤에 배경이 있는 `<b>`), `<pre>` | LINES, TREE | `<pre>` 뒤의 줄바꿈이 남아 20px 다름. `pre-wrap`의 줄 끝 공백 | 0 |
 | `spacing` | 자간, 대소문자, 들여쓰기 | FONT2 | 자간 뒤의 배경 폭이 조금 다름 | 0 |
@@ -819,14 +821,14 @@ R3-e의 파일 부분(약 250줄)까지 되면 문서 페이지가 온전히 보
 | `center` | `<center>`, `align` 안의 블록과 표 | TABLE | 블록과 표를 하나도 옮기지 않음 | 0 |
 | `table3` | 표 안의 표, 익명 상자, `inline-table` | TABLE | 같음 | 0 |
 | `table2` | 붙은 테두리, `table-layout: fixed` | COLLAPSE | 모서리 6픽셀 | ≤ 12픽셀 |
-| `over` | 자르기, 둥근 자르기, 문맥 | ORDER2 | 스크롤바를 그림 | 둥근 모서리만 ≤ 48 |
-| `rimg` | 둥근 이미지, 둥근 상자 안의 이미지 | ORDER2 | 모서리 205픽셀, 최대 40 | 둥근 모서리만 ≤ 48 |
+| `over` | 자르기, 둥근 자르기, 문맥 | ORDER2 | 스크롤바를 그림 | 둥근 모서리만 ≤ 80 |
+| `rimg` | 둥근 이미지, 둥근 상자 안의 이미지 | ORDER2 | 모서리 205픽셀, 최대 40 | 둥근 모서리만 ≤ 80 |
 | `zidx` | `z-index`, `visibility` | ORDER2 | 같음 | 0 |
-| `ibox` | 조각, 모서리, 투명도, `relative` | INLINEBOX | 줄 끝에서 잘린 쪽의 모서리도 둥글게 함 | 둥근 모서리만 ≤ 48 |
+| `ibox` | 조각, 모서리, 투명도, `relative` | INLINEBOX | 줄 끝에서 잘린 쪽의 모서리도 둥글게 함 | 둥근 모서리만 ≤ 80 |
 | `iblk` | 블록이 쪼갠 인라인 | INLINEBOX | 이미지 옆 56픽셀 | 0 |
 | `gen` | `::before`, `::after`, clearfix | PSEUDO | `content: " *"`의 앞 공백을 잃음 | 0 |
 | `valign` | 여덟 낱말과 길이 | VALIGN | 줄마다 1~3px 어긋남 | 0 |
-| `form` | 컨트롤의 상자 | FORM | 모양이 다름 | 테두리 상자의 자리만(1px까지) |
+| `form` | 컨트롤의 상자 | FORM | 모양이 다름 | 0. 체크 상자와 라디오는 칠한 픽셀의 수만 Chrome의 절반에서 두 배까지(`--control`) |
 | `brk` | 3.5절의 표 | BREAK | `-`에서 나누지 않음 | 0 |
 
 ### 6.3 시간과 메모리, 적대적인 입력

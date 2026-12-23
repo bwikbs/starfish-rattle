@@ -1,0 +1,17 @@
+<!DOCTYPE html><style>body{margin:8px;font:14px/20px "DejaVu Sans";color:transparent}
+p:first-child{background:red}
+p:nth-child(3n+2){background:green}
+p:last-of-type{background:blue}
+p[title]{width:140px}
+p[title^=a]{width:180px}
+h6+p{width:220px}
+h6~p.z{width:260px}
+p:not(.z):not([title]){height:9px}
+div:empty{height:8px;background:orange}
+p:hover,p.q{margin-left:20px}
+h6{margin:0}
+p:is(.z,.y){border:1px solid}
+:root{background:#fafafa;border-left:3px solid blue}
+a:link{display:block;height:5px;background:purple}
+p{margin:2px;height:6px;width:100px;background:#ccc}</style>
+<div><p><p title=b><p title=ab><p title=ba><h6></h6><p><p class=z><p class=q><p class=y><h6></h6></div><div><h6></h6><h6></h6><p><p></div><div></div><a href=x></a><a></a>

@@ -1,0 +1,19 @@
+<!DOCTYPE html><style>body{margin:8px;height:284px;font:14px/20px "DejaVu Sans";color:transparent}p{height:8px;margin:6px 0;background:red;width:50px}
+@media (max-width:500px){.a{background:green}}
+@media print{.b{width:9px}}
+@media screen and (min-width:300px){.b{background:green}}
+@media (min-width:900px),(orientation:landscape){.c{background:green}}
+@media (min-width:900px),(orientation:portrait){.c{width:9px}}
+@media not all and (width<200px){.d{background:green}}
+@media (hover:none) and (pointer:none){.e{background:green}}
+@media only screen and (300px<=width<=400px){.f{background:green}}
+@media (min-height:300px) and (max-height:300px){.g{background:green}}
+@media (prefers-color-scheme:dark){.h{width:9px}}
+@media (prefers-color-scheme:light) and (prefers-reduced-motion:no-preference){.h{background:green}}
+@media (min-width:20em){.i{background:green}}
+@media (width){@media (max-width:600px){.j{background:green}}}
+@media (unknown:1),screen{.k{background:green}}
+@media (max-width:100px) or (min-width:350px){.l{background:green}}
+@media not print{.m{background:green}}
+</style><style media=print>.a{width:9px}</style><style media="(min-width:200px)">.n{background:green}</style>
+<p class=a><p class=b><p class=c><p class=d><p class=e><p class=f><p class=g><p class=h><p class=i><p class=j><p class=k><p class=l><p class=m><p class=n>
