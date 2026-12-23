@@ -11,7 +11,7 @@ use crate::Cx;
 use crate::boxtree::{BoxId, BoxTree, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
+use crate::sizes::{Limits, cut, height_limits, width_limits};
 
 /// What the cells and the `<col>` of the columns of a track ask for, all together, as widths of
 /// border boxes.
@@ -81,8 +81,9 @@ struct Own {
 
 // Apart from what nests: a style takes a lot of stack.
 fn own_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Own {
-    let style = style_of(cx.styled, tree.get(id).style);
-    let d = edges(&style, 0.0).border_box();
+    let b = tree.get(id);
+    let style = style_of(cx.styled, b.style);
+    let d = b.edges(&style, 0.0).border_box();
     let limits = width_limits(&style, None, d.width);
     let percent = match style.width {
         Length::Percent(p) => Some(p),
@@ -239,7 +240,9 @@ fn ask_all(columns: &mut [Column], ask: &Ask, spacing: f32) {
     for (i, c) in columns.iter_mut().enumerate() {
         let rest = left;
         left -= each * c.n();
-        if c.is_fixed || c.percent.is_some() {
+        // Of two percentages the larger one counts, but not that of a cell over more columns.
+        let is_less = |own: f32| n == 1 && ask.percent.is_some_and(|p| p > own);
+        if c.is_fixed || c.percent.is_some_and(|own| !is_less(own)) {
             continue;
         }
         if let Some(p) = ask.percent {
@@ -299,11 +302,8 @@ fn spread_percent(columns: &mut [Column], percent: f32) {
 
 /// The least width of all columns.
 pub(super) fn least(columns: &[Column], is_fixed: bool) -> f32 {
-    let of = |c: &Column| match is_fixed {
-        true if c.percent.is_some() => 0.0,
-        true => c.max,
-        false => c.min,
-    };
+    // In a fixed layout `max` is 0 for a percentage, or the minimum of a `<col>`.
+    let of = |c: &Column| if is_fixed { c.max } else { c.min };
     columns.iter().map(of).sum()
 }
 
@@ -455,9 +455,11 @@ fn distribute(columns: &[Column], width: f32, grows_fixed: bool) -> Vec<f32> {
 
 /// A fixed layout: columns without a width share what the others leave. If there are none, the
 /// others grow, those with a percentage only if there are no others. These shrink, too, when all
-/// together take more than there is.
+/// together take more than there is: first to 100 % in all, and then by what they take.
 fn fixed_shares(columns: &[Column], width: f32) -> Vec<f32> {
-    let percent = |c: &Column| c.percent.map(|p| c.part_of(p, width) + c.around);
+    let sum: f32 = columns.iter().filter_map(|c| c.percent).sum();
+    let by = 100.0 / sum.max(100.0);
+    let percent = |c: &Column| c.percent.map(|p| c.part_of(p * by, width) + c.around);
     let is_fixed = |c: &Column| c.percent.is_none() && c.is_fixed;
     let is_open = |c: &Column| c.percent.is_none() && !c.is_fixed;
     let all_percents: f32 = columns.iter().filter_map(&percent).sum();
@@ -472,9 +474,16 @@ fn fixed_shares(columns: &[Column], width: f32) -> Vec<f32> {
     }
     if percents < all_percents {
         for (c, size) in columns.iter().zip(&mut out) {
-            *size = percent(c).unwrap_or(0.0);
+            *size = percent(c).map_or(0.0, |w| part(percents, w, all_percents));
         }
-        add_spare(columns, &mut out, percents - all_percents, |c| c.percent);
+        // What cutting left over is for those without a width, or else for the last of these.
+        let rest = percents - out.iter().sum::<f32>();
+        if has_open {
+            percents -= rest;
+        } else {
+            let last = columns.iter().rposition(|c| c.percent.is_some());
+            last.into_iter().for_each(|i| out[i] += rest);
+        }
     } else if all_percents > 0.0 {
         add_spare(columns, &mut out, percents, &percent);
     }

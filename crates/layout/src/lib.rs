@@ -141,6 +141,7 @@ pub fn layout<M: TextMeasurer>(
 mod tests {
     use super::*;
     use crate::block::{MeasureKey, Measured, Pass, measure};
+    use crate::intrinsic::content_widths;
     use starfish_css::parse_stylesheet;
     use starfish_html::parse;
     use starfish_style::style_tree;
@@ -1019,6 +1020,39 @@ mod tests {
                 (0, 5)
             );
         });
+    }
+
+    #[test]
+    fn borders_of_a_cell_take_the_place_of_those_of_its_style() {
+        let html = "<table id=a><tr><td><p>x</table>";
+        let css = "table{border-spacing:0} td{padding:0;border:9px solid}
+                   p{margin:0;width:20px;height:10px}";
+        for (width, want) in [
+            (None, (38.0, 28.0)),
+            (Some([1.0, 2.0, 3.0, 4.0]), (26.0, 14.0)),
+        ] {
+            on_a(html, css, |tree, a, cx| {
+                let mut boxes = tree.preorder().into_iter();
+                let cell = boxes.find(|c| tree.get(*c).part == Some(TablePart::Cell));
+                tree.get_mut(cell.unwrap()).borders = width.map(|width| {
+                    let black = starfish_style::ComputedStyle::initial().color;
+                    let color = [black; 4];
+                    Box::new(CellBorders { width, color })
+                });
+                let widths = content_widths(tree, a, None, cx);
+                let key = MeasureKey {
+                    pass: Pass::Measure,
+                    width: widths.min,
+                    cb_width: 300.0,
+                    cb_height: None,
+                };
+                let height = measure(tree, a, key, cx).height;
+                assert_eq!((widths.min, height), want);
+                let d = tree.get(cell.unwrap()).dimensions;
+                let left = width.map_or(9.0, |w| w[3]);
+                assert_eq!((d.border.left, d.content.width), (left, 20.0));
+            });
+        }
     }
 
     /// Each box of `tree` with a layout of its own was placed exactly once, and measured at most

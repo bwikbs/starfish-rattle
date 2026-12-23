@@ -262,7 +262,7 @@ fn style_size<M: TextMeasurer>(
 ) -> BoxSize {
     let b = tree.get(id);
     let style = style_of(cx.styled, b.style);
-    let mut d = edges(&style, cb_width);
+    let mut d = b.edges(&style, cb_width);
     let is_cell = b.part == Some(TablePart::Cell);
     if is_cell {
         d.margin = EdgeSizes::default();

@@ -176,7 +176,10 @@ fn grow(rows: &mut [Row], height: f32, spacing: f32, basis: Option<f32>, for_spa
             return give(&starts, spare, |_| 0.0, |i, more| rows[i].height += more);
         }
     }
-    let open = some(rows, |r| r.height > 0.0 && !r.is_fixed);
+    // A percentage is of nothing for a span, and then a height in px of the row does not count
+    // either (as in Chrome).
+    let is_fixed = |r: &Row| r.is_fixed && !(for_span && r.percent.is_some());
+    let open = some(rows, |r| r.height > 0.0 && !is_fixed(r));
     if !open.is_empty() {
         return give(
             &open,

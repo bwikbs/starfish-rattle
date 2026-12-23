@@ -11,7 +11,7 @@ use starfish_style::{
 };
 
 use crate::block::{MeasureKey, Measured};
-use crate::dimensions::Dimensions;
+use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::intrinsic::ContentWidths;
 use crate::sizes::edges;
 use crate::text::{collapse, is_letter, makes_a_line, transform};
@@ -145,6 +145,21 @@ impl LayoutBox {
             part: None,
             borders: None,
         }
+    }
+
+    /// `edges` of its style, but a cell with `borders` has these.
+    pub(crate) fn edges(&self, style: &ComputedStyle, cb_width: f32) -> Dimensions {
+        let mut d = edges(style, cb_width);
+        if let Some(CellBorders { width, .. }) = self.borders.as_deref() {
+            let [top, right, bottom, left] = *width;
+            d.border = EdgeSizes {
+                top,
+                right,
+                bottom,
+                left,
+            };
+        }
+        d
     }
 
     /// True if this box participates in inline flow.

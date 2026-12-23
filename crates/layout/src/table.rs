@@ -102,6 +102,12 @@ fn spacing_of(columns: &[Column], spacing: f32) -> f32 {
     }
 }
 
+/// How much height the captions take, once they are laid out.
+pub(crate) fn captions_height(tree: &BoxTree, id: BoxId) -> f32 {
+    let of = |c: &BoxId| tree.get(*c).dimensions.margin_box().height;
+    captions(tree, id).iter().map(of).sum()
+}
+
 fn captions(tree: &BoxTree, id: BoxId) -> Vec<BoxId> {
     let is_caption = |c: &BoxId| tree.get(*c).part == Some(TablePart::Caption);
     let children = tree.get(id).children.iter();
@@ -456,8 +462,9 @@ fn slot_of<M: TextMeasurer>(
     cb_width: f32,
     cx: &Cx<M>,
 ) -> (Slot, Option<f32>) {
-    let style = style_of(cx.styled, tree.get(id).style);
-    let d = edges(&style, cb_width);
+    let b = tree.get(id);
+    let style = style_of(cx.styled, b.style);
+    let d = b.edges(&style, cb_width);
     let (above, below) = (
         d.border.top + d.padding.top,
         d.padding.bottom + d.border.bottom,

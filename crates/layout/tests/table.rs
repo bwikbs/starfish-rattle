@@ -1174,3 +1174,87 @@ fn tables_narrower_than_their_columns_as_in_chrome() {
 "##,
     );
 }
+
+#[test]
+fn tables_in_flex_containers_as_in_chrome() {
+    check(
+        r##"
+<div @ style="display:flex"><table @ style="flex:1"><tr><td>[30,18]</table><div @ style="flex:1">[30,18]</div></div>
+  0,0,400,24 0,0,200,24 200,0,200,24
+<div @ style="display:flex"><table @ style="flex-grow:1;width:10px"><tr><td>[201,18]</table><div @ style="flex:1">[30,18]</div></div>
+  0,0,400,24 0,0,207,24 207,0,193,24
+<div @ style="display:flex;flex-direction:column"><table @ style="height:20px"><tr><td>[30,18]<tr><td>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,64 0,0,400,46 0,46,400,18
+<div @ style="display:flex;flex-direction:column;height:30px"><table @ style="height:20px;min-height:0;max-height:9px"><tr><td>[30,18]<tr><td>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,30 0,0,400,46 0,46,400,18
+<div @ style="display:flex;flex-direction:column"><table @ style="height:100px"><caption @>[5,9]</caption><tr><td @>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,127 0,9,400,100 0,0,400,9 2,11,396,96 0,109,400,18
+<div @ style="display:flex;flex-direction:column;height:200px"><table @ style="flex:1 1 5px"><caption @>[5,9]</caption><tr><td @>[30,18]</table><div @ style="flex:3">[30,18]</div></div>
+  0,0,400,200 0,9,400,51.5 0,0,400,9 2,11,396,47.5 0,60.5,400,139.5
+<div @ style="display:flex;flex-direction:column;height:200px"><table @ style="flex:1;max-height:60px"><caption @>[5,9]</caption><tr><td @>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,200 0,9,400,51 0,0,400,9 2,11,396,47 0,60,400,18
+<div @ style="display:flex;flex-direction:column;height:100px"><table @ style="min-height:60px"><caption @>[5,9]</caption><tr><td @>[30,18]</table><div @ style="flex:none">[30,90]</div></div>
+  0,0,400,100 0,9,400,51 0,0,400,9 2,11,396,47 0,60,400,90
+<div @ style="display:flex;flex-direction:column"><table @ style="flex:1;height:70px"><tr><td @>[30,18]</table></div>
+  0,0,400,24 0,0,400,24 2,2,396,20
+<div @ style="display:flex;flex-direction:column"><table @ style="max-height:9px"><tr><td @>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,42 0,0,400,24 2,2,396,20 0,24,400,18
+<div @ style="display:flex;height:20px"><table @><tr><td @>[30,18]<tr><td>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,20 0,0,36,46 2,2,32,20 36,0,30,20
+<div @ style="display:flex;flex-direction:column;align-items:center"><table @><tr><td @ style="width:30%">[30,18]<td @>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,42 143.671875,0,112.65625,24 145.671875,2,32,20 179.671875,2,74.65625,20 185,24,30,18
+<div @ style="display:flex"><table @><tr><td @ style="width:30%">[30,18]<td @>[30,18]</table><div @>[30,18]</div></div>
+  0,0,400,24 0,0,70,24 2,2,32,20 36,2,32,20 70,0,30,24
+"##,
+    );
+}
+
+#[test]
+fn percentages_and_boxes_as_in_chrome() {
+    check(
+        r##"
+<table @ style="width:200px"><tr><td @ style="width:20%">[5,5]<td @>[5,5]<tr><td style="width:60%">[5,5]<td>[5,5]</table>
+  0,0,200,20 2,2,116.390625,7 120.390625,2,77.609375,7
+<table @ style="width:200px"><tr><td @ style="width:60%">[5,5]<td @>[5,5]<tr><td style="width:20%">[5,5]<td>[5,5]</table>
+  0,0,200,20 2,2,116.390625,7 120.390625,2,77.609375,7
+<table @ style="table-layout:fixed;width:200px"><tr><td @ style="box-sizing:border-box;width:50%;padding:0 7px">[5,5]<td @>[5,5]</table>
+  0,0,200,11 2,2,97,7 101,2,97,7
+<table @ style="table-layout:fixed;width:200px"><tr><td @ style="box-sizing:border-box;width:50px;padding:0 7px">[5,5]<td @>[5,5]</table>
+  0,0,200,11 2,2,50,7 54,2,144,7
+<table @ style="table-layout:fixed;width:9px"><tr><td @ style="width:80%">[50,5]<td @ style="width:20px">[5,5]</table>
+  0,0,28,11 2,2,0,7 4,2,22,7
+<table @ style="table-layout:fixed;width:9px"><col style="width:50%;min-width:80px"><tr><td @>[5,5]<td @ style="width:20px">[5,5]</table>
+  0,0,108,11 2,2,80,7 84,2,22,7
+<table @ style="table-layout:fixed;width:200px"><tr><td @ style="width:70%;padding:0 20px">[5,5]<td @ style="width:70%">[5,5]<td @ style="width:30px">[5,5]</table>
+  0,0,200,11 2,2,92.984375,7 96.984375,2,67.015625,7 166,2,32,7
+<table @ style="table-layout:fixed;width:200px"><tr><td @ style="width:90%;padding:0 20px">[5,5]<td @ style="width:90%">[5,5]</table>
+  0,0,200,11 2,2,112.609375,7 116.609375,2,81.390625,7
+<table @ style="table-layout:fixed;width:200px"><col width="20%"><col><tr><td @ style="width:50%;padding:0 7px">[5,5]<td @>[5,5]</table>
+  0,0,200,11 2,2,111,7 115,2,83,7
+<table @ style="table-layout:fixed;width:200px"><col width="50%"><col><tr><td @ style="width:20%">[5,5]<td @>[5,5]</table>
+  0,0,200,11 2,2,97,7 101,2,97,7
+<table @ style="table-layout:fixed;width:300px"><col width="10%"><col width="5%"><col><tr><td @ colspan=2 style="width:60%">[5,5]<td @>[5,5]<tr><td @>[5,5]</table>
+  0,0,300,20 2,2,45.78125,7 49.78125,2,248.21875,7 2,11,29.1875,7
+"##,
+    );
+}
+
+#[test]
+fn spans_and_percentages_of_heights_as_in_chrome() {
+    check(
+        r##"
+<table @ style="height:106px"><tr><td @ style="height:20%">[5,5]<td style="height:60%">[5,5]<tr><td @>[5,5]</table>
+  0,0,20,106 2,2,7,61.1875 2,65.1875,7,38.8125
+<table @ style="height:106px"><tr><td @ style="height:60%">[5,5]<td style="height:20%">[5,5]<tr><td @>[5,5]</table>
+  0,0,20,106 2,2,7,61.1875 2,65.1875,7,38.8125
+<table @><tr><td @ rowspan=2>[5,100]<td @>[5,5]<tr><td @>[5,5]<td @ rowspan=2>[5,60]<tr><td @>[5,5]</table>
+  0,0,29,115 2,2,7,102 11,2,7,7 11,11,7,93 20,11,7,102 2,106,7,7
+<table @><tr style="height:20%"><td @ rowspan=2>[5,80]<td @>[5,20]<tr><td @>[5,40]</table>
+  0,0,20,86 2,2,7,82 11,2,7,27.5 11,31.5,7,52.5
+<table @><tr><td @ rowspan=2>[5,80]<td @>[5,2]<tr style="height:40px"><td @ style="height:30%">[5,20]</table>
+  0,0,20,86 2,2,7,82 11,2,7,7.265625 11,11.265625,7,72.734375
+<table @><tr><td @ rowspan=2>[5,80]<td @>[5,2]<tr style="height:40px"><td @>[5,20]</table>
+  0,0,20,86 2,2,7,82 11,2,7,40 11,44,7,40
+"##,
+    );
+}
