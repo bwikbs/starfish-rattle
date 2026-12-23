@@ -7,12 +7,14 @@
 
 use std::ops::Range;
 
-use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow};
+use starfish_style::{
+    AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow,
+};
 
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
 use crate::block::{Content, Given, MeasureKey, Pass, layout_block, measure};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, clips, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, style_of};
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
@@ -20,6 +22,7 @@ use crate::replaced::{other_side, replaced_size};
 use crate::sizes::{
     Limits, cut, edges, gap, height_limits, nearest, resolve_if_known, width_limits,
 };
+use crate::table::{captions_height, table_widths};
 
 const X: usize = 0;
 const Y: usize = 1;
@@ -303,6 +306,14 @@ impl Flex {
     fn find_base<M: TextMeasurer>(&mut self, tree: &mut BoxTree, i: usize, cx: &Cx<M>) {
         let fills = self.stretched(i);
         let it = &mut self.items[i];
+        let is_table = tree.get(it.id).part == Some(TablePart::Table);
+        if is_table {
+            // It is no narrower than its columns.
+            let least = content_widths(tree, it.id, None, cx).min;
+            let widths = &mut it.limits[X];
+            (widths.min, widths.max) = (widths.min.max(least), widths.max.max(least));
+            widths.size = widths.size.map(|w| w.max(least));
+        }
         if let Some(cross) = fills {
             it.size[self.cross] = cross;
         }
@@ -323,7 +334,13 @@ impl Flex {
                 let limits = it.limits[X];
                 let own = limits.size.unwrap_or_else(|| {
                     let height = inner_height(tree, it, None, self.known[Y]);
-                    content_widths(tree, it.id, height, cx).fit(self.size[X] - it.edges[X])
+                    let widths = if is_table {
+                        // Percentages of its columns count here, other than in a row.
+                        table_widths(tree, it.id, false, cx)
+                    } else {
+                        content_widths(tree, it.id, height, cx)
+                    };
+                    widths.fit(self.size[X] - it.edges[X])
                 });
                 it.size[X] = limits.clamp(own);
             }
@@ -343,6 +360,15 @@ impl Flex {
             };
             let measured = measure(tree, it.id, key, cx);
             (it.content_height, it.first) = (measured.height, measured.first);
+            if is_table {
+                // It is no lower than its rows. Its captions come on top of its height, but not of
+                // the limits of that (as in Chrome).
+                let least = measured.height;
+                let heights = &mut it.limits[Y];
+                (heights.min, heights.max) = (heights.min.max(least), heights.max.max(least));
+                heights.size = heights.size.map(|h| h.max(least));
+                it.basis = it.basis.map(|b| b + captions_height(tree, it.id));
+            }
             (measured.height, measured.height)
         };
         let limits = it.limits[self.main];
@@ -527,6 +553,7 @@ impl Flex {
 
     fn place<M: TextMeasurer>(&mut self, tree: &mut BoxTree, id: BoxId, i: usize, cx: &Cx<M>) {
         let it = &mut self.items[i];
+        let is_table = tree.get(it.id).part == Some(TablePart::Table);
         let mut cb = tree.get(id).dimensions;
         cb.content.x += it.at[X];
         cb.content.height = it.at[Y];
@@ -537,6 +564,7 @@ impl Flex {
             // container or a base size that is (§9.8). Else only a flex container gets it, if it is
             // to share out another height than it has by itself.
             it.image.is_some()
+                || is_table
                 || self.known[Y].is_some()
                 || it.basis.is_some()
                 || (is_flex(tree, it.id, cx.styled) && (it.size[Y] - it.alone()).abs() > EPSILON)
@@ -549,7 +577,10 @@ impl Flex {
         };
         let laid = layout_block(tree, it.id, cb, given, &mut FloatContext::default(), cx);
         it.first = laid.first;
-        tree.get_mut(it.id).dimensions.content.height = it.size[Y];
+        // A table has heeded it, but stays as high as its rows.
+        if !is_table {
+            tree.get_mut(it.id).dimensions.content.height = it.size[Y];
+        }
         move_relative(tree, it.id, cb.content.width, self.known[Y], cx.styled);
     }
 
