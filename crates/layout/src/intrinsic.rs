@@ -1,10 +1,13 @@
 // Ported from starfish-rs crates/layout/src/intrinsic.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! The widths of a box's content.
 
+use starfish_style::{Clear, FlexWrap, Float};
+
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxTree};
-use crate::inline::inline_widths;
+use crate::boxtree::{BoxId, BoxTree, Level, is_flex, own_context, style_of};
+use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
+use crate::sizes::{edges, resolve_if_known};
 
 /// The min-content and max-content width of the content box (CSS Sizing 3 §5.1). `min <= max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,20 +24,168 @@ impl ContentWidths {
 }
 
 /// The widths of the content of `id`, whatever its own `width`. Lays nothing out: it reads the tree
-/// as it was built and leaves the result in `Memo::widths`.
-// shortcut: all content is as wide as there is room; the package FIT measures it.
+/// as it was built and leaves the result in `Memo::widths`. An image has no content here: its size
+/// is that of `replaced_size`.
+/// Recursion depth is that of the box tree.
 pub(crate) fn content_widths<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
     cx: &Cx<M>,
 ) -> ContentWidths {
-    let (min, max) = inline_widths(tree, id, cx);
-    ContentWidths { min, max }
+    if let Some(known) = tree.memo[id.index()].widths {
+        return known;
+    }
+    let is_inline = |c: &BoxId| tree.get(*c).is_inline_level();
+    let (min, max) = if is_flex(tree, id, cx.styled) {
+        flex_widths(tree, id, cx)
+    } else if tree.get(id).children.iter().any(is_inline) {
+        inline_widths(tree, id, cx)
+    } else {
+        block_widths(tree, id, cx)
+    };
+    let widths = ContentWidths {
+        min,
+        max: max.max(min),
+    };
+    tree.memo[id.index()].widths = Some(widths);
+    widths
+}
+
+/// The `(min, max)` widths of children that are blocks and floats: the widest one, but in `max`
+/// floats in a row are beside each other, and beside a box after them that keeps clear of them.
+/// starfish-rs takes the widest of these, too, and then has no room for them.
+fn block_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> (f32, f32) {
+    let (mut min, mut max) = (0.0f32, 0.0f32);
+    // The floats of the row so far, on the left and on the right.
+    let mut row = [0.0f32; 2];
+    for i in 0..tree.get(id).children.len() {
+        let child = tree.get(id).children[i];
+        if tree.get(child).level == Level::Positioned {
+            continue;
+        }
+        let side = side_of(tree, child, cx);
+        let (narrow, wide) = outer_widths(tree, child, cx);
+        min = min.max(narrow);
+        if matches!(side.clear, Clear::Left | Clear::Both) {
+            row[0] = 0.0;
+        }
+        if matches!(side.clear, Clear::Right | Clear::Both) {
+            row[1] = 0.0;
+        }
+        if tree.get(child).level == Level::Float {
+            // What a negative margin takes to the outside takes nothing from the others.
+            row[usize::from(side.float == Float::Right)] += wide.max(0.0);
+            max = max.max(row[0] + row[1]);
+            continue;
+        }
+        let mut beside = 0.0;
+        if own_context(tree, child, cx.styled) {
+            // Its margins can be under the floats.
+            let left = (row[0] - side.margins[0].max(0.0)).max(0.0);
+            beside = left + (row[1] - side.margins[1].max(0.0)).max(0.0);
+        }
+        max = max.max(wide + beside);
+        row = [0.0; 2];
+    }
+    (min, max)
+}
+
+struct Side {
+    float: Float,
+    clear: Clear,
+    /// Left and right, percentages and `auto` as 0.
+    margins: [f32; 2],
+}
+
+// Apart from what nests: a style takes a lot of stack.
+fn side_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Side {
+    let style = style_of(cx.styled, tree.get(id).style);
+    let margin = edges(&style, 0.0).margin;
+    Side {
+        float: style.float,
+        clear: style.clear,
+        margins: [margin.left, margin.right],
+    }
+}
+
+/// The `(min, max)` widths of the items of a flex container: in a row their sum with the gaps, but
+/// for `min` only if they cannot wrap, and else the widest one.
+fn flex_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> (f32, f32) {
+    let (in_row, wraps, gap) = flex_row(tree, id, cx);
+    let (mut min, mut max) = (0.0f32, 0.0f32);
+    let mut gap_before = 0.0;
+    for i in 0..tree.get(id).children.len() {
+        let child = tree.get(id).children[i];
+        if tree.get(child).level == Level::Positioned {
+            continue;
+        }
+        let (narrow, wide) = outer_widths(tree, child, cx);
+        if in_row && !wraps {
+            min += gap_before + narrow;
+        } else {
+            min = min.max(narrow);
+        }
+        if in_row {
+            max += gap_before + wide;
+        } else {
+            max = max.max(wide);
+        }
+        gap_before = gap;
+    }
+    (min, max)
+}
+
+/// Whether the items are in a row, whether they wrap, and the gap between two of them.
+fn flex_row<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> (bool, bool, f32) {
+    let style = style_of(cx.styled, tree.get(id).style);
+    (
+        style.flex_direction.is_row(),
+        style.flex_wrap == FlexWrap::Wrap,
+        resolve_if_known(style.column_gap, None).unwrap_or(0.0),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxtree::build_box_tree;
+    use crate::{DefaultMeasurer, ImageSizes, Viewport};
+
+    #[test]
+    fn each_box_is_read_once_and_none_is_changed() {
+        let html = "a<b>b <i>c</i></b><u>d<p>e</p><s>f</s></u><q>g</q>".repeat(3);
+        let doc = starfish_html::parse(&html);
+        let css = "b{float:left} i{display:inline-block} u{display:flex} s{position:absolute} \
+            q{display:block;width:10px}";
+        let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
+        let mut tree = build_box_tree(&doc, &styled, doc.children(doc.root())[0]);
+        let cx = Cx {
+            doc: &doc,
+            styled: &styled,
+            images: &ImageSizes::new(),
+            viewport: Viewport::from_width(100.0),
+            m: &DefaultMeasurer,
+        };
+        let boxes = |tree: &BoxTree| {
+            let of = |b: BoxId| format!("{b:?} {:?}", tree.get(b));
+            tree.preorder().into_iter().map(of).collect::<Vec<_>>()
+        };
+        let before = boxes(&tree);
+        let root = tree.root();
+        let widths = content_widths(&mut tree, root, &cx);
+        assert_eq!(boxes(&tree), before);
+        // It keeps what it has found of all that holds others,
+        for id in tree.preorder() {
+            let b = tree.get(id);
+            let tag = doc.tag_name(b.style.node());
+            if matches!(tag, Some("b" | "i" | "u" | "p")) && b.text.is_none() {
+                assert!(tree.memo[id.index()].widths.is_some(), "{b:?}");
+            }
+        }
+        // and does not look again.
+        tree.get_mut(root).children.clear();
+        assert_eq!(content_widths(&mut tree, root, &cx), widths);
+    }
 
     #[test]
     fn fit_is_between_the_two() {
