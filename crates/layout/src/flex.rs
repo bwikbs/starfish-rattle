@@ -7,12 +7,14 @@
 
 use std::ops::Range;
 
-use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow};
+use starfish_style::{
+    AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow,
+};
 
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
 use crate::block::{Content, Given, MeasureKey, Pass, layout_block, measure};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, clips, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, style_of};
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
@@ -303,6 +305,16 @@ impl Flex {
     fn find_base<M: TextMeasurer>(&mut self, tree: &mut BoxTree, i: usize, cx: &Cx<M>) {
         let fills = self.stretched(i);
         let it = &mut self.items[i];
+        if tree.get(it.id).part == Some(TablePart::Table) {
+            // It is no narrower than its columns.
+            let least = content_widths(tree, it.id, None, cx).min;
+            let widths = &mut it.limits[X];
+            (widths.min, widths.max) = (widths.min.max(least), widths.max.max(least));
+            widths.size = widths.size.map(|w| w.max(least));
+            if self.main == X {
+                it.basis = it.basis.map(|b| b.max(least));
+            }
+        }
         if let Some(cross) = fills {
             it.size[self.cross] = cross;
         }

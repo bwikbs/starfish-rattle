@@ -1155,3 +1155,22 @@ fn columns_without_rows_as_in_chrome() {
 "##,
     );
 }
+
+#[test]
+fn tables_narrower_than_their_columns_as_in_chrome() {
+    // What is around them has room for the columns.
+    check(
+        r##"
+<div @ style="display:flex"><table @ style="width:9px"><tr><td @>[44,18]<td @>[20,30]</table><div @>[9,9]</div></div>
+  0,0,400,36 0,0,74,36 2,2,46,32 50,2,22,32 74,0,9,36
+<div @ style="display:flex;width:50px"><table @ style="max-width:9px"><tr><td @>[44,18]</table><div @ style="flex:1">[9,9]</div></div>
+  0,0,50,24 0,0,50,24 2,2,46,20 50,0,9,24
+<div @ style="display:flex;flex-direction:column;align-items:flex-start"><table @ style="width:9px"><tr><td @>[44,18]</table></div>
+  0,0,400,24 0,0,50,24 2,2,46,20
+<div @ style="float:left"><table @ style="width:9px"><tr><td @>[44,18]</table></div>
+  0,0,50,24 0,0,50,24 2,2,46,20
+<table @><tr><td @><table @ style="width:9px"><tr><td @>[44,18]</table></table>
+  0,0,56,30 2,2,52,26 3,3,50,24 5,5,46,20
+"##,
+    );
+}

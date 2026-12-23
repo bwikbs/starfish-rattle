@@ -42,6 +42,10 @@ pub(crate) fn content_widths<M: TextMeasurer>(
     {
         return known;
     }
+    #[cfg(test)]
+    {
+        tree.memo[id.index()].finds += 1;
+    }
     let was = std::mem::replace(&mut tree.in_sized, in_sized);
     let widths = find_widths(tree, id, key.0, cx);
     tree.in_sized = was;

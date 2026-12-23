@@ -1122,6 +1122,33 @@ mod tests {
     }
 
     #[test]
+    fn widths_of_nested_tables_are_found_a_few_times() {
+        // A table that is too narrow for its columns asks for them from flex and shrink-to-fit
+        // boxes, too. More depth must not mean more questions for each box.
+        let css = "f{display:flex} c{display:flex;flex-direction:column} b{display:inline-block}
+                   i{float:left} table{width:9px;height:50%} img{height:50%}";
+        let most = |around: &str, inside: &str, depth: usize| {
+            let html = around.repeat(depth) + inside;
+            let (doc, t) = build(&html, css);
+            let tree = layout(&doc, &t, 300.0, &DefaultMeasurer);
+            assert_placed_once(&tree);
+            tree.memo.iter().map(|m| m.finds).max().unwrap()
+        };
+        for around in [
+            "<f><table><tr><td>x",
+            "<c><table><tr><td>x",
+            "<f><b><table><tr><td>x",
+            "<c><i><table><tr><td>x",
+            "<i><table><tr><td>x<f><table><tr><td>",
+            "<b><table style='max-width:5px'><tr><td style='height:9px'>",
+        ] {
+            let few = most(around, "xy<img>", 6);
+            assert_eq!(most(around, "xy<img>", 24), few, "{around}");
+            assert!(few <= 4, "{around} {few:?}");
+        }
+    }
+
+    #[test]
     fn relative_shifts_paint_only_sibling_reserved() {
         let html = "<html><body><div id='a'>x</div><div id='b'>y</div></body></html>";
         let css = "body{margin:0} #a{height:30px;margin:0} #b{height:10px;margin:0}";

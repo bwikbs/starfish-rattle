@@ -181,6 +181,9 @@ pub(crate) struct Memo {
     /// How often it was placed, and measured.
     #[cfg(test)]
     pub visits: (u32, u32),
+    /// How often its `widths` were found.
+    #[cfg(test)]
+    pub finds: u32,
 }
 
 impl Memo {
