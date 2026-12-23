@@ -391,8 +391,12 @@ impl TreeBuilder {
     /// closes first, so the new one becomes its sibling. The closed one's end
     /// tag then closes nothing, or an outer element of the same name.
     fn insert_element(&mut self, name: &str, attrs: Vec<Attr>) -> NodeId {
-        while self.depth() >= MAX_DEPTH {
-            self.open.pop();
+        if self.depth() >= MAX_DEPTH {
+            while self.depth() >= MAX_DEPTH {
+                self.open.pop();
+            }
+            // A part of a table can be among them.
+            self.find_table_part();
         }
         let el = self.doc.create_element(name);
         self.add_attrs(el, attrs);

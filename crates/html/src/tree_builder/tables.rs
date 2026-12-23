@@ -48,37 +48,35 @@ impl TreeBuilder {
         if !self.tables.any {
             return;
         }
-        for i in self.html_from_the_top() {
-            let part = match self.doc.tag_name(self.open[i]) {
-                Some("table") => Part::Table,
-                Some("colgroup") => Part::Columns,
-                Some("tbody" | "tfoot" | "thead") => Part::Body,
-                Some("tr") => Part::Row,
-                Some("caption") => Part::Caption,
-                Some("td" | "th") => Part::Td,
-                Some("template") => Part::Template,
-                _ => continue,
-            };
-            self.tables.part = part;
-            return;
-        }
+        let part = |tag: &str| match tag {
+            "table" => Part::Table,
+            "colgroup" => Part::Columns,
+            "tbody" | "tfoot" | "thead" => Part::Body,
+            "tr" => Part::Row,
+            "caption" => Part::Caption,
+            "td" | "th" => Part::Td,
+            "template" => Part::Template,
+            _ => Part::None,
+        };
+        let found = self.find_html(|tag: &str| part(tag) != Part::None);
+        let tag = found.and_then(|i| self.doc.tag_name(self.open[i]));
+        self.tables.part = tag.map_or(Part::None, part);
     }
 
-    /// Where in `open` there are elements of HTML, the innermost first. An element of SVG is another
-    /// one than that of HTML with its name.
-    fn html_from_the_top(&self) -> Vec<usize> {
-        let mut found = Vec::new();
+    /// The innermost open element of HTML that is `wanted`. An element of SVG is another one than
+    /// that of HTML with its name.
+    fn find_html(&self, wanted: impl Fn(&str) -> bool) -> Option<usize> {
         let mut in_svg = self.in_svg(&self.open);
         for (i, &n) in self.open.iter().enumerate().rev() {
-            let tag = self.doc.tag_name(n);
-            in_svg |= tag.is_some_and(holds_html_in_svg) && self.in_svg(&self.open[..i]);
+            let tag = self.doc.tag_name(n).unwrap_or("");
+            in_svg |= holds_html_in_svg(tag) && self.in_svg(&self.open[..i]);
             if in_svg {
-                in_svg = tag != Some("svg");
-            } else {
-                found.push(i);
+                in_svg = tag != "svg";
+            } else if wanted(tag) {
+                return Some(i);
             }
         }
-        found
+        None
     }
 
     pub(super) fn in_body_or_table(&mut self, token: Token) {
@@ -153,10 +151,9 @@ impl TreeBuilder {
         if self.doc.tag_name(table) == Some("template") {
             return (table, None);
         }
-        match self.doc.parent(table) {
-            Some(above) => (above, Some(table)),
-            None => (self.open[i.saturating_sub(1)], None),
-        }
+        self.doc
+            .parent(table)
+            .map_or((parent, None), |above| (above, Some(table)))
     }
 
     /// The token again, after the open elements have changed.
@@ -167,29 +164,33 @@ impl TreeBuilder {
     }
 
     fn in_table_scope(&self, names: &[&str]) -> bool {
-        for i in self.html_from_the_top() {
-            match self.doc.tag_name(self.open[i]) {
-                Some(tag) if names.contains(&tag) => return true,
-                Some("html" | "table" | "template") => return false,
-                _ => {}
-            }
-        }
-        false
+        let found =
+            self.find_html(|tag: &str| names.contains(&tag) || is_boundary(tag) || tag == "table");
+        let tag = found.and_then(|i| self.doc.tag_name(self.open[i]));
+        tag.is_some_and(|tag| names.contains(&tag))
     }
 
     /// Close what is open inside the innermost of these.
     fn back_to(&mut self, names: &[&str]) {
-        for i in self.html_from_the_top() {
-            let tag = self.doc.tag_name(self.open[i]).unwrap_or("html");
-            if names.contains(&tag) || matches!(tag, "html" | "template") {
-                return self.open.truncate(i + 1);
-            }
+        if let Some(i) = self.find_html(|tag: &str| names.contains(&tag) || is_boundary(tag)) {
+            self.open.truncate(i + 1);
+        }
+    }
+
+    /// Close the innermost of these, with what is open in it.
+    fn close(&mut self, names: &[&str]) {
+        self.back_to(names);
+        if self
+            .doc
+            .tag_name(self.current())
+            .is_some_and(|tag| names.contains(&tag))
+        {
+            self.open.pop();
         }
     }
 
     fn close_cell(&mut self) {
-        self.back_to(&["td", "th"]);
-        self.open.pop();
+        self.close(&["td", "th"]);
     }
 
     fn in_table(&mut self, token: Token) -> Option<Token> {
@@ -284,15 +285,13 @@ impl TreeBuilder {
             }
             Token::EndTag { ref name } if BODIES.contains(&name.as_str()) => {
                 if self.in_table_scope(&[name.as_str()]) {
-                    self.back_to(BODIES);
-                    self.open.pop();
+                    self.close(BODIES);
                 }
                 None
             }
             Token::EndTag { ref name } if name == "tr" => None,
             token if ends_part(&token) => {
-                self.back_to(BODIES);
-                self.open.pop();
+                self.close(BODIES);
                 self.again(token)
             }
             token => self.in_table(token),
@@ -312,8 +311,7 @@ impl TreeBuilder {
                 None
             }
             token if ends_row(&token) => {
-                self.back_to(&["tr"]);
-                self.open.pop();
+                self.close(&["tr"]);
                 if matches!(&token, Token::EndTag { name } if name == "tr") {
                     return None;
                 }
@@ -332,7 +330,6 @@ impl TreeBuilder {
                     }
                     None
                 }
-                "body" | "caption" | "col" | "colgroup" | "html" => None,
                 "table" | "tbody" | "tfoot" | "thead" | "tr" => {
                     if !self.in_table_scope(&[name.as_str()]) {
                         return None;
@@ -417,6 +414,11 @@ impl TreeBuilder {
             other => Some(other),
         }
     }
+}
+
+/// What no part of a table is looked for outside of.
+fn is_boundary(tag: &str) -> bool {
+    matches!(tag, "html" | "template")
 }
 
 /// The parts of a table, which end a cell or a caption.

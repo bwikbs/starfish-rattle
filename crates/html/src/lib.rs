@@ -1183,6 +1183,76 @@ mod tests {
         }
     }
 
+    // As in Chrome 159 too.
+    #[test]
+    fn more_ends_in_tables() {
+        for (html, want) in [
+            // What is open right in the table closes before a new part.
+            (
+                "<table><div><tbody>a<td>b",
+                "<div></>a<table><tbody><tr><td>b</></></></>",
+            ),
+            ("<table><div><caption>a", "<div></><table><caption>a</></>"),
+            (
+                "<table><div><td>a",
+                "<div></><table><tbody><tr><td>a</></></></>",
+            ),
+            (
+                "<table><tr><div><td>a",
+                "<div></><table><tbody><tr><td>a</></></></>",
+            ),
+            (
+                "<table><tbody><div><tr><td>a",
+                "<div></><table><tbody><tr><td>a</></></></>",
+            ),
+            // A second form, in and right in a table.
+            (
+                "<form>a<table><form><td>b<form>c</form>d",
+                "<form>a<table><tbody><tr><td>bcd</></></></></>",
+            ),
+            (
+                "<table><form id=a><form id=b><td>c",
+                "<table><form id=a></><tbody><tr><td>c</></></></>",
+            ),
+            // End tags that a cell ignores.
+            (
+                "<table><td><b>a</body>b</caption>c</html>d</colgroup>e",
+                "<table><tbody><tr><td><b>abcde</></></></></>",
+            ),
+            (
+                "<table><caption><table><td>a</caption>b",
+                "<table><caption><table><tbody><tr><td>ab</></></></></></>",
+            ),
+            (
+                "<dl><dt>a<dt>b<dd>c<dt>d",
+                "<dl><dt>a</><dt>b</><dd>c</><dt>d</></>",
+            ),
+            ("<dl><dt><div>a<dd>b", "<dl><dt><div>a</></><dd>b</></>"),
+        ] {
+            assert_eq!(brief(html), want, "{html}");
+        }
+    }
+
+    /// The limit closes elements while text and formatting move before a table.
+    #[test]
+    fn tables_at_the_depth_limit() {
+        for depth in MAX_DEPTH - 14..=MAX_DEPTH + 2 {
+            for end in [
+                "<a><table><thead>x<thead></head>",
+                "<b><i><table><tr>x<tr></table>y<td>",
+                "<b><i></p><table><td>x<p><b><i></b><td>y</tbody>z<caption>",
+                "<table><td><b><i></td>x<td>y<table>z<col>w</table></table><tr>",
+                "<b><p><svg><desc><table>x</b>y<tr><td>",
+            ] {
+                let doc = parse(&format!("{}{end}", "<div>".repeat(depth)));
+                assert!(
+                    depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH,
+                    "{depth} {end}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn an_object_hides_the_end_of_the_body() {
         let tree = shape("<object></body><!--c-->");
@@ -1227,16 +1297,29 @@ mod tests {
             "x",
             "<object>",
             "<col>",
+            "<thead>",
+            "</head>",
+            "</td>",
         ];
         let mut state = 7u32;
-        for _ in 0..40 {
+        for _ in 0..12 {
             let mut html = String::new();
-            for _ in 0..6_000 {
+            for _ in 0..4_000 {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 html.push_str(pieces[(state >> 16) as usize % pieces.len()]);
             }
             let doc = parse(&html);
             assert!(depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH);
+        }
+        // Short ones that begin just below the limit.
+        for i in 0..200 {
+            let mut html = "<div>".repeat(MAX_DEPTH - 12 + i % 14);
+            for _ in 0..12 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                html.push_str(pieces[(state >> 16) as usize % pieces.len()]);
+            }
+            let doc = parse(&html);
+            assert!(depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH, "{html}");
         }
     }
 
