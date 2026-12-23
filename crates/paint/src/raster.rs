@@ -1384,7 +1384,8 @@ mod tests {
         for cmd in one_of_each() {
             let (all, cut) = (draw_all(&[cmd.clone()]), draw_all(&[clip(box_, &[18.0, 9.0]), cmd.clone()]));
             for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
-                let far = ((x as f32 - 19.5).powi(2) + (y as f32 - 19.5).powi(2)).sqrt();
+                let (dx, dy) = (x as f32 - 19.5, y as f32 - 19.5);
+                let far = (dx * dx + dy * dy).sqrt();
                 if far < 16.9 {
                     assert_eq!(cut.pixel(x, y), all.pixel(x, y), "{cmd:?}: {x} {y}");
                 } else if far > 19.1 {
