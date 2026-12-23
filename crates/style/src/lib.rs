@@ -14,7 +14,7 @@ mod vars;
 
 use std::rc::Rc;
 
-use starfish_css::Stylesheet;
+use starfish_css::{Media, Stylesheet};
 use starfish_dom::Document;
 
 pub use computed::{
@@ -31,6 +31,8 @@ pub use vars::CustomProps;
 use cascade::{Origin, cascade, place_rules};
 use matching::{Matcher, Subject};
 use properties::FontFamilies;
+use values::Units;
+use vars::VarCache;
 
 /// The computed style of each element, indexed by `NodeId::index()`.
 #[derive(Debug, Default)]
@@ -50,13 +52,20 @@ impl StyledTree {
     }
 }
 
-/// Cascades every element against the UA sheet and `author_sheets`, in the given order. Infallible.
+/// Cascades every element against the UA sheet and `author_sheets`, in the given order. `media` is the
+/// viewport. Infallible.
+// `doc` will get the generated content.
+pub fn style_page(doc: &mut Document, author_sheets: &[Stylesheet], media: &Media) -> StyledTree {
+    cascade_tree(doc, author_sheets, media, true)
+}
+
+/// [`style_page`] for tests: with the default viewport, and no generated content.
 pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
-    cascade_tree(doc, author_sheets, true)
+    cascade_tree(doc, author_sheets, &Media::default(), true)
 }
 
 /// `share` is whether siblings can share a style, which must make no difference but for time and memory.
-fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], share: bool) -> StyledTree {
+fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, share: bool) -> StyledTree {
     let ua = ua::ua_stylesheet();
     let mut sheets: Vec<(Origin, &Stylesheet)> = vec![(Origin::UserAgent, &ua)];
     for s in author_sheets {
@@ -69,7 +78,7 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], share: bool) -> St
     let initial = ComputedStyle::initial();
     let mut root_font_size = initial.font_size;
 
-    let mut families = FontFamilies::new();
+    let (mut families, mut vars) = (FontFamilies::new(), VarCache::default());
     let rules = place_rules(&sheets);
     let mut matcher = Matcher::new();
     for (i, placed) in rules.iter().enumerate() {
@@ -115,7 +124,8 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], share: bool) -> St
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
                     let own = hints::own_declarations(&subject);
                     let matched = matcher.matched_rules(&hits.unwrap_or_default());
-                    let mut style = cascade(&rules, &matched, &own, parent, root_font_size, &mut families);
+                    let units = Units::new(parent.font_size, root_font_size, media);
+                    let mut style = cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars);
                     // <center> and `align` around a table are not for the text in it (as in Chrome).
                     if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
                         style.text_align = TextAlign::Start;
@@ -997,9 +1007,12 @@ mod tests {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
             assert_eq!(border(&css), (1.0, solid, green()), "{color}");
         }
-        for width in ["calc(1px + 1px)", "Min(1px, 2px)", "-WebKit-calc(1px)", "random(1px, 2px)"] {
+        // The last one is not computed, and is as `medium`.
+        for (width, want) in
+            [("calc(4px + 1px)", 5.0), ("Min(1px, 5px)", 1.0), ("-WebKit-calc(4px)", 4.0), ("random(1px, 2px)", 3.0)]
+        {
             let css = format!("border: 2px solid red; border: {width} solid blue");
-            assert_eq!(border(&css), (3.0, solid, blue()), "{width}");
+            assert_eq!(border(&css), (want, solid, blue()), "{width}");
         }
         for word in ["none", "initial", "unset", "Revert", "revert-layer"] {
             let css = format!("border: 2px solid red; border: {word}");
@@ -1014,7 +1027,7 @@ mod tests {
             "1px solid rgba(foo)", "1px solid hsl(x)", "1px solid hsla(1, 2, 3)", "calc(1px) 2px solid", "solid hsl(1 2% 3%) red", "1px solid red foo(1)",
             "calc(1) solid", "calc(1%) solid", "min(1, 2) solid", "calc() solid", "var() solid", "var(x) solid",
             "attr( ) solid", "env() solid", "if() solid", "--() solid", "1px solid alpha(red)",
-            "-webkit-min(1px, 2px) solid",
+            "-webkit-min(1px, 2px) solid", "calc(1px + 1) solid", "calc(1px + 1%) solid",
         ] {
             assert_eq!(border(&format!("border: 2px solid red; border: {bad}")), (2.0, solid, red()), "{bad}");
         }
@@ -1287,7 +1300,7 @@ mod tests {
             }
             let doc = parse(&html);
             let sheets = || [parse_stylesheet(&css)];
-            let (with, without) = (style_tree(&doc, &sheets()), cascade_tree(&doc, &sheets(), false));
+            let (with, without) = (style_tree(&doc, &sheets()), cascade_tree(&doc, &sheets(), &Media::default(), false));
             for (a, b) in with.styles.iter().zip(&without.styles) {
                 assert_eq!(a.as_deref(), b.as_deref(), "{html} {css}");
             }

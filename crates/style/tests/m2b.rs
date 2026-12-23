@@ -356,13 +356,6 @@ fn numbers_too_large_for_a_float() {
 }
 
 #[test]
-fn units_of_the_viewport() {
-    // It is 800 x 600 until the cascade gets the real one.
-    let s = p("p { width: 10vw; height: 10vh }");
-    assert_eq!((s.width, s.height), (Length::Px(80.0), Length::Px(60.0)));
-}
-
-#[test]
 fn an_inherited_shadow_keeps_its_color() {
     let s = p("div { box-shadow: 2px 2px red } p { color: blue; box-shadow: 1px 1px; box-shadow: inherit }");
     assert_eq!(s.box_shadow.map(|b| (b.offset_x, b.color)), Some((2.0, RED)));
@@ -440,12 +433,13 @@ fn font_values() {
         ("12px/2 bold a", (false, 400, 12.0, number, "bold a".to_string())),
         // Words that are colors elsewhere.
         ("12px Red Hat, 'b, c',d", (false, 400, 12.0, normal, "Red Hat|b, c|d".to_string())),
+        ("calc(100 * 7) calc(10px + 2px)/calc(1 + 1) a", (false, 700, 12.0, number, a())),
         ("MENU", (false, 400, 16.0, normal, String::new())),
     ], &[
         "normal normal normal normal normal 12px a", "italic italic 12px a", "bold 600 12px a", "oblique 100deg 14px x",
         "-1px a", "12 a", "1001 12px a", "0 12px a", "12px/-1 a", "12px a,", "12px 'a' b", "12px inherit",
         "12px a, inherit", "all-small-caps 12px a", "50% 12px a", "12px 2", "caption a", "12px/2,a", "12px/", "12px/2",
-        "italic a", "italic", "12px,a", "x", "calc(10px + 5px) a", // Not supported.
+        "italic a", "italic", "12px,a", "x", "calc(10px + 5) a",
     ]);
 }
 

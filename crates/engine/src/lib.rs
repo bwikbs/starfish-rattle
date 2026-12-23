@@ -6,12 +6,12 @@ mod images;
 
 use std::path::Path;
 
-use starfish_css::{Stylesheet, parse_stylesheet};
+use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_for};
 use starfish_dom::{Document, NodeKind};
 use starfish_font::FaceError;
 use starfish_layout::{BoxTree, Viewport, layout};
 use starfish_paint::{FontMeasurer, paint};
-use starfish_style::{StyledTree, style_tree};
+use starfish_style::StyledTree;
 
 pub use dump::{DumpStage, dump};
 pub use images::{MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, MAX_PAGE_FILES, MAX_PAGE_PIXELS, load_images};
@@ -85,14 +85,14 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
     paths.iter().find_map(|path: &&'a str| Some((*path, usable(path)?)))
 }
 
-/// The text of each `<style>` element, in document order. Each is a sheet of its own, so that an unclosed
-/// comment or block ends with its element.
-pub fn extract_css(doc: &Document) -> Vec<String> {
+/// The text of each `<style>` element whose `media` is true of `media`, in document order. Each is a sheet of
+/// its own, so that an unclosed comment or block ends with its element.
+pub fn extract_css(doc: &Document, media: &Media) -> Vec<String> {
     let mut sheets = Vec::new();
     let mut stack = vec![doc.root()];
     while let Some(id) = stack.pop() {
         let children = doc.children(id);
-        if doc.tag_name(id) == Some("style") {
+        if doc.tag_name(id) == Some("style") && media_matches(doc.get_attribute(id, "media").unwrap_or(""), media) {
             let mut css = String::new();
             for &c in &children {
                 if let NodeKind::Text(t) = doc.kind(c) {
@@ -113,7 +113,7 @@ pub fn extract_css(doc: &Document) -> Vec<String> {
 /// `base` is the folder that the paths of images start from. Without it no image is read.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
 pub fn render(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled) = style_page(html, css);
+    let (doc, styled) = style_page(html, css, viewport_width);
     let images = load_images(&doc, base);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
@@ -126,11 +126,14 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
         .expect("a pixmap is never empty and has 4 bytes for each pixel")
 }
 
-fn style_page(html: &str, css: Option<&str>) -> (Document, StyledTree) {
-    let doc = starfish_html::parse(html);
-    let mut sheets: Vec<Stylesheet> = extract_css(&doc).iter().map(|css: &String| parse_stylesheet(css)).collect();
-    sheets.extend(css.map(parse_stylesheet));
-    let styled = style_tree(&doc, &sheets);
+fn style_page(html: &str, css: Option<&str>, viewport_width: f32) -> (Document, StyledTree) {
+    let mut doc = starfish_html::parse(html);
+    let Viewport { width, height } = Viewport::from_width(viewport_width);
+    let media = Media { width, height };
+    let mut sheets: Vec<Stylesheet> =
+        extract_css(&doc, &media).iter().map(|css: &String| parse_stylesheet_for(css, &media)).collect();
+    sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
+    let styled = starfish_style::style_page(&mut doc, &sheets, &media);
     (doc, styled)
 }
 
@@ -167,10 +170,33 @@ mod tests {
         let doc = starfish_html::parse(
             "<html><head><style>p{color:red}</style></head><body><div><style>a{}</style></div><style>b{}</style></body></html>",
         );
-        assert_eq!(extract_css(&doc), ["p{color:red}", "a{}", "b{}"]);
-        assert!(extract_css(&starfish_html::parse("<p>style</p>")).is_empty());
+        let media = Media::default();
+        assert_eq!(extract_css(&doc, &media), ["p{color:red}", "a{}", "b{}"]);
+        assert!(extract_css(&starfish_html::parse("<p>style</p>"), &media).is_empty());
         let template = "<template><style>p{color:red}</style></template><style>a{}</style>";
-        assert_eq!(extract_css(&starfish_html::parse(template)), ["a{}"]);
+        assert_eq!(extract_css(&starfish_html::parse(template), &media), ["a{}"]);
+        let queries = "<style media=print>a{}</style><style media='(min-width:800px)'>b{}</style><style media=' '>c{}</style>
+            <style media>d{}</style><style media='foo('>e{}</style>";
+        assert_eq!(extract_css(&starfish_html::parse(queries), &media), ["b{}", "c{}", "d{}"]);
+    }
+
+    #[test]
+    fn the_viewport_reaches_the_styles() {
+        let page = "<style media='(max-width: 400px)'>p { width: 50vw }</style>
+            <style>@media (max-height: 300px) { p { height: 10vh } }</style><p>";
+        let paragraph = |css: Option<&str>, width: f32| {
+            let (doc, styled) = style_page(page, css, width);
+            let p = (0..doc.len()).map(starfish_dom::NodeId::from_index).find(|id| doc.tag_name(*id) == Some("p"));
+            let style = styled.computed(p.unwrap());
+            (style.width, style.height)
+        };
+        use starfish_style::Length::{Auto, Px};
+        assert_eq!(paragraph(None, 400.0), (Px(200.0), Px(30.0)));
+        assert_eq!(paragraph(None, 401.0), (Auto, Auto));
+        assert_eq!(paragraph(Some("@media (min-width: 401px) { p { width: 100vmin } }"), 800.0), (Px(600.0), Auto));
+        assert_eq!(paragraph(Some("@media (width: 1000px) { p { width: 1px } }"), 1000.0), (Px(1.0), Auto));
+        assert_eq!(paragraph(Some("p { width: 1vw; height: calc(1vh) }"), f32::NAN), (Px(0.0), Px(0.0)));
+        assert_eq!(paragraph(Some("p { width: 1vw; height: 0vh }"), f32::INFINITY), (Px(1e9), Px(0.0)));
     }
 
     #[test]
@@ -252,6 +278,25 @@ mod tests {
         // The background of the body reaches the corners.
         assert_eq!(pm.pixel(0, 0), Some([0xf0, 0xf4, 0xf8, 255]));
         assert_eq!(pm.pixel(799, 239), Some([0xf0, 0xf4, 0xf8, 255]));
+    }
+
+    /// As in Chrome, and what the page `calc` cannot show.
+    #[test]
+    fn sums_reach_the_layout() {
+        let at = |html: &str, x: u32, y: u32| {
+            let page = format!("<style>body {{ margin: 0 }} div {{ background: blue }} b {{ flex: none; width: 10px; height: 10px; background: red }}</style>{html}");
+            render_html(&page, 200.0).pixel(x, y).map(|p: [u8; 4]| (p[0], p[2]))
+        };
+        let (red, blue, white) = (Some((255, 0)), Some((0, 255)), Some((255, 255)));
+        // The percentage of a gap is nothing for the width of a float, which is 30px, but 3px in it.
+        let flex = "<div style='float: left; display: flex; gap: calc(10px + 10%); height: 20px'><b></b><b></b></div>";
+        assert_eq!([9, 10, 22, 23, 32, 33].map(|x| at(flex, x, 5)), [red, blue, blue, red, red, white]);
+        assert_eq!([29, 30].map(|x| at(flex, x, 15)), [blue, white]);
+        // Without a height around it even 0% makes it `auto`.
+        let high = "<div style='height: calc(0% + 50px)'><p style='margin: 0; height: 20px'></p></div>";
+        assert_eq!([19, 20].map(|y| at(&format!("{high}<p style='height: 99px'>"), 5, y)), [blue, white]);
+        let negative = "<div style='width: calc(10% - 50px); height: 9px'></div><p style='height: 99px'>";
+        assert_eq!(at(negative, 0, 5), white);
     }
 
     #[test]
