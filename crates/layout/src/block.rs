@@ -1,14 +1,14 @@
 // Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Block layout: width, position, children, height.
 
-use starfish_style::{BoxSizing, ComputedStyle, Length};
+use starfish_style::{BoxSizing, Clear, ComputedStyle, Float, Length};
 
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of, translate};
 use crate::dimensions::Dimensions;
 use crate::flex::layout_flex;
-use crate::float::{FloatContext, place_out_of_flow};
+use crate::float::{Adjoining, FITS, FloatContext, place_out_of_flow};
 use crate::inline::layout_inline;
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
@@ -107,7 +107,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     let pass = given.pass.inside();
 
     let mut below = Strut::of(d.margin.bottom);
-    let content = if kind == BoxKind::Image {
+    let mut content = if kind == BoxKind::Image {
         Content::default()
     } else if is_flex(tree, id, cx.styled) {
         layout_flex(tree, id, limits, pass, cx)
@@ -126,6 +126,11 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         }
         content
     };
+    if given.meet.is_none() {
+        // As high as its own floats reach (CSS 2.1 §10.6.7).
+        let bottom = floats.clearance(Clear::Both, d.content.y);
+        content.height = content.height.max(bottom - d.content.y);
+    }
     let height = limits.size.unwrap_or(limits.clamp(content.height));
     tree.get_mut(id).dimensions.content.height = height;
     let top = d.border.top + d.padding.top;
@@ -139,7 +144,6 @@ pub(crate) fn layout_block<M: TextMeasurer>(
 
 /// Set the `dimensions` of a box, except a height that its content decides, which is 0 so far.
 /// Returns the limits of that height; a `size` is final.
-// Apart from `layout_block`, which nests: a style takes a lot of stack.
 fn size_box<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
@@ -147,14 +151,58 @@ fn size_box<M: TextMeasurer>(
     given: Given,
     cx: &Cx<M>,
 ) -> Limits {
+    let cb = containing.content;
+    let size = box_size(tree, id, cb.width, given, cx);
+    let mut d = size.d;
+    if !size.fills && given.width.is_none() {
+        share_margins(&mut d, size.auto_margins, cb.width);
+    }
+    d.content.x = cb.x + d.margin.left + d.border.left + d.padding.left;
+    d.content.y = cb.y + cb.height + d.margin.top + d.border.top + d.padding.top;
+    tree.get_mut(id).dimensions = d;
+    size.heights
+}
+
+/// What the style of a box says about its size and its place among floats.
+pub(crate) struct BoxSize {
+    /// The edges, with `auto` margins as 0, and the size of the content. A height that the content
+    /// decides is 0.
+    pub d: Dimensions,
+    /// The limits of the height; a `size` is final.
+    pub heights: Limits,
+    /// The limits of the width; a `size` is the specified one, within them.
+    pub widths: Limits,
+    /// The width is what the containing block leaves.
+    pub fills: bool,
+    /// Whether the left and the right margin are `auto`.
+    pub auto_margins: [bool; 2],
+    pub float: Float,
+    pub clear: Clear,
+}
+
+impl BoxSize {
+    /// The content width, as far as the content does not decide it.
+    pub(crate) fn least_width(&self) -> f32 {
+        self.widths.size.unwrap_or(self.widths.min)
+    }
+}
+
+/// The size of the box `id`, except what its content decides.
+// Apart from what nests: a style takes a lot of stack.
+pub(crate) fn box_size<M: TextMeasurer>(
+    tree: &BoxTree,
+    id: BoxId,
+    cb_width: f32,
+    given: Given,
+    cx: &Cx<M>,
+) -> BoxSize {
     let b = tree.get(id);
     let style = style_of(cx.styled, b.style);
-    let cb = containing.content;
-    let mut d = edges(&style, cb.width);
+    let mut d = edges(&style, cb_width);
     let pb_h = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
 
-    let widths = width_limits(&style, Some(cb.width), pb_h);
+    let widths = width_limits(&style, Some(cb_width), pb_h);
     let mut width = widths.size.map(|w| widths.clamp(w));
     let mut heights = match given.pass {
         Pass::MeasureContent => Limits::fixed(None),
@@ -164,28 +212,29 @@ fn size_box<M: TextMeasurer>(
     if b.kind == BoxKind::Image {
         let natural = cx.images.get(b.style.node());
         let style = image_style(&style, pb_h, given);
-        let (w, h) = replaced_size(&style, natural, Some(cb.width), given.cb_height);
+        let (w, h) = replaced_size(&style, natural, Some(cb_width), given.cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
     }
     if height.is_some() {
         heights = Limits::fixed(height);
     }
 
-    if let Some(w) = given.width {
-        d.content.width = w;
-    } else {
-        let fill = (cb.width - outer_width(&d)).max(0.0);
-        d.content.width = width.unwrap_or(widths.clamp(fill));
-        // At a limit, too, the width is as one specified (CSS 2.1 §10.4).
-        if width.is_some() || d.content.width != fill {
-            share_margins(&mut d, &style, cb.width);
-        }
-    }
-    d.content.x = cb.x + d.margin.left + d.border.left + d.padding.left;
-    d.content.y = cb.y + cb.height + d.margin.top + d.border.top + d.padding.top;
+    let fill = (cb_width - outer_width(&d)).max(0.0);
+    d.content.width = given.width.or(width).unwrap_or(widths.clamp(fill));
     d.content.height = heights.size.unwrap_or(0.0);
-    tree.get_mut(id).dimensions = d;
-    heights
+    BoxSize {
+        d,
+        heights,
+        // At a limit, too, the width is as one specified (CSS 2.1 §10.4).
+        fills: width.is_none() && d.content.width == fill,
+        widths: Limits {
+            size: width,
+            ..widths
+        },
+        auto_margins: [style.margin_left, style.margin_right].map(|l| l == Length::Auto),
+        float: style.float,
+        clear: style.clear,
+    }
 }
 
 fn outer_width(d: &Dimensions) -> f32 {
@@ -200,16 +249,15 @@ fn outer_width(d: &Dimensions) -> f32 {
 
 /// Give the horizontal margins of a block, whose width is known, what is left of the containing
 /// block (CSS 2.1 §10.3.3).
-fn share_margins(d: &mut Dimensions, style: &ComputedStyle, cb_width: f32) {
+fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32) {
     let total = outer_width(d);
     let left_over = cb_width - total;
-    let auto = |l: Length| l == Length::Auto;
-    match (auto(style.margin_left), auto(style.margin_right)) {
+    match auto {
         // Too wide: auto margins stay 0, and the right margin takes the overflow.
         _ if total > cb_width => d.margin.right += left_over,
-        (true, true) => (d.margin.left, d.margin.right) = (left_over / 2.0, left_over / 2.0),
-        (true, false) => d.margin.left = left_over,
-        (false, _) => d.margin.right += left_over,
+        [true, true] => (d.margin.left, d.margin.right) = (left_over / 2.0, left_over / 2.0),
+        [true, false] => d.margin.left = left_over,
+        [false, _] => d.margin.right += left_over,
     }
 }
 
@@ -259,24 +307,70 @@ fn layout_blocks<M: TextMeasurer>(
     let mut pending = meet.filter(|_| open_top).unwrap_or_default();
     let mut y = -pending.sum();
     let mut empty = true;
+    // At the top edge, whose margins are still open.
+    let mut at_top = open_top && meet.is_some();
+    if at_top {
+        floats.open_edge();
+    } else {
+        floats.settle();
+    }
+    // The last margins meet that of a box with clearance.
+    let mut parted = false;
     for i in 0..tree.get(id).children.len() {
         let child = tree.get(id).children[i];
         if matches!(tree.get(child).level, Level::Float | Level::Positioned) {
             place_out_of_flow(tree, child, d, y + pending.sum(), given, floats, cx);
             continue;
         }
-        let lead = leading(tree, child, d.content.width, cx.styled);
-        // The top border edge, below the margins that meet there.
-        let above = pending.join(lead.top);
-        let at = y + above.sum();
-        let mut cb = d;
-        cb.content.height = at - lead.margin_top;
-        let meet = if own_context(tree, child, cx.styled) {
-            None
-        } else {
-            Some(above)
+        let below = |clear: Clear, at: f32| floats.clearance(clear, d.content.y + at) - d.content.y;
+        let cleared = |clear: Clear, inside: Strut| {
+            let at = y + pending.join(inside).sum();
+            // More than rounding.
+            below(clear, at) > at + FITS
         };
-        let laid = layout_block(tree, child, cb, Given { meet, ..given }, floats, cx);
+        let width = d.content.width;
+        let adjoining = floats.adjoining();
+        let mut lead = leading(tree, child, width, cb_height, cx, adjoining, &cleared);
+        let alone = own_context(tree, child, cx.styled);
+        // The top border edge, below the margins that meet there.
+        let mut above = pending.join(lead.top);
+        let mut at = y + above.sum();
+        let with_edge = adjoining.named(lead.clear);
+        if with_edge || cleared(lead.clear, lead.top) {
+            // Clearance parts the margins (CSS 2.1 §9.5.2). The box is right below the floats, or by
+            // its margin if that is lower. That margin would move floats at the top edge, too: then
+            // it does not count (as in Chrome).
+            let from = if with_edge { y + pending.sum() } else { at };
+            at = below(lead.clear, from);
+            // All that meets at its top edge does so there: nothing in it is cleared by its margin.
+            let no = |_: Clear, _: Strut| false;
+            lead = leading(tree, child, width, cb_height, cx, Adjoining::default(), &no);
+            above = lead.top;
+            (y, pending) = (at - above.sum(), Strut::default());
+            (at_top, parted) = (false, true);
+            floats.settle();
+        }
+        let mut cb = d;
+        let mut given = given;
+        if alone {
+            let here = y + pending.sum();
+            // At the top edge its margin would take the floats down with it, so one that does not
+            // fit beside them is right below them, without it (as Chrome does; `leading` leaves it
+            // out of the margins of this box).
+            if at_top && beside_floats(tree, child, d, here, cb_height, floats, cx).0 > here {
+                (at, y, pending) = (here, here, Strut::default());
+            }
+            let (top, place) = beside_floats(tree, child, d, at, cb_height, floats, cx);
+            at = top;
+            if let Some((dx, width)) = place {
+                cb.content.x += dx;
+                given.width = Some(width);
+            }
+        } else {
+            given.meet = Some(above);
+        }
+        cb.content.height = at - lead.margin_top;
+        let laid = layout_block(tree, child, cb, given, floats, cx);
         let height = tree.get(child).dimensions.border_box().height;
         content.first = content.first.or(laid.first.map(|b| at + b));
         content.last = laid.last.map(|b| at + b).or(content.last);
@@ -285,14 +379,19 @@ fn layout_blocks<M: TextMeasurer>(
         } else {
             y = at + height;
             pending = laid.below;
-            empty = false;
+            (at_top, empty, parted) = (false, false, false);
+        }
+        if !at_top {
+            floats.settle();
         }
         if pass == Pass::Place {
             move_relative(tree, child, d.content.width, cb_height, cx.styled);
         }
     }
 
-    let open_bottom = meet.is_some() && d.border.bottom == 0.0 && d.padding.bottom == 0.0;
+    // Margins that meet that of a box with clearance stay inside (CSS 2.1 §8.3.1).
+    let open_bottom =
+        meet.is_some() && d.border.bottom == 0.0 && d.padding.bottom == 0.0 && !parted;
     let height = if !open_bottom {
         y + pending.sum()
     } else if empty {
@@ -304,6 +403,63 @@ fn layout_blocks<M: TextMeasurer>(
     };
     content.height = height.max(0.0);
     (content, Some(pending).filter(|_| open_bottom))
+}
+
+/// A box with a formatting context of its own stays clear of the floats around it (CSS 2.1 §9.5):
+/// returns its top border edge, `at` or below the floats it does not fit beside, both from the top
+/// of `cb`, the content box of its containing block. If floats are beside it there, also how far it
+/// is from its left edge without them, and its content width.
+// shortcut: a height that its content decides counts as its minimum, so it can run into a float
+// further down; lay it out for each place when pages need it.
+fn beside_floats<M: TextMeasurer>(
+    tree: &BoxTree,
+    id: BoxId,
+    cb: Dimensions,
+    at: f32,
+    cb_height: Option<f32>,
+    floats: &FloatContext,
+    cx: &Cx<M>,
+) -> (f32, Option<(f32, f32)>) {
+    // Down the page in its own coordinates: in others, rounding can lead back to the same float for
+    // ever.
+    let top = cb.content.y + at;
+    if floats.next_bottom(top).is_none() {
+        return (at, None);
+    }
+    let given = Given {
+        cb_height,
+        ..Given::default()
+    };
+    let size = box_size(tree, id, cb.content.width, given, cx);
+    let d = size.d;
+    let pb = d.border_box().width - d.content.width;
+    let pb_v = d.border_box().height - d.content.height;
+    let height = d.border_box().height.max(size.heights.min + pb_v);
+    let (left, right) = (cb.content.x, cb.content.x + cb.content.width);
+    let mut y = top;
+    loop {
+        let at = if y == top { at } else { y - cb.content.y };
+        let band = floats.band(y, height, left, right);
+        if band == (left, right) {
+            return (at, None);
+        }
+        let l = band.0.max(left + d.margin.left);
+        let room = band.1.min(right - d.margin.right) - l;
+        if room > 0.0 && size.least_width() + pb <= room + FITS {
+            let width = size.widths.size.unwrap_or(size.widths.clamp(room - pb));
+            let spare = (room - pb - width).max(0.0);
+            let dx = match size.auto_margins {
+                [true, true] => spare / 2.0,
+                [true, false] => spare,
+                _ => 0.0,
+            };
+            return (at, Some((l + dx - left - d.margin.left, width)));
+        }
+        match floats.next_bottom(y) {
+            Some(next) => y = next,
+            None => return (at, None),
+        }
+    }
 }
 
 /// Lay out a box whose width follows its content (a float, inline-block or absolutely positioned
