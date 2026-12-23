@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use starfish_dom::Document;
@@ -118,19 +120,30 @@ fn unescape(part: &str) -> Option<Vec<u8>> {
 }
 
 fn read(path: &Path, budget: &mut Budget) -> Option<Vec<u8>> {
-    // Before opening it: that waits for a writer if it is a pipe. The files in /proc are regular and can be endless or
-    // wait, too, but say that they are empty.
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_FILE {
+    // Before opening it, too, as that alone can make a device do something.
+    if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
+    let (file, len) = open(path)?;
     let limit = MAX_IMAGE_FILE.min(budget.bytes);
     // With one more it takes no second buffer to see the end, or that the file is too large.
-    let mut data = Vec::with_capacity(meta.len().min(limit) as usize + 1);
-    let result = std::fs::File::open(path).ok()?.take(limit + 1).read_to_end(&mut data);
+    let mut data = Vec::with_capacity(len.min(limit) as usize + 1);
+    let result = file.take(limit + 1).read_to_end(&mut data);
     let len = data.len() as u64;
     budget.bytes = budget.bytes.saturating_sub(len);
     (result.is_ok() && len <= limit).then_some(data)
+}
+
+/// Linux's `O_NONBLOCK`: opening a pipe does not wait for a writer. It changes nothing for a regular file.
+const O_NONBLOCK: i32 = 0o4000;
+
+/// The file and its length, if it can be an image. It asks the open file, as `path` can be another one at any time.
+fn open(path: &Path) -> Option<(File, u64)> {
+    let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    // The files in /proc are regular and can be endless or wait, but say that they are empty.
+    let fits = meta.is_file() && meta.len() != 0 && meta.len() <= MAX_IMAGE_FILE;
+    fits.then_some((file, meta.len()))
 }
 
 /// The first bytes tell the format, not the name of the file.
@@ -249,6 +262,7 @@ mod tests {
             ("/a/px.png", "/a/px.png"),
             // As Chrome takes them.
             (" \n./a.p\tng ", "base/page/a.png"),
+            ("\u{1} a\u{1}.png\u{1f}", "base/page/a\u{1}.png"),
             ("a.png?x#y", "base/page/a.png"),
             ("a.png#x?y", "base/page/a.png"),
             ("a%20b%2B+%.png%2", "base/page/a b++%.png%2"),
@@ -440,6 +454,8 @@ mod tests {
         // Else reading it would wait forever.
         drop(writer);
         let pipe = format!("/proc/self/fd/{}", reader.as_raw_fd());
+        // As if it took the place of a file after `read` looked. Without a writer, opening it can wait forever, too.
+        assert!(open(Path::new(&pipe)).is_none());
         std::fs::write(folder.join("empty"), "").unwrap();
         let special = ["/dev/zero", "/dev/stdin", "/proc/self/pagemap", "/proc/self/mem", "/", &pipe];
         let mut srcs: Vec<String> = special.map(|s| s.to_string()).to_vec();
