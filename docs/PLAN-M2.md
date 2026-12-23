@@ -62,6 +62,9 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
   - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
+  - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
+  - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -812,7 +815,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 ```rust
-/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 언제나 255.
+/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 255이고, 파일이 끊겨서 없는 부분만 0(투명).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
@@ -839,9 +842,10 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). JPEG-B가 넣고, JPEG-A에서는 회색(128)에 알파 255다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
 - PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
-- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)와 공개된 알고리즘 설명으로 쓰고 libjpeg의 코드를 옮기지 않는다. 옮기게 되면 `NOTICE`에 IJG 고지를 넣는다.
+- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.
 
 ### 3.8 `starfish_engine`, `starfish_cli`
 
@@ -1036,8 +1040,12 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **JPEG-B** (약 450줄) — progressive
 - 소유: `crates/jpeg/**`
 - 의존: JPEG-A
-- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다
-- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일, 스캔 10만 개짜리 파일
+- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다(한도는 progressive에만 있다. baseline은 새 성분이 있는 스캔만 읽는다)
+  - 허프만 표는 스캔이 쓰는 것만 있으면 된다: DC 스캔에는 AC 표가, AC 스캔에는 DC 표가 없을 수 있고, DC 정밀화 스캔은 표를 쓰지 않는다. `read_parts`는 지금 둘 다 요구한다
+  - 역 DCT는 스캔 안이 아니라 모든 스캔 뒤에 한 번 한다
+  - 메모리: 성분 넷인 40 Mpx는 계수 320 MB, 표본 160 MB, RGBA 160 MB이고 여기에 파일이 더해진다. 700 MB를 넘지 않게 블록 행마다 변환해 그리거나, 끝난 성분의 계수를 바로 놓는다
+  - 파일이 끊겨서 없는 부분은 baseline에서도 투명하다(알파 0, 3.7절)
+- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일(없는 부분의 알파 0), 스캔 10만 개짜리 파일, 표가 하나뿐인 스캔, 성분 넷인 40 Mpx의 메모리
 - 확인: `cargo test -p starfish_jpeg`
 
 구현이 아닌 일: **V-REF**(검증자, TOOL 직후) — `tool/ref-golden.sh`를 돌려 골든과 벡터를 커밋. **V-GATE**(검증자, 병합마다) — 공통 완료 기준. **V-M2**(검증자, 끝) — 6절 전부와 README의 기능 목록.
@@ -1180,7 +1188,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 한 페이지의 합 | 디코드를 시도한 100,000,000픽셀과 읽은 256 MiB. 문서 순서로, 실패한 것도 센다 | 그 뒤 이미지는 깨짐 |
 | inflate 출력 | 행 크기로 계산한 정확한 바이트 수 | 거기서 멈추고 그 앞까지 씀 |
 | 허프만 부호 | 15비트(PNG), 16비트(JPEG). 넘치는 표는 거부 | 깨진 데이터 |
-| JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
+| progressive JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
 
 깨진 입력 시험(세 디코더 모두, 두 빌드 모두): 모든 위치에서 자르기, 모든 비트 뒤집기(1 KB 이하 파일), 머리말의 폭·높이를 0·1·2³¹−1로, 길이 필드를 `0xFFFFFFFF`로, 정해진 씨앗의 무작위 바이트 1만 개. 조건은 panic과 멈춤이 없고 `rgba.len()`이 맞는 것이다.
 

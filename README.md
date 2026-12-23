@@ -19,4 +19,5 @@ The road map and the interfaces are in [docs/PLAN.md](docs/PLAN.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Code taken from other projects is listed in [NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE). Code taken from other projects is listed in [NOTICE](NOTICE). `crates/jpeg` follows
+libjpeg-turbo in part and is also under the [IJG](crates/jpeg/README.ijg) and zlib licences.
