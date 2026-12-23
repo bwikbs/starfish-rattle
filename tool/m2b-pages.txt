@@ -15,8 +15,8 @@ mono tests/fixtures/m2b/mono.html 400 chrome wait:LINES
 mono13 tests/fixtures/m2b/mono13.html 400 chrome
 spacing tests/fixtures/m2b/spacing.html 400 chrome wait:LINES
 glyphs tests/fixtures/m2b/glyphs.html 400 picture --far 48 --max-far-pixels 6
-fallback tests/fixtures/m2b/fallback.html 400 chrome wait:FALLBACK
-monofall tests/fixtures/m2b/fallback.html 400 chrome wait:FALLBACK
+fallback tests/fixtures/m2b/fallback.html 400 chrome
+monofall tests/fixtures/m2b/fallback.html 400 chrome
 foster tests/fixtures/m2b/foster.html 400 chrome wait:TABLE
 table1 tests/fixtures/m2b/table1.html 400 chrome wait:TABLE
 table3 tests/fixtures/m2b/table3.html 400 chrome wait:TABLE
