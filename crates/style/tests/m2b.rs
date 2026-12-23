@@ -4,7 +4,7 @@
 
 use std::fmt::Debug;
 
-use starfish_css::parse_stylesheet;
+use starfish_css::{Media, parse_stylesheet};
 use starfish_dom::{Document, NodeId};
 use starfish_html::parse;
 use starfish_style::*;
@@ -470,6 +470,154 @@ const ALL: &[(&str, &str)] = &[
     ("vertical-align", "top"), ("z-index", "1"), ("overflow", "hidden"), ("overflow-x", "hidden"),
     ("overflow-y", "hidden"), ("table-layout", "fixed"), ("border-collapse", "collapse"), ("border-spacing", "1px 2px"),
 ];
+
+#[test]
+fn the_color_can_be_currentcolor() {
+    let color = |css: &str| of("<div><a href=x>x</a></div>", &format!("div {{ color: red }} {css}"), "a").color;
+    assert_eq!(color(""), rgb(0, 0, 238));
+    assert_eq!(color("a { color: currentcolor }"), RED);
+    assert_eq!(color("a { color: blue; color: CurrentColor }"), RED);
+    assert_eq!(color("a { color: currentcolor !important; color: blue }"), RED);
+    assert_eq!(color("a { color: blue; color: currentcolor red }"), BLUE);
+    assert_eq!(color("a { color: blue; color: var(--no) }"), RED);
+    assert_eq!(color("a { color: blue; color: var(--no, 1px) }"), RED);
+    assert_eq!(color("a { color: var(--no, currentcolor) }"), RED);
+}
+
+/// The child has its own currentColor, not that of the parent.
+#[test]
+fn a_border_inherits_currentcolor() {
+    let colors = |css: &str| {
+        let css = format!("div {{ color: red }} b {{ color: blue }} {css}");
+        of("<div><p><b>x</b></p></div>", &css, "b").border_color
+    };
+    assert_eq!(colors("div, p, b { border: inherit } div { border: 1px solid }"), [BLUE; 4]);
+    let css = "p { border: 1px solid; border-left-color: lime } b { border-style: solid; border-color: inherit }";
+    assert_eq!(colors(css), [BLUE, BLUE, BLUE, rgb(0, 255, 0)]);
+    let css = "p { border: 1px solid red; border-top-color: currentcolor } b { border: inherit }";
+    assert_eq!(colors(css), [BLUE, RED, RED, RED]);
+}
+
+/// `all` is as each property on its own.
+#[test]
+fn all_sets_every_property() {
+    let html = "<div><h2 style='--x: 5px'>x</h2></div>";
+    let parent = "div { color: red; font: italic 20px monospace; letter-spacing: 3px; border: 2px solid; overflow: hidden; \
+                  background: currentcolor; width: 50px; text-decoration: underline; line-height: 2; box-shadow: 1px 1px lime }";
+    let values: String = ALL.iter().map(|(name, value)| format!("{name}: {value};")).collect();
+    let own = format!("h2 {{ --y: 1; {values} }}");
+    for word in ["inherit", "initial", "unset"] {
+        let each: String = ALL.iter().map(|(name, _)| format!("{name}: {word};")).collect();
+        let want = of(html, &format!("{parent} {own} h2 {{ {each} }}"), "h2");
+        for all in [word, &word.to_uppercase(), &format!("var(--no, {word})")] {
+            assert_eq!(of(html, &format!("{parent} {own} h2 {{ all: {all} }}"), "h2"), want, "{all}");
+        }
+        assert_eq!(want.custom.as_ref().and_then(|c| c.get("--y")), Some("1"));
+        assert_eq!(want.decorations.map_or(0, |d| d.len()), if word == "inherit" { 2 } else { 1 });
+    }
+    // The same for a `var()` without a value, or with one that is no keyword.
+    let unset = of(html, &format!("{parent} {own} h2 {{ all: unset }}"), "h2");
+    for all in ["var(--no)", "var(--x)", "var(--no, currentcolor)"] {
+        assert_eq!(of(html, &format!("{parent} {own} h2 {{ all: {all} }}"), "h2"), unset, "{all}");
+    }
+    // Without one these are invalid.
+    let without = of(html, &format!("{parent} {own}"), "h2");
+    for all in ["red", "currentcolor", "1px", "unset unset", "none"] {
+        assert_eq!(of(html, &format!("{parent} {own} h2 {{ all: {all} }}"), "h2"), without, "{all}");
+    }
+}
+
+/// As in Chrome, where they have a size without `display: inline-block`.
+#[test]
+fn an_inline_control_is_an_inline_block() {
+    let display = |html: &str, css: &str, tag: &str| of(html, css, tag).display;
+    for tag in ["button", "input", "select", "textarea"] {
+        let html = format!("<u><{tag}>");
+        for css in ["all: unset", "all: initial", "all: inherit", "display: inline"] {
+            assert_eq!(display(&html, &format!("{tag} {{ {css} }}"), tag), Display::InlineBlock, "{tag} {css}");
+        }
+        for (css, want) in [("block", Display::Block), ("none", Display::None), ("inline-flex", Display::InlineFlex)] {
+            assert_eq!(display(&html, &format!("{tag} {{ all: unset; display: {css} }}"), tag), want, "{tag} {css}");
+        }
+        // The line of the <u> goes into it, but not into a real inline-block.
+        let lines = |css: &str| of(&html, &format!("{tag} {{ {css} }}"), tag).decorations.map_or(0, |d| d.len());
+        assert_eq!((lines("all: unset"), lines("")), (1, 0), "{tag}");
+    }
+    assert_eq!(display("<label>x", "label { all: unset }", "label"), Display::Inline);
+    let css = "button { all: unset } button::before { content: 'a'; display: inline }";
+    let mut doc = parse("<button>x</button>");
+    let t = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
+    assert_eq!(t.computed(first(&doc, |n| doc.tag_name(n) == Some("::before"))).display, Display::Inline);
+}
+
+#[test]
+fn all_has_a_place_in_the_cascade() {
+    let p = |css: &str| {
+        let css = format!("div {{ color: red; font-size: 20px }} {css}");
+        let s = of("<div><p id=a class=b align=right style='top: 5px'>x</p></div>", &css, "p");
+        (s.width, s.margin_left, s.font_size, s.color, s.top)
+    };
+    let (px, zero) = (Length::Px, Length::Px(0.0));
+    let auto = Length::Auto;
+    // What comes after it, in any of the ways, stays.
+    for (css, want) in [
+        ("p { width: 1px; all: unset; margin: 1em; color: blue }", (auto, px(20.0), 20.0, BLUE, px(5.0))),
+        ("p { all: initial; margin: 1em }", (auto, px(16.0), 16.0, BLACK, px(5.0))),
+        (".b { font-size: 10px } p { all: unset; margin: 1em }", (auto, px(10.0), 10.0, RED, px(5.0))),
+        ("#a { all: unset } p { margin: 1em; color: blue }", (auto, zero, 20.0, RED, px(5.0))),
+        ("p { margin: 1em !important; width: 1px } #a { all: unset }", (auto, px(20.0), 20.0, RED, px(5.0))),
+        ("p { all: unset !important }", (auto, zero, 20.0, RED, auto)),
+    ] {
+        assert_eq!(p(css), want, "{css}");
+    }
+    let s = of("<p style='width: 1px; all: unset; height: 2px'>x", "p { padding: 3px }", "p");
+    assert_eq!((s.width, s.height, s.padding_top, s.display), (Length::Auto, px(2.0), zero, Display::Inline));
+    // Also of the UA sheet and of attributes.
+    let s = of("<div><h2 align=right>x</h2></div>", "div { font-size: 20px } h2 { all: unset }", "h2");
+    assert_eq!((s.font_size, s.font_weight.0, s.margin_top, s.text_align), (20.0, 400, zero, TextAlign::Start));
+    let family = |css: &str| of("<p>x", css, "p").font_family;
+    assert_eq!(family("p { all: unset; font-family: monospace }"), family("p { font-family: monospace }"));
+    // An `overflow` or a border after it is only what it says.
+    let css = "div { overflow: hidden; border: 5px solid red } \
+               p { all: inherit; overflow: visible; border-top: 1px solid }";
+    let s = of("<div><p>x", css, "p");
+    assert_eq!((s.overflow, s.border_top_width, s.border_left_width), (Overflow::Visible, 1.0, 5.0));
+    assert_eq!((s.border_color[0], s.border_color[3]), (BLACK, RED));
+}
+
+/// It resets `content` too.
+#[test]
+fn all_can_take_the_box_of_a_pseudo_element() {
+    let boxes = |css: &str| {
+        let mut doc = parse("<p id=a class=b style='all: unset'>x</p>");
+        style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
+        (0..doc.len()).filter(|i| doc.tag_name(NodeId::from_index(*i)) == Some("::before")).count()
+    };
+    for (css, want) in [
+        ("p::before { content: 'a' }", 1),
+        ("p::before { content: 'a'; all: unset }", 0),
+        ("p::before { all: unset; content: 'a' }", 1),
+        ("p::before { content: 'a'; all: inherit }", 0),
+        ("p::before { content: 'a'; all: INITIAL }", 0),
+        ("p::before { content: 'a'; all: red }", 1),
+        ("p::before { content: 'a'; all: var(--no) }", 0),
+        ("p::before { all: var(--no); content: 'a' }", 1),
+        ("p::before { content: 'a' !important; all: unset }", 1),
+        ("p::before { all: unset !important; content: 'a' }", 0),
+        ("#a::before { content: 'a' } p::before { all: unset }", 1),
+        ("p::before { content: 'a' } .b::before { all: unset }", 0),
+        ("p::before { content: 'a' } p { all: unset }", 1),
+        ("p::before { all: unset }", 0),
+    ] {
+        assert_eq!(boxes(css), want, "{css}");
+    }
+    // The rest of the box is as that of an element.
+    let mut doc = parse("<p>x</p>");
+    let css = "p { color: red } p::before { color: blue; width: 1px; content: 'a'; all: unset; content: 'b'; height: 2px }";
+    let t = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
+    let s = t.computed(first(&doc, |n| doc.tag_name(n) == Some("::before")));
+    assert_eq!((s.color, s.width, s.height), (RED, Length::Auto, Length::Px(2.0)));
+}
 
 #[test]
 fn every_property_takes_the_wide_keywords() {

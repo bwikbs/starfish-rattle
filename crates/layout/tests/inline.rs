@@ -849,6 +849,24 @@ fn a_relative_inline_box_takes_what_is_in_it_along() {
     assert_eq!([got[3], got[4]], [(43.0, 8.0), (3.0, 8.0)]);
 }
 
+/// The sizes are those of Chrome 159.
+#[test]
+fn an_inline_control_has_a_size() {
+    let size = |html: &str, css: &str| {
+        let (doc, t) = build(&format!("<p>{html}</p>"), &format!("p {{ font-size: 16px }} #c {{ all: unset; {css} }}"));
+        let boxes = layout(&doc, &t, 800.0, &Fixed);
+        let b = by_id(&boxes, &doc, "c").dimensions.border_box();
+        (b.width, b.height)
+    };
+    let button = "<button id=c>ab</button>";
+    assert_eq!(size(button, "width: 32px; height: 32px"), (32.0, 32.0));
+    // One line of 20 px.
+    assert_eq!(size(button, "padding: 6px 12px"), (44.0, 32.0));
+    for html in ["<input id=c>", "<select id=c></select>", "<textarea id=c></textarea>"] {
+        assert_eq!(size(html, "width: 100px; height: 20px"), (100.0, 20.0), "{html}");
+    }
+}
+
 #[test]
 fn the_baseline_of_an_atomic_box() {
     // Text is 16 px above the baseline and 4 below.
@@ -1482,4 +1500,34 @@ fn parts_of_an_inline_box_are_as_high_as_their_font() {
         tops("<b id=s>a<i style=position:relative;top:3px>b</i></b>"),
         [(5.0, 25.0)]
     );
+}
+
+#[test]
+fn inline_box_edges_survive_relayout_in_table_cell() {
+    // A table cell is laid out twice (measure, then final): the second pass
+    // re-collects the first pass's lines. Edges keep their 4px, a missing
+    // space stays missing, and the end edge counts in the cell's width (no
+    // wrap of `#t`'s end edge onto a second line).
+    let (doc, t) = build(
+        "<html><body><table><tr><td id='c'>(<span id='s'>bb</span>) cc \
+         <span id='t'>dd</span></td></tr></table></body></html>",
+        "body{margin:0} table{border-spacing:0} td{padding:0;font-size:10px} \
+         span{padding:0 4px;background:#ff0}",
+    );
+    let root = layout(&doc, &t, 400.0, &Fixed);
+    let c = by_id(&root, &doc, "c");
+    assert_eq!(c.children.len(), 1, "one line");
+    let run_x = |text: &str| {
+        let mut all = root.preorder().into_iter().map(|b| root.get(b));
+        let run = all.find(|b| b.text.as_deref() == Some(text));
+        run.unwrap().dimensions.content.x
+    };
+    let x0 = run_x("(");
+    assert_eq!(run_x("bb") - x0, 14.0);
+    assert_eq!(run_x(")") - x0, 38.0);
+    assert_eq!(run_x("cc") - x0, 58.0);
+    assert_eq!(run_x("dd") - x0, 92.0);
+    // The boxes come before what is in them here.
+    let bb = fragments(&root, &doc, "t")[0].dimensions.border_box();
+    assert_eq!(bb.x + bb.width - x0, 116.0);
 }

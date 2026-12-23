@@ -88,14 +88,25 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
                 style.border_style[side] = from.border_style[side];
             }
             if part.is_none_or(|p| p == BorderPart::Color) {
-                // shortcut: a parent's currentColor is the parent's color here, and not that of the child as in
-                // Chrome; that needs a mark in `ComputedStyle`.
-                pending.border_color[side] = is_parent.then_some(from.border_color[side]);
+                let keeps = is_parent && !from.border_is_current_color[side];
+                pending.border_color[side] = keeps.then_some(from.border_color[side]);
             }
         }
         return true;
     }
     match name {
+        "all" => {
+            let old = std::mem::replace(style, from.clone());
+            // The cascade has set these before, and `all` does not set the last two.
+            (style.color, style.font_size, style.font_size_kind) = (old.color, old.font_size, old.font_size_kind);
+            (style.font_family, style.monospace) = (old.font_family, old.monospace);
+            (style.custom, style.decorations) = (old.custom, old.decorations);
+            // The end of the cascade makes it from `pending`.
+            style.overflow = Overflow::Visible;
+            for name in ["border", "overflow", "box-shadow"] {
+                copy(style, from, name, is_parent, pending);
+            }
+        }
         "display" => style.display = from.display,
         "box-sizing" => style.box_sizing = from.box_sizing,
         "width" => style.width = from.width,
@@ -245,8 +256,8 @@ pub(crate) fn border_widths(style: &mut ComputedStyle) -> [&mut f32; 4] {
 
 /// Apply one declaration onto `style`. Returns whether its property took the
 /// value: unknown properties and invalid values are ignored (never panics).
-/// `pending` is for the end of the cascade, which handles the size and the
-/// family of a font itself.
+/// `pending` is for the end of the cascade, which handles the color, and the
+/// size and the family of a font itself.
 pub(crate) fn apply_declaration(
     style: &mut ComputedStyle,
     decl: &Declaration,
@@ -346,7 +357,6 @@ pub(crate) fn apply_declaration(
             true
         }
 
-        "color" => set(&mut style.color, as_color(comps)),
         "opacity" => set(&mut style.opacity, single(comps, |c| opacity_of(c, units))),
         "visibility" => {
             set(&mut style.visible, one_of(comps, &[("visible", true), ("hidden", false), ("collapse", false)]))
@@ -642,13 +652,6 @@ pub(crate) fn color_or_current(c: &Component) -> Option<Option<Rgba>> {
     match c {
         Component::Color(rgba) => Some(Some(*rgba)),
         _ => is_word(c, "currentcolor").then_some(None),
-    }
-}
-
-pub(crate) fn as_color(comps: &[Component]) -> Option<Rgba> {
-    match comps {
-        [Component::Color(c)] => Some(*c),
-        _ => None,
     }
 }
 

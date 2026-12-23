@@ -169,6 +169,12 @@ fn cascade_tree(
                     if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
                         style.text_align = TextAlign::Start;
                     }
+                    // Chrome gives an inline control a box with a size too, but lines from outside still go into it.
+                    // shortcut: after `all: unset` a child with `display: inherit` is `inline` there, and so is a
+                    // check box or a radio button; that needs `appearance`.
+                    if style.display == Display::Inline && matches!(subject.tag, "button" | "input" | "select" | "textarea") {
+                        style.display = Display::InlineBlock;
+                    }
                     let style = Rc::new(style);
                     let rem = if is_root { style.font_size } else { root_font_size };
                     // Most pages have rules for `*::before` without `content`, and that must cost little.

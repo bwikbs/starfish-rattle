@@ -27,6 +27,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     }
     let mut run = Run::of(tree, container, 0.0, cx);
     let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
+    for word in &mut run.words {
+        inlines.size(word, cx);
+    }
+    run.split_words(None, cx);
     let indent = Pen::at(text_indent(tree, container, 0.0, cx));
     // The words that stay together, the line so far, the floats beside each other since the last
     // `clear`, and the widest such row on the line.
@@ -43,10 +47,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     let mut starts = true;
     let mut after_break = false;
     for i in 0..=run.words.len() {
-        let mut word = run.words.get_mut(i);
-        if let Some(word) = &mut word {
-            inlines.size(word, cx);
-        }
+        let word = run.words.get(i);
         // Whether the line before the word is still to end, and its space to come.
         let mut ends = i > 0 && word.as_ref().is_none_or(|w| w.can_break);
         let glued = !ends;
@@ -133,6 +134,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             _ => (word.width, word.width),
         };
         together.put(word, narrow);
+        // As in Chrome, the kerning with what is on the next line stays.
+        if word.has_soft_hyphen() {
+            together.end_line(&run, i);
+        }
         if !word.goes_on || word.space_before.is_some() && !word.space_goes_on {
             widest = f32::NEG_INFINITY;
         }

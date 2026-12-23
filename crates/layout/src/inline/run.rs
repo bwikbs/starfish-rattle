@@ -2,14 +2,14 @@
 //! The inline children of a block as a list of words.
 
 use starfish_dom::NodeId;
-use starfish_style::{Clear, StyledTree, WhiteSpace, WordBreak};
+use starfish_style::{Clear, OverflowWrap, StyledTree, WhiteSpace, WordBreak};
 
 use crate::Cx;
 use crate::boxtree::{
     BoxId, BoxKind, BoxStyleRef, BoxTree, Level, inline_edges, style_of, white_space,
 };
-use crate::linebreak::may_break;
-use crate::measure::TextMeasurer;
+use crate::linebreak::{Place, Reader};
+use crate::measure::{FontQuery, TextMeasurer};
 use crate::text::{Bit, split};
 
 /// What a line is filled with.
@@ -38,10 +38,18 @@ pub(super) struct Word {
     pub(super) goes_on: bool,
     /// Whether a line can end before this.
     pub(super) can_break: bool,
+    /// Whether it can only where the words that stay together are too long for any line, by which
+    /// `overflow-wrap`.
+    pub(super) splits: OverflowWrap,
+    /// Whether it is the rest of a longer word of the text, of which the one before is a part, too.
+    pub(super) is_rest: bool,
     /// From the start of the line.
     pub(super) x: f32,
     /// Of a tab the width of a space, until it is on a line.
     pub(super) width: f32,
+    /// How wide a part of a longer word is if a line ends after it: without the kerning with the next
+    /// part, or with a hyphen. Its `width` is that in the word.
+    pub(super) at_end: Option<f32>,
     /// How much of `width` is white space at the end that can go over the end of the line: all of a
     /// word of nothing else, for which this can be more.
     pub(super) hang: f32,
@@ -50,6 +58,11 @@ pub(super) struct Word {
 impl Word {
     pub(super) fn is_tab(&self) -> bool {
         matches!(&self.piece, Piece::Text(t) if t.is_empty())
+    }
+
+    /// Whether it ends with one, which is seen where a line ends after it.
+    pub(super) fn has_soft_hyphen(&self) -> bool {
+        matches!(&self.piece, Piece::Text(t) if t.ends_with(SOFT_HYPHEN))
     }
 
     /// The white space at the end of a line that had `hang` of it before this word, which is `width`
@@ -120,14 +133,91 @@ pub(super) struct Run {
     /// Whether an inline box in which lines end was closed since the last word, in one where they do
     /// not. One can end there, too, but only before a space (as in Chrome).
     closed: bool,
+    /// Whether there was a `<wbr>` since the last word.
+    after_wbr: bool,
+    /// The last chars, if the last word is a text, and what its element lets lines do.
+    reader: Reader,
+    last: Wrapping,
+    /// Whether `overflow-wrap` lets lines end in some word.
+    splits: bool,
 }
 
-/// `(white-space, word-break)`.
-fn wrapping(styled: &StyledTree, r: BoxStyleRef) -> (WhiteSpace, WordBreak) {
-    let style = styled.get(r.node());
-    style.map_or((WhiteSpace::Normal, WordBreak::Normal), |s| {
-        (s.white_space, s.word_break)
-    })
+/// What an element lets the lines do in its texts.
+#[derive(Clone, Copy)]
+struct Wrapping {
+    space: WhiteSpace,
+    word: WordBreak,
+    overflow: OverflowWrap,
+}
+
+impl Default for Wrapping {
+    fn default() -> Wrapping {
+        Wrapping {
+            space: WhiteSpace::Normal,
+            word: WordBreak::Normal,
+            overflow: OverflowWrap::Normal,
+        }
+    }
+}
+
+impl Wrapping {
+    fn of(styled: &StyledTree, r: BoxStyleRef) -> Wrapping {
+        let style = styled.get(r.node());
+        style.map_or(Wrapping::default(), |s| Wrapping {
+            space: s.white_space,
+            word: s.word_break,
+            overflow: s.overflow_wrap,
+        })
+    }
+
+    /// Where a word of its text can be cut if it is too long.
+    fn splits(self) -> OverflowWrap {
+        match self.space.wraps() {
+            true => self.overflow,
+            false => OverflowWrap::Normal,
+        }
+    }
+}
+
+/// Seen as a `HYPHEN` where a line ends after it.
+pub(super) const SOFT_HYPHEN: char = '\u{ad}';
+// shortcut: Chrome takes `-` if the font has none; ask for the glyph when such a font is used.
+pub(super) const HYPHEN: &str = "\u{2010}";
+
+/// How wide that is. `letter-spacing` does not count for it.
+pub(super) fn hyphen_width<M: TextMeasurer>(font: &FontQuery, cx: &Cx<M>) -> f32 {
+    let font = FontQuery {
+        letter_spacing: 0.0,
+        ..*font
+    };
+    cx.m.measure(HYPHEN, &font)
+}
+
+/// The parts of `text` between the byte offsets `cuts`: each with its width in the text, and that at
+/// the end of a line. Whatever their number, all of the text is measured only twice.
+fn parts<'a, M: TextMeasurer>(
+    text: &'a str,
+    cuts: &[usize],
+    style: BoxStyleRef,
+    cx: &Cx<M>,
+) -> Vec<(&'a str, f32, f32)> {
+    let style = style_of(cx.styled, style);
+    let font = FontQuery::of(&style);
+    let mut widths = cx.m.char_widths(text, &font).into_iter();
+    let mut from = 0;
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    for to in cuts.iter().copied().chain([text.len()]) {
+        let part = &text[from..to];
+        let of = widths.by_ref().take(part.chars().count());
+        let width = of.fold(0.0, |sum, w| sum + w);
+        let mut at_end = cx.m.measure(part, &font);
+        if part.ends_with(SOFT_HYPHEN) {
+            at_end += hyphen_width(&font, cx);
+        }
+        out.push((part, width, at_end));
+        from = to;
+    }
+    out
 }
 
 impl Run {
@@ -145,7 +235,8 @@ impl Run {
 
     /// Flatten the inline subtree of `id`.
     fn collect<M: TextMeasurer>(&mut self, tree: &BoxTree, id: BoxId, width: f32, cx: &Cx<M>) {
-        let wraps = white_space(cx.styled, tree.get(id).style.node()).wraps();
+        let how = Wrapping::of(cx.styled, BoxStyleRef::Node(tree.get(id).style.node()));
+        let wraps = how.space.wraps();
         for child in &tree.get(id).children {
             let b = tree.get(*child);
             if matches!(b.level, Level::Float | Level::Positioned) {
@@ -155,12 +246,12 @@ impl Run {
             }
             match b.kind {
                 BoxKind::TextRun => {
-                    let how = wrapping(cx.styled, b.style);
+                    let how = Wrapping::of(cx.styled, b.style);
                     let mut bits = Vec::new();
-                    split(b.text.as_deref().unwrap_or_default(), how.0, &mut bits);
+                    split(b.text.as_deref().unwrap_or_default(), how.space, &mut bits);
                     for bit in bits {
                         match bit {
-                            Bit::Word(text) => self.text(text, b.style, how),
+                            Bit::Word(text) => self.text(text, b.style, how, cx),
                             Bit::Newline => self.word(Piece::Break(None), b.style, true),
                             Bit::Space => {
                                 let at = self.words.len();
@@ -169,7 +260,7 @@ impl Run {
                                     aside.before_space = true;
                                 }
                                 self.pending_space = self.pending_space.or(Some(b.style));
-                                self.spaced = Some(self.spaced == Some(true) || how.0.wraps());
+                                self.spaced = Some(self.spaced == Some(true) || how.space.wraps());
                             }
                         }
                     }
@@ -202,13 +293,16 @@ impl Run {
                     if b.ends[1] {
                         self.aside(What::Close { node, edge: right });
                     }
-                    self.can_end |= wraps;
+                    if !self.can_end && wraps {
+                        (self.can_end, self.last) = (true, how);
+                    }
+                    self.after_wbr |= cx.doc.tag_name(node) == Some("wbr");
                     self.closed |= !wraps && white_space(cx.styled, node).wraps();
                 }
                 BoxKind::InlineBlock | BoxKind::Image => {
                     let can_break = match self.spaced {
                         Some(spaced) => spaced,
-                        None => self.can_end,
+                        None => self.can_end || self.after_wbr,
                     };
                     self.word(Piece::Atom(*child, 0.0), b.style, can_break);
                     self.can_end = wraps;
@@ -221,34 +315,64 @@ impl Run {
     }
 
     /// Add a `Bit::Word`.
-    fn text(&mut self, text: &str, style: BoxStyleRef, how: (WhiteSpace, WordBreak)) {
-        let wraps = how.0.wraps();
-        let is_space = |c: char| c == '\t' || how.0.keeps_spaces() && c == ' ';
-        let first = text.chars().next().unwrap_or_default();
+    fn text<M: TextMeasurer>(&mut self, text: &str, style: BoxStyleRef, how: Wrapping, cx: &Cx<M>) {
+        let wraps = how.space.wraps();
+        let is_space = |c: char| c == '\t' || how.space.keeps_spaces() && c == ' ';
         let last = self.words.last().map(|w| &w.piece);
+        if self.spaced.is_some() || !matches!(last, Some(Piece::Text(_))) {
+            self.reader = Reader::default();
+        }
+        let mut chars = text.char_indices().peekable();
+        let first = chars.next().map_or('\0', |c| c.1);
+        let after = chars.peek().map(|c| c.1);
+        let place = self.reader.next(first, after, self.last.word);
+        let mut splits = OverflowWrap::Normal;
         let can_break = if is_space(first) && wraps {
             // No line ends before white space that stays, but after it.
             false
         } else {
             match (self.spaced, last) {
+                _ if self.after_wbr => true,
                 // After the box, and before the space.
                 (Some(spaced), Some(Piece::Atom(..))) => spaced || self.can_end,
                 (Some(spaced), _) => spaced || self.closed,
                 (None, Some(Piece::Text(_))) if self.closed && is_space(first) => true,
-                (None, Some(Piece::Text(last))) => {
-                    let mut last = last.chars().rev();
-                    let a = last.next();
-                    self.can_end && a.is_some_and(|a| may_break(last.next(), a, first, how.1))
+                (None, Some(Piece::Text(_))) => {
+                    if self.can_end && place != Place::Inside {
+                        splits = self.last.overflow;
+                    }
+                    self.can_end && place == Place::Free
                 }
                 (None, _) => self.can_end,
             }
         };
-        let text = if text == "\t" { "" } else { text };
-        self.word(Piece::Text(text.to_string()), style, can_break);
-        if text.is_empty() || text.ends_with(is_space) {
+        let mut cuts = Vec::new();
+        while let Some((at, c)) = chars.next() {
+            let after = chars.peek().map(|c| c.1);
+            if self.reader.next(c, after, how.word) == Place::Free && wraps {
+                cuts.push(at);
+            }
+        }
+        let at = self.words.len();
+        if cuts.is_empty() && !text.ends_with(SOFT_HYPHEN) {
+            let text = if text == "\t" { "" } else { text };
+            self.word(Piece::Text(text.to_string()), style, can_break);
+        } else {
+            for (i, (part, width, at_end)) in parts(text, &cuts, style, cx).into_iter().enumerate()
+            {
+                self.word(Piece::Text(part.to_string()), style, i > 0 || can_break);
+                if let Some(word) = self.words.last_mut() {
+                    (word.width, word.at_end, word.is_rest) = (width, Some(at_end), i > 0);
+                }
+            }
+        }
+        self.words[at].splits = splits;
+        if text == "\t" || text.ends_with(is_space) {
             self.spaced = Some(wraps);
         }
         self.can_end = wraps;
+        self.last = how;
+        self.splits |= how.splits() != OverflowWrap::Normal;
     }
 
     fn word(&mut self, piece: Piece, style: BoxStyleRef, can_break: bool) {
@@ -265,7 +389,7 @@ impl Run {
         }
         let space_before = self.pending_space.take();
         let is_text = is_text(&piece);
-        (self.spaced, self.closed) = (None, false);
+        (self.spaced, self.closed, self.after_wbr) = (None, false, false);
         self.words.push(Word {
             space_goes_on: space_before.is_some() && last == space_before && !before,
             goes_on: is_text
@@ -279,10 +403,109 @@ impl Run {
             inline: 0,
             space: 0.0,
             can_break: can_break || after_break,
+            splits: OverflowWrap::Normal,
+            is_rest: false,
             x: 0.0,
             width: 0.0,
+            at_end: None,
             hang: 0.0,
         });
+    }
+
+    /// How much wider the word `i` is if a line ends after it.
+    pub(super) fn over(&self, i: usize) -> f32 {
+        let (Some(word), Some(next)) = (self.words.get(i), self.words.get(i + 1)) else {
+            return 0.0;
+        };
+        let ends = next.can_break || next.splits != OverflowWrap::Normal;
+        // Before a space there is nothing to kern with, but the hyphen is seen if the text goes on after it.
+        let goes_on = word.has_soft_hyphen()
+            && next.space_before == Some(word.style)
+            && next.style == word.style;
+        let is_beside =
+            (next.space_before.is_none() || goes_on) && !matches!(next.piece, Piece::Break(_));
+        match word.at_end {
+            Some(at_end) if ends && is_beside => at_end - word.width,
+            _ => 0.0,
+        }
+    }
+
+    /// Give each word that a ligature is cut into the same part of its width, as Chrome does.
+    // shortcut: at the start of a line what is left of it keeps that, though its own glyph differs by up
+    // to 1 px; measure it again there when a page breaks such words.
+    pub(super) fn share_ligatures(&mut self) {
+        let mut first = 0;
+        for i in 0..self.words.len() {
+            let word = &self.words[i];
+            let is_in = word.is_rest && word.width == 0.0 && !word.has_soft_hyphen();
+            if !is_in || word.at_end == Some(0.0) {
+                first = i;
+                continue;
+            }
+            // The words before have the same part of it.
+            let count = (i - first) as f32;
+            let share = self.words[first].width * count / (count + 1.0);
+            for word in &mut self.words[first..=i] {
+                word.width = share;
+            }
+        }
+    }
+
+    /// Cut the words, whose widths are known, at each place where `overflow-wrap` lets a line end. With a
+    /// `limit` only those among words that stay together and are wider than that. Without one only those
+    /// with `anywhere`, where lines can end then as they do elsewhere: for the least width.
+    pub(super) fn split_words<M: TextMeasurer>(&mut self, limit: Option<f32>, cx: &Cx<M>) {
+        if !self.splits {
+            return;
+        }
+        let words = std::mem::take(&mut self.words);
+        let mut new: Vec<Word> = Vec::with_capacity(words.len());
+        let mut asides = self.asides.iter_mut().peekable();
+        // Where the words that stay together with this one end, and whether they are too wide.
+        let (mut end, mut is_wide) = (0, true);
+        let width = |w: &Word| w.space + w.width.max(w.at_end.unwrap_or(0.0));
+        let mut widths = words.iter().map(|w| (w.can_break, width(w)));
+        let mut next = widths.next();
+        let mut groups: Vec<(usize, bool)> = Vec::new();
+        while let Some((_, mut width)) = next {
+            end += 1;
+            next = widths.next();
+            while let Some((false, more)) = next {
+                width += more;
+                end += 1;
+                next = widths.next();
+            }
+            groups.push((end, limit.is_none_or(|limit| width > limit)));
+        }
+        let mut groups = groups.into_iter();
+        end = 0;
+        for (i, mut word) in words.into_iter().enumerate() {
+            while let Some(aside) = asides.next_if(|a| a.word == i) {
+                aside.word = new.len();
+            }
+            if i == end {
+                (end, is_wide) = groups.next().unwrap_or((usize::MAX, false));
+            }
+            if limit.is_none() {
+                word.can_break |= word.splits == OverflowWrap::Anywhere;
+            }
+            let how = Wrapping::of(cx.styled, word.style).splits();
+            let applies = match limit {
+                Some(_) => is_wide && how != OverflowWrap::Normal,
+                None => how == OverflowWrap::Anywhere,
+            };
+            match &word.piece {
+                Piece::Text(text) if applies => {
+                    let text = text.clone();
+                    split_word(word, &text, limit.is_none(), how, cx, &mut new);
+                }
+                _ => new.push(word),
+            }
+        }
+        for aside in asides {
+            aside.word = new.len();
+        }
+        self.words = new;
     }
 
     /// Whether the aside `k` is the end of an inline box that comes right after the word `i`.
@@ -298,5 +521,55 @@ impl Run {
             after_space: self.pending_space.is_some(),
             before_space: false,
         });
+    }
+}
+
+/// Add the least parts of `word`, which is `text`, to `out`.
+fn split_word<M: TextMeasurer>(
+    mut word: Word,
+    text: &str,
+    can_break: bool,
+    how: OverflowWrap,
+    cx: &Cx<M>,
+    out: &mut Vec<Word>,
+) {
+    let mut reader = Reader::default();
+    let mut cuts = Vec::new();
+    for (at, c) in text.char_indices() {
+        let place = reader.next(c, None, WordBreak::Normal);
+        if place != Place::Inside && at > 0 {
+            cuts.push(at);
+        }
+    }
+    if cuts.is_empty() {
+        return out.push(word);
+    }
+    // The last part is as wide as it is in the word, also as the end of a ligature.
+    let over = word.at_end.map_or(0.0, |w| w - word.width);
+    let parts = parts(text, &cuts, word.style, cx);
+    let (total, hang, last) = (word.width, word.hang, parts.len().saturating_sub(1));
+    let mut before = 0.0;
+    word.hang = 0.0;
+    for (i, (part, width, at_end)) in parts.into_iter().enumerate() {
+        let is_last = i == last;
+        let width = if is_last { total - before } else { width };
+        before += width;
+        let part = Word {
+            piece: Piece::Text(part.to_string()),
+            style: word.style,
+            space_before: word.space_before.take(),
+            inline: word.inline,
+            space: std::mem::take(&mut word.space),
+            space_goes_on: std::mem::take(&mut word.space_goes_on),
+            goes_on: std::mem::replace(&mut word.goes_on, true),
+            can_break: std::mem::replace(&mut word.can_break, can_break),
+            splits: std::mem::replace(&mut word.splits, how),
+            is_rest: std::mem::replace(&mut word.is_rest, true),
+            x: 0.0,
+            width,
+            at_end: Some(if is_last { width + over } else { at_end }),
+            hang: if is_last { hang } else { 0.0 },
+        };
+        out.push(part);
     }
 }
