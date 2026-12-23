@@ -16,9 +16,7 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
     let outer = snapped(&border_box);
     let corners = used_corners(&style.border_radius, &border_box, &outer);
     let edges = b.dimensions.border;
-    let widths = [edges.top, edges.right, edges.bottom, edges.left];
-    // shortcut: a round border has one color, that of its widest side; CSS joins the sides on diagonals.
-    let ring = (1..4).fold(0, |widest, i| if widths[i] > widths[widest] { i } else { widest });
+    let sides = Side::all(&edges, &style.border_color);
     let (inner, inner_corners) = inside(&outer, &corners, &edges);
 
     if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
@@ -31,7 +29,9 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
             out.push(PaintCmd::FillRect { rect: border_box, color });
         } else if color.a != 0 {
             // Under an opaque border it would show along the outer edge.
-            let is_covered = style.border_color[ring].a == 255;
+            let shown = sides.iter().find(|side| side.width > 0.0);
+            let is_covered = sides.iter().all(|s| s.width == 0.0 || shown.is_some_and(|t| t.color == s.color))
+                && shown.is_none_or(|side| side.color.a == 255);
             let (rect, corners) = if is_covered { (inner, inner_corners) } else { (outer, corners) };
             out.push(PaintCmd::FillRound { rect, corners, color });
         }
@@ -43,10 +43,45 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
     }
 
     if corners.is_square() {
-        emit_sides(&outer, &edges, &style.border_color, out);
-    } else if widths[ring] > 0.0 && style.border_color[ring].a != 0 {
-        let color = style.border_color[ring];
+        emit_sides(&outer, &sides, out);
+        return;
+    }
+    // One ring for each color, with only the sides that have it.
+    // shortcut: where two of them meet, both get thinner around the corner, while CSS parts them on its diagonal;
+    // upgrade with a clip.
+    for (i, side) in sides.iter().enumerate() {
+        let color = side.color;
+        if side.is_hidden() || sides[..i].iter().any(|s| !s.is_hidden() && s.color == color) {
+            continue;
+        }
+        let width = |of: usize| if sides[of].color == color { sides[of].width } else { 0.0 };
+        let edges = EdgeSizes { top: width(0), right: width(1), bottom: width(2), left: width(3) };
+        let (inner, inner_corners) = inside(&outer, &corners, &edges);
         out.push(PaintCmd::FillRing { outer, outer_corners: corners, inner, inner_corners, color });
+    }
+}
+
+/// One side of a border. Without a style it has no width.
+struct Side {
+    width: f32,
+    color: Rgba,
+}
+
+impl Side {
+    /// Top, right, bottom, left.
+    fn all(edges: &EdgeSizes, colors: &[Rgba; 4]) -> [Side; 4] {
+        let widths = [edges.top, edges.right, edges.bottom, edges.left];
+        std::array::from_fn(|i| Side { width: widths[i], color: colors[i] })
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.width <= 0.0 || self.color.a == 0
+    }
+
+    fn fill(&self, rect: Rect, out: &mut Vec<PaintCmd>) {
+        if self.color.a != 0 && rect.width > 0.0 && rect.height > 0.0 {
+            out.push(PaintCmd::FillRect { rect, color: self.color });
+        }
     }
 }
 
@@ -82,20 +117,59 @@ fn inside(outer: &Rect, corners: &Corners, edges: &EdgeSizes) -> (Rect, Corners)
     (rect, Corners { x: less(&corners.x, &across), y: less(&corners.y, &down) })
 }
 
-/// The border of a square box, with `colors` from the top on. A side without a style has no width.
-// shortcut: the corners belong to the top and the bottom, where CSS joins the sides on diagonals.
-fn emit_sides(outer: &Rect, edges: &EdgeSizes, colors: &[Rgba; 4], out: &mut Vec<PaintCmd>) {
+/// The most strips of one corner, and from how many commands on corners are not parted. A few bytes of a page
+/// can have a border of any width, on any number of boxes.
+// shortcut: wider corners have steps of several px, and those of pages with more commands go to the top and
+// the bottom; raise them if a page needs it.
+const MAX_STRIPS: f32 = 256.0;
+const MAX_COMMANDS: usize = 300_000;
+
+/// The border of a square box. A corner where two colors meet is parted along its diagonal.
+fn emit_sides(outer: &Rect, sides: &[Side; 4], out: &mut Vec<PaintCmd>) {
     let Rect { x, y, width, height } = *outer;
-    let (right, bottom, side) = (x + width, y + height, height - edges.top - edges.bottom);
-    let sides = [
-        (edges.top, colors[0], Rect { x, y, width, height: edges.top }),
-        (edges.bottom, colors[2], Rect { x, y: bottom - edges.bottom, width, height: edges.bottom }),
-        (edges.left, colors[3], Rect { x, y: y + edges.top, width: edges.left, height: side }),
-        (edges.right, colors[1], Rect { x: right - edges.right, y: y + edges.top, width: edges.right, height: side }),
-    ];
-    for (side_width, color, rect) in sides {
-        if side_width > 0.0 && color.a != 0 {
-            out.push(PaintCmd::FillRect { rect, color });
+    let (right, bottom) = (x + width, y + height);
+    let [top_side, right_side, bottom_side, left_side] = sides;
+    let is_full = out.len() > MAX_COMMANDS;
+    let parts = |a: &Side, b: &Side| {
+        a.width > 0.0 && b.width > 0.0 && a.color != b.color && a.width.max(b.width) > 1.0 && !is_full
+    };
+    // The corners that are whole belong to the top and the bottom.
+    for (side, y) in [(top_side, y), (bottom_side, bottom - bottom_side.width)] {
+        let from = if parts(side, left_side) { x + left_side.width } else { x };
+        let to = if parts(side, right_side) { right - right_side.width } else { right };
+        side.fill(Rect { x: from, y, width: to - from, height: side.width }, out);
+    }
+    let between = height - top_side.width - bottom_side.width;
+    for (side, x) in [(left_side, x), (right_side, right - right_side.width)] {
+        side.fill(Rect { x, y: y + top_side.width, width: side.width, height: between }, out);
+    }
+    for (is_top, is_left) in [(true, true), (true, false), (false, true), (false, false)] {
+        let down = if is_top { top_side } else { bottom_side };
+        let across = if is_left { left_side } else { right_side };
+        if !parts(down, across) {
+            continue;
+        }
+        // `u` and `v` are how far a part of the corner is from the edges of the box.
+        let mut fill = |side: &Side, u: [f32; 2], v: [f32; 2]| {
+            let x = if is_left { x + u[0] } else { right - u[1] };
+            let y = if is_top { y + v[0] } else { bottom - v[1] };
+            side.fill(Rect { x, y, width: u[1] - u[0], height: v[1] - v[0] }, out);
+        };
+        let (w, h) = (across.width, down.width);
+        let count = w.min(h).min(MAX_STRIPS).max(1.0);
+        for i in 0..count as usize {
+            let strip = |of: f32| [i, i + 1].map(|i| (of * i as f32 / count).floor());
+            let middle = (i as f32 + 0.5) / count;
+            // Chrome has a mix of both colors on the diagonal; here each pixel has one.
+            if h <= w {
+                let (rows, at) = (strip(h), (w * middle).round());
+                fill(across, [0.0, at], rows);
+                fill(down, [at, w], rows);
+            } else {
+                let (columns, at) = (strip(w), (h * middle).round());
+                fill(down, columns, [0.0, at]);
+                fill(across, columns, [at, h]);
+            }
         }
     }
 }
@@ -208,7 +282,7 @@ mod tests {
 
     #[test]
     fn each_side_has_its_color() {
-        let (red, green, blue, black) = (0xff0000, 0x008000, 0x0000ff, 0);
+        let (red, green, blue) = (0xff0000, 0x008000, 0x0000ff);
         let sides = |css: &str| -> Vec<(Rect, u32)> {
             let side = |c: &PaintCmd| match c {
                 PaintCmd::FillRect { rect, color: c } => {
@@ -219,38 +293,94 @@ mod tests {
             let html = "<div></div>";
             list(html, &format!("div{{width:20px;height:10px;{css}}}")).iter().map(side).collect()
         };
-        assert_eq!(sides("border:solid;border-width:1px 2px 3px 4px;border-color:red green blue black"), [
-            (rect(0.0, 0.0, 26.0, 1.0), red),
-            (rect(0.0, 11.0, 26.0, 3.0), blue),
-            (rect(0.0, 1.0, 4.0, 10.0), black),
-            (rect(24.0, 1.0, 2.0, 10.0), green),
+        // A corner of 1 px, or of one color, is whole.
+        assert_eq!(sides("border:solid;border-width:1px 1px 3px 4px;border-color:red green blue blue"), [
+            (rect(4.0, 0.0, 21.0, 1.0), red),
+            (rect(0.0, 11.0, 24.0, 3.0), blue),
+            (rect(0.0, 1.0, 4.0, 10.0), blue),
+            (rect(24.0, 1.0, 1.0, 10.0), green),
+            // Top left, where the left side is wider, and bottom right.
+            (rect(0.0, 0.0, 2.0, 1.0), blue),
+            (rect(2.0, 0.0, 2.0, 1.0), red),
+            (rect(24.0, 12.0, 1.0, 2.0), blue),
+            (rect(24.0, 11.0, 1.0, 1.0), green),
         ]);
         assert_eq!(sides("border-left:4px solid red"), [(rect(0.0, 0.0, 4.0, 10.0), red)]);
         assert_eq!(sides("border:1px solid red;border-bottom-color:transparent;border-left-style:none"), [
             (rect(0.0, 0.0, 21.0, 1.0), red),
             (rect(20.0, 1.0, 1.0, 10.0), red),
         ]);
+        // The arrow of a menu: a row for each px, each 2 px narrower.
+        let arrow = sides("width:0;height:0;border:3px solid transparent;border-top-color:blue");
+        let mut rows = [0.0; 3];
+        for (r, color) in &arrow {
+            assert_eq!((r.height, *color), (1.0, blue));
+            rows[r.y as usize] += r.width;
+        }
+        assert_eq!(rows, [4.0, 2.0, 0.0]);
     }
 
     #[test]
-    fn a_round_border_has_the_color_of_its_widest_side() {
-        let ring = |css: &str| {
-            let css = format!("div{{width:20px;height:10px;border-radius:5px;border:1px solid;{css}}}");
-            let cmds = list("<div></div>", &css);
-            cmds.iter().rev().find_map(|c| match c {
-                PaintCmd::FillRing { color, .. } => Some((color.r, color.g, color.b)),
-                _ => None,
-            })
+    fn corners_of_any_size_are_parted_into_few_strips() {
+        let area = |css: &str| {
+            let cmds = list("<div></div>", &format!("div{{width:0;height:0;border:solid red;border-top-color:blue;{css}}}"));
+            let (mut red, mut blue) = (0.0, 0.0);
+            for c in &cmds {
+                match c {
+                    PaintCmd::FillRect { rect: r, color } if color.r == 255 => red += r.width as f64 * r.height as f64,
+                    PaintCmd::FillRect { rect: r, .. } => blue += r.width as f64 * r.height as f64,
+                    other => panic!("{other:?}"),
+                }
+            }
+            (cmds.len(), red, blue)
         };
-        assert_eq!(ring("border-color:red blue"), Some((255, 0, 0)));
-        assert_eq!(ring("border-color:red blue;border-left-width:2px"), Some((0, 0, 255)));
-        assert_eq!(ring("border-color:red;border-right:2px solid transparent"), None);
-        assert_eq!(ring("border:0 solid red"), None);
+        let (count, red, blue) = area("border-width:10000px");
+        assert!(count <= 4 + 4 * 256, "{count}");
+        assert_eq!(red + blue, 4e8);
+        assert!((blue / 1e8 - 1.0).abs() < 0.01, "{blue}");
+        let (_, red, blue) = area("border-width:9px 5px 7px 2px");
+        // Half of 9 x 7 px.
+        assert_eq!((red + blue, blue), (7.0 * 16.0, 32.0));
+        let (count, ..) = area("border-width:1e30px");
+        assert!(count <= 4 + 4 * 256, "{count}");
+    }
+
+    #[test]
+    fn a_page_of_many_corners_stops_parting_them() {
+        let css = "i{display:block;border:20px solid red;border-top-color:blue}";
+        let count = list(&"<i></i>".repeat(20_000), css).len();
+        assert!(count < 20_000 * 4 + MAX_COMMANDS, "{count}");
+        assert!(count > MAX_COMMANDS, "{count}");
+    }
+
+    #[test]
+    fn a_round_border_has_a_ring_for_each_color() {
+        let rings = |css: &str| -> Vec<((u8, u8, u8), Rect)> {
+            let css = format!("div{{width:20px;height:10px;border-radius:5px;border:1px solid;{css}}}");
+            let ring = |c: &PaintCmd| match c {
+                PaintCmd::FillRing { color, inner, .. } => ((color.r, color.g, color.b), *inner),
+                other => panic!("{other:?}"),
+            };
+            list("<div></div>", &css).iter().map(ring).collect()
+        };
+        assert_eq!(rings("border-color:red"), [((255, 0, 0), rect(1.0, 1.0, 20.0, 10.0))]);
+        assert_eq!(rings("border-color:red blue;border-left-width:3px"), [
+            ((255, 0, 0), rect(0.0, 1.0, 24.0, 10.0)),
+            ((0, 0, 255), rect(3.0, 0.0, 20.0, 12.0)),
+        ]);
+        // What does not show takes no part.
+        let css = "border-color:transparent transparent red;border-left-style:none";
+        assert_eq!(rings(css), [((255, 0, 0), rect(0.0, 0.0, 21.0, 11.0))]);
+        assert_eq!(rings("border:0 solid red"), []);
         // The background goes under a border that shows it.
-        let css = "background:red;border:2px solid #00f8;border-top-color:lime;border-left:3px solid blue";
-        assert_eq!(shapes(&format!("width:20px;height:10px;border-radius:5px;{css}"))[0].1, rect(3.0, 2.0, 20.0, 10.0));
-        let css = "background:red;border:2px solid blue;border-left:3px solid #00f8";
-        assert_eq!(shapes(&format!("width:20px;height:10px;border-radius:5px;{css}"))[0].1, rect(0.0, 0.0, 25.0, 14.0));
+        let background = |css: &str| {
+            shapes(&format!("width:20px;height:10px;border-radius:5px;background:red;border:2px solid blue;{css}"))[0].1
+        };
+        let all = rect(0.0, 0.0, 24.0, 14.0);
+        assert_eq!(background(""), rect(2.0, 2.0, 20.0, 10.0));
+        assert_eq!(background("border-top:none"), rect(2.0, 0.0, 20.0, 10.0));
+        assert_eq!(background("border-color:#00f8"), all);
+        assert_eq!(background("border-top-color:lime"), all);
     }
 
     #[test]
