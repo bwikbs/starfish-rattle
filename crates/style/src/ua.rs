@@ -3,13 +3,14 @@
 
 use starfish_css::{Stylesheet, parse_stylesheet};
 
-// shortcut: `<dialog open>` is hidden too, and `<details>` without `open` shows all; upgrade with
-// attribute selectors. The look of a link is in hints.rs until then.
+// No `:first-child`, `:empty`, `+` or the like: they would cost the sharing of styles between siblings on
+// every page.
+// shortcut: an open <dialog> stands where it is in the page; it needs `fit-content` to be in the middle.
 const UA_CSS: &str = r#"
 html, body, div, p, section, article, header, footer, nav, main, aside,
 h1, h2, h3, h4, h5, h6, hgroup, ul, ol, menu, dir, li, dl, dt, dd, blockquote,
 pre, listing, plaintext, xmp, table, figure, figcaption, address, hr, form,
-fieldset, legend, center, details, summary, search { display: block }
+fieldset, legend, center, details, summary, search, dialog { display: block }
 
 span, a, b, i, em, strong, small, code, label, abbr, cite, q, sub, sup,
 u, s, mark, br { display: inline }
@@ -17,7 +18,7 @@ u, s, mark, br { display: inline }
 img, button, input, select, textarea { display: inline-block }
 
 head, title, meta, link, style, script, base, basefont, area, datalist, noembed,
-noframes, param, rp, template, dialog { display: none }
+noframes, param, rp, template { display: none }
 
 body   { margin: 8px }
 p      { margin: 1em 0 }
@@ -49,6 +50,9 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 center { text-align: -webkit-center }
 b, strong { font-weight: bold }
+a:link { color: #0000ee; text-decoration: underline }
+dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
+[hidden], dialog:not([open]) { display: none }
 th     { font-weight: bold; text-align: center }
 small, sub, sup { font-size: smaller }
 big    { font-size: larger }

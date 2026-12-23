@@ -2,17 +2,17 @@
 //! Selector matching against the DOM, from the root down.
 //!
 //! The original walks up from each element and backtracks. Here an element's hits come from those of
-//! its ancestors, so a page costs at most elements times compounds however it is nested. An index by
-//! id, class and tag spares an element most compounds that can't match it.
+//! its ancestors and of the siblings before it, so a page costs at most elements times compounds however it
+//! is nested. An index by id, class, tag and attribute spares an element most compounds that can't match it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use starfish_css::{Combinator, Compound, Selector, SelectorPart, Specificity};
-use starfish_dom::{Document, NodeId};
+use starfish_css::{AttrOp, AttrTest, Combinator, Compound, Pseudo, Selector, SelectorPart, Specificity};
+use starfish_dom::{Document, NodeId, NodeKind};
 
 use crate::hints;
 
-/// Whether `element` (an element node) matches `selector`.
+/// Whether `element` (an element node) matches `selector`. Never for one with a pseudo-element.
 pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     let mut path = vec![element];
     let mut node = element;
@@ -20,43 +20,92 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
         path.push(p);
         node = p;
     }
-    let mut matcher = Matcher::default();
+    let mut matcher = Matcher::new();
     matcher.add(0, selector);
     let mut hit = false;
     for node in path.into_iter().rev() {
-        let hits = matcher.hits(&Subject::new(doc, node));
-        hit = !matcher.matched_rules(&hits).is_empty();
-        matcher.enter(matcher.marks(&hits));
+        // First the siblings before it, which `+` and `~` ask for.
+        let mut at = doc.parent(node).and_then(|p| doc.first_child(p));
+        while let Some(sibling) = at {
+            if doc.tag_name(sibling).is_some() {
+                matcher.visit(doc, sibling);
+                let subject = matcher.subject(doc, sibling);
+                let hits = matcher.hits(doc, sibling, &subject);
+                hit = !matcher.matched_rules(&hits).is_empty();
+                matcher.enter(matcher.marks(&hits), &subject);
+                if sibling == node {
+                    break;
+                }
+                matcher.leave();
+            }
+            at = doc.next_sibling(sibling);
+        }
     }
     hit
 }
 
-/// All of an element that decides its style, looked up once. Siblings with equal ones share a style.
+/// All that decides the style of an element but for its place in the document, looked up once.
 #[derive(PartialEq)]
 pub(crate) struct Subject<'a> {
     pub tag: &'a str,
     id: Option<&'a str>,
     /// Sorted, each once.
     classes: Vec<&'a str>,
+    /// The attributes it has of those that a selector asks for, by name.
+    attrs: Vec<(&'a str, &'a str)>,
+    empty: bool,
+    link: bool,
+    checked: bool,
+    placeholder: bool,
+    /// `None` if it can't be, or no selector asks.
+    disabled: Option<bool>,
     /// The `style` attribute.
     pub style: Option<&'a str>,
     /// The presentational attributes that count on this element, with their values.
     pub hints: Vec<(&'static str, &'a str)>,
 }
 
-impl<'a> Subject<'a> {
-    pub(crate) fn new(doc: &'a Document, element: NodeId) -> Subject<'a> {
-        let class = doc.get_attribute(element, "class").unwrap_or("");
-        let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
-        classes.sort();
-        classes.dedup();
-        let tag = doc.tag_name(element).unwrap_or("");
-        Subject {
-            tag,
-            id: doc.get_attribute(element, "id"),
-            classes,
-            style: doc.get_attribute(element, "style"),
-            hints: hints::attributes(doc, element, tag),
+impl Subject<'_> {
+    /// Whether the two declare the same themselves.
+    pub(crate) fn declares_like(&self, other: &Subject) -> bool {
+        self.tag == other.tag && self.style == other.style && self.hints == other.hints
+    }
+}
+
+/// What the selectors ask for besides tags, ids and classes. The rest is not looked up.
+#[derive(Default)]
+struct Uses<'a> {
+    attrs: BTreeSet<&'a str>,
+    link: bool,
+    checked: bool,
+    placeholder: bool,
+    disabled: bool,
+    empty: bool,
+    nth: bool,
+    next: bool,
+    later: bool,
+}
+
+impl<'a> Uses<'a> {
+    fn add(&mut self, compound: &'a Compound) {
+        for test in &compound.attrs {
+            self.attrs.insert(&test.name);
+        }
+        for pseudo in &compound.pseudos {
+            match pseudo {
+                Pseudo::Root | Pseudo::Never => {}
+                Pseudo::Empty => self.empty = true,
+                Pseudo::Nth { .. } => self.nth = true,
+                Pseudo::Link => self.link = true,
+                Pseudo::Checked => self.checked = true,
+                Pseudo::PlaceholderShown => self.placeholder = true,
+                Pseudo::Disabled | Pseudo::Enabled => self.disabled = true,
+                Pseudo::Not(list) | Pseudo::Is(list) => {
+                    for inner in list {
+                        self.add(inner);
+                    }
+                }
+            }
         }
     }
 }
@@ -71,23 +120,96 @@ struct Step<'a> {
     ends: Option<(usize, Specificity)>,
 }
 
-/// The selectors of all rules, and where their compounds match on the path to the current element.
+/// Something that an element needs to match a compound, and by which the compound is found.
+enum Key<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    /// An attribute and its whole value.
+    Value(&'a str, &'a str),
+    Tag(&'a str),
+    Attr(&'a str),
+    None,
+}
+
+fn key(compound: &Compound) -> Key<'_> {
+    if let Some(id) = compound.ids.first() {
+        return Key::Id(id);
+    }
+    if let Some(class) = compound.classes.first() {
+        return Key::Class(class);
+    }
+    if let Some(test) = compound.attrs.iter().find(|t| t.op == AttrOp::Equals && !t.ignore_case) {
+        return Key::Value(&test.name, &test.value);
+    }
+    if let Some(tag) = &compound.tag {
+        return Key::Tag(tag);
+    }
+    if let Some(test) = compound.attrs.first() {
+        return Key::Attr(&test.name);
+    }
+    // As in `:where(.a)`.
+    let inner = compound.pseudos.iter().find_map(|p| match p {
+        Pseudo::Is(list) if list.len() == 1 => list.first(),
+        _ => None,
+    });
+    inner.map_or(Key::None, key)
+}
+
+/// The place of an element among its siblings, from 1: from the start and from the end.
+#[derive(Default, Clone, Copy)]
+struct Place {
+    any: [usize; 2],
+    of_type: [usize; 2],
+}
+
+/// The elements among some siblings: how many the current is and how many there are.
+struct Counts<'a> {
+    any: [usize; 2],
+    of_type: BTreeMap<&'a str, [usize; 2]>,
+}
+
+/// An element entered and not left, as its children see it. The first is the document.
 #[derive(Default)]
+struct Level<'a> {
+    /// `None` for the document.
+    marks: Option<Marks>,
+    /// Of the child left last.
+    previous: Option<Marks>,
+    /// The steps that match on a child left, with one bit for each. Empty for none.
+    earlier: Vec<u64>,
+    /// Of its children, `None` before the first.
+    counts: Option<Counts<'a>>,
+    /// Whether it is a disabled <fieldset>, and whether it is in one.
+    disables: bool,
+    disabled: bool,
+    /// Whether a child was a <legend>.
+    legend: bool,
+}
+
+/// The selectors of all rules, and where their compounds match on the path to the current element.
 pub(crate) struct Matcher<'a> {
     steps: Vec<Step<'a>>,
-    /// Each step is in one of these, by the first it has: an id, a class, a tag or nothing.
+    /// Each step is in one of these, by its `Key`.
     by_id: BTreeMap<&'a str, Vec<usize>>,
     by_class: BTreeMap<&'a str, Vec<usize>>,
+    by_value: BTreeMap<(&'a str, &'a str), Vec<usize>>,
     by_tag: BTreeMap<&'a str, Vec<usize>>,
+    by_attr: BTreeMap<&'a str, Vec<usize>>,
     others: Vec<usize>,
-    /// The marks of each element entered and not left.
-    path: Vec<Marks>,
+    uses: Uses<'a>,
+    /// Never empty.
+    path: Vec<Level<'a>>,
+    /// Of the element visited last.
+    place: Place,
+    /// Whether that one is in a disabled <fieldset>, and not in the first <legend> of it.
+    disabled: bool,
 }
 
 /// Where steps match, as seen from an element's children: a (here, above) pair for each 64 steps, with
 /// one bit for each. `here` is on the element, `above` on an ancestor of it.
 // Bits, because each open element has them: a list of hits takes far more on a deep page that most
 // selectors match.
+#[derive(PartialEq)]
 pub(crate) struct Marks(Vec<(u64, u64)>);
 
 impl Marks {
@@ -101,33 +223,162 @@ impl Marks {
 }
 
 impl<'a> Matcher<'a> {
+    pub(crate) fn new() -> Matcher<'a> {
+        Matcher {
+            steps: Vec::new(),
+            by_id: BTreeMap::new(),
+            by_class: BTreeMap::new(),
+            by_value: BTreeMap::new(),
+            by_tag: BTreeMap::new(),
+            by_attr: BTreeMap::new(),
+            others: Vec::new(),
+            uses: Uses::default(),
+            path: vec![Level::default()],
+            place: Place::default(),
+            disabled: false,
+        }
+    }
+
     pub(crate) fn add(&mut self, rule: usize, selector: &'a Selector) {
+        let never = |part: &SelectorPart| match part {
+            SelectorPart::Compound(c) => c.pseudos.iter().any(|p| matches!(p, Pseudo::Never)),
+            SelectorPart::Combinator(_) => false,
+        };
+        if selector.pseudo.is_some() || selector.parts.iter().any(never) {
+            return;
+        }
         let mut combinator = None;
         for part in &selector.parts {
             let compound = match part {
                 SelectorPart::Compound(c) => c,
                 SelectorPart::Combinator(c) => {
+                    self.uses.next |= *c == Combinator::Next;
+                    self.uses.later |= *c == Combinator::Later;
                     combinator = Some(c);
                     continue;
                 }
             };
-            let steps = match (compound.ids.first(), compound.classes.first(), &compound.tag) {
-                (Some(id), _, _) => self.by_id.entry(id).or_default(),
-                (_, Some(class), _) => self.by_class.entry(class).or_default(),
-                (_, _, Some(tag)) => self.by_tag.entry(tag).or_default(),
-                _ => &mut self.others,
+            self.uses.add(compound);
+            let steps = match key(compound) {
+                Key::Id(id) => self.by_id.entry(id).or_default(),
+                Key::Class(class) => self.by_class.entry(class).or_default(),
+                Key::Value(name, value) => self.by_value.entry((name, value)).or_default(),
+                Key::Tag(tag) => self.by_tag.entry(tag).or_default(),
+                Key::Attr(name) => self.by_attr.entry(name).or_default(),
+                Key::None => &mut self.others,
             };
             let parts = compound.ids.len() + compound.classes.len() + usize::from(compound.tag.is_some());
+            let more = parts > 1 || !compound.attrs.is_empty() || !compound.pseudos.is_empty();
             steps.push(self.steps.len());
-            self.steps.push(Step { compound: (parts > 1).then_some(compound), combinator, ends: None });
+            self.steps.push(Step { compound: more.then_some(compound), combinator, ends: None });
         }
         if let Some(last) = self.steps.last_mut() {
             last.ends = Some((rule, selector.specificity));
         }
     }
 
-    /// The steps that match on `subject`, a child of the element entered last. Sorted.
-    pub(crate) fn hits(&self, subject: &Subject) -> Vec<usize> {
+    /// `element`, the one visited last, as the selectors see it.
+    pub(crate) fn subject(&self, doc: &'a Document, element: NodeId) -> Subject<'a> {
+        let class = doc.get_attribute(element, "class").unwrap_or("");
+        let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
+        classes.sort();
+        classes.dedup();
+        let tag = doc.tag_name(element).unwrap_or("");
+        let mut attrs: Vec<(&'a str, &'a str)> = Vec::new();
+        if let NodeKind::Element(e) = doc.kind(element) {
+            for attr in &e.attrs {
+                if self.uses.attrs.contains(attr.name.as_str()) {
+                    attrs.push((&attr.name, &attr.value));
+                }
+            }
+        }
+        attrs.sort_by_key(|a| a.0);
+        let has = |name: &str| doc.get_attribute(element, name).is_some();
+        let kind = || doc.get_attribute(element, "type").unwrap_or("").to_ascii_lowercase();
+        let button = || matches!(kind().as_str(), "checkbox" | "radio");
+        let disabled = || match tag {
+            "button" | "input" | "select" | "textarea" | "fieldset" => Some(has("disabled") || self.disabled),
+            "optgroup" => Some(has("disabled")),
+            "option" => {
+                let group = doc.parent(element).filter(|p| doc.tag_name(*p) == Some("optgroup"));
+                Some(has("disabled") || group.is_some_and(|p| doc.get_attribute(p, "disabled").is_some()))
+            }
+            _ => None,
+        };
+        let empty = || {
+            let mut child = doc.first_child(element);
+            while child.is_some_and(|n| matches!(doc.kind(n), NodeKind::Comment(_))) {
+                child = child.and_then(|n| doc.next_sibling(n));
+            }
+            child.is_none()
+        };
+        // As in Chrome, where an empty `placeholder` will do. What HTML takes out of a value does not count.
+        let blank = || {
+            let value = doc.get_attribute(element, "value").unwrap_or("");
+            match kind().as_str() {
+                "date" | "time" | "month" | "week" | "datetime-local" | "range" | "color" | "checkbox" | "radio"
+                | "file" | "hidden" | "submit" | "image" | "reset" | "button" => false,
+                "number" => !value.parse::<f64>().is_ok_and(|n| n.is_finite()),
+                "email" | "url" => value.trim_ascii().is_empty(),
+                _ => value.bytes().all(|b| matches!(b, b'\n' | b'\r')),
+            }
+        };
+        Subject {
+            tag,
+            id: doc.get_attribute(element, "id"),
+            classes,
+            attrs,
+            empty: self.uses.empty && empty(),
+            link: self.uses.link && matches!(tag, "a" | "area") && has("href"),
+            checked: self.uses.checked
+                && ((tag == "input" && has("checked") && button()) || (tag == "option" && has("selected"))),
+            placeholder: self.uses.placeholder
+                && has("placeholder")
+                && ((tag == "input" && blank()) || (tag == "textarea" && empty())),
+            disabled: if self.uses.disabled { disabled() } else { None },
+            style: doc.get_attribute(element, "style"),
+            hints: hints::attributes(doc, element, tag),
+        }
+    }
+
+    /// Whether siblings with equal subjects can match different selectors.
+    pub(crate) fn tells_siblings_apart(&self) -> bool {
+        self.uses.nth || self.uses.next || self.uses.later
+    }
+
+    /// Goes on to `element`, a child of the one entered last. Call it for each child, in order.
+    pub(crate) fn visit(&mut self, doc: &'a Document, element: NodeId) {
+        let Some(level) = self.path.last_mut() else { return };
+        let tag = doc.tag_name(element).unwrap_or("");
+        if self.uses.disabled {
+            let first_legend = tag == "legend" && !level.legend;
+            level.legend |= first_legend;
+            self.disabled = level.disabled || (level.disables && !first_legend);
+        }
+        if !self.uses.nth {
+            return;
+        }
+        let counts = level.counts.get_or_insert_with(|| {
+            let mut counts = Counts { any: [0, 0], of_type: BTreeMap::new() };
+            let mut at = doc.parent(element).and_then(|p| doc.first_child(p));
+            while let Some(node) = at {
+                if let Some(tag) = doc.tag_name(node) {
+                    counts.any[1] += 1;
+                    counts.of_type.entry(tag).or_insert([0, 0])[1] += 1;
+                }
+                at = doc.next_sibling(node);
+            }
+            counts
+        });
+        let next = |c: &mut [usize; 2]| {
+            c[0] += 1;
+            [c[0], (c[1] + 1).saturating_sub(c[0])]
+        };
+        self.place = Place { any: next(&mut counts.any), of_type: next(counts.of_type.entry(tag).or_insert([0, 0])) };
+    }
+
+    /// The steps that match on `element`, the one visited last. Sorted.
+    pub(crate) fn hits(&self, doc: &Document, element: NodeId, subject: &Subject) -> Vec<usize> {
         let mut of_classes = Vec::new();
         for class in &subject.classes {
             if let Some(steps) = self.by_class.get(class) {
@@ -137,26 +388,39 @@ impl<'a> Matcher<'a> {
         // To look at the steps in their own order is far faster than class by class if there are many, as
         // neighbors are next to each other in memory.
         of_classes.sort();
+        let candidate = Candidate { doc, element, subject, place: self.place };
+        let mut hits = Vec::new();
+        self.collect(&candidate, &of_classes, &mut hits);
+        self.collect(&candidate, &self.others, &mut hits);
         let tag = self.by_tag.get(subject.tag);
         let id = subject.id.and_then(|id: &str| self.by_id.get(id));
-        let mut hits = Vec::new();
-        for steps in [Some(&of_classes), Some(&self.others), tag, id].into_iter().flatten() {
-            self.collect(subject, steps, &mut hits);
+        for steps in [tag, id].into_iter().flatten() {
+            self.collect(&candidate, steps, &mut hits);
+        }
+        for attr in &subject.attrs {
+            for steps in [self.by_attr.get(attr.0), self.by_value.get(attr)].into_iter().flatten() {
+                self.collect(&candidate, steps, &mut hits);
+            }
         }
         hits.sort();
         hits
     }
 
-    fn collect(&self, subject: &Subject, steps: &[usize], hits: &mut Vec<usize>) {
-        let parent = self.path.last();
+    fn collect(&self, candidate: &Candidate, steps: &[usize], hits: &mut Vec<usize>) {
+        let Some(level) = self.path.last() else { return };
+        let parent = level.marks.as_ref();
         for &i in steps {
             let step = &self.steps[i];
             let left = match step.combinator {
                 None => true,
                 Some(Combinator::Child) => parent.is_some_and(|p| p.here(i - 1)),
                 Some(Combinator::Descendant) => parent.is_some_and(|p| p.here(i - 1) || p.above(i - 1)),
+                Some(Combinator::Next) => level.previous.as_ref().is_some_and(|p| p.here(i - 1)),
+                Some(Combinator::Later) => {
+                    level.earlier.get((i - 1) / 64).is_some_and(|word| word >> ((i - 1) % 64) & 1 != 0)
+                }
             };
-            if left && step.compound.is_none_or(|c| compound_matches(subject, c)) {
+            if left && step.compound.is_none_or(|c| candidate.matches(c)) {
                 hits.push(i);
             }
         }
@@ -178,7 +442,7 @@ impl<'a> Matcher<'a> {
 
     /// The marks of a child of the element entered last, from its hits.
     pub(crate) fn marks(&self, hits: &[usize]) -> Marks {
-        let mut marks = match self.path.last() {
+        let mut marks = match self.path.last().and_then(|level| level.marks.as_ref()) {
             Some(parent) => parent.0.iter().map(|&(here, above)| (0, here | above)).collect(),
             None => vec![(0, 0); self.steps.len().div_ceil(64)],
         };
@@ -188,25 +452,101 @@ impl<'a> Matcher<'a> {
         Marks(marks)
     }
 
-    pub(crate) fn enter(&mut self, marks: Marks) {
-        self.path.push(marks);
+    /// The marks of the child left last, for a sibling that nothing tells apart from it.
+    pub(crate) fn take_previous(&mut self) -> Option<Marks> {
+        self.path.last_mut()?.previous.take()
+    }
+
+    pub(crate) fn previous(&self) -> Option<&Marks> {
+        self.path.last()?.previous.as_ref()
+    }
+
+    /// Goes into the element visited last.
+    pub(crate) fn enter(&mut self, marks: Marks, subject: &Subject) {
+        let disables = subject.tag == "fieldset" && subject.disabled == Some(true);
+        self.path.push(Level { marks: Some(marks), disables, disabled: self.disabled, ..Level::default() });
     }
 
     #[cfg(test)]
     pub(crate) fn kept_bytes(&self) -> usize {
-        self.path.iter().map(|m| m.0.capacity() * std::mem::size_of::<(u64, u64)>()).sum()
+        let pairs = |m: &Option<Marks>| m.as_ref().map_or(0, |m| m.0.capacity()) * std::mem::size_of::<(u64, u64)>();
+        self.path.iter().map(|l| pairs(&l.marks) + pairs(&l.previous) + l.earlier.capacity() * 8).sum()
     }
 
-    /// Returns the marks of the element it leaves.
-    pub(crate) fn leave(&mut self) -> Option<Marks> {
-        self.path.pop()
+    /// Leaves the element entered last.
+    pub(crate) fn leave(&mut self) {
+        let left = self.path.pop().and_then(|level| level.marks);
+        let (Some(marks), Some(level)) = (left, self.path.last_mut()) else { return };
+        if self.uses.later {
+            level.earlier.resize(marks.0.len(), 0);
+            for (word, (here, _)) in level.earlier.iter_mut().zip(&marks.0) {
+                *word |= here;
+            }
+        }
+        level.previous = Some(marks);
     }
 }
 
-/// All simple selectors in `c` must hold (AND).
-fn compound_matches(subject: &Subject, c: &Compound) -> bool {
-    // `universal` and no tag impose no constraint. Tags are lowercase on both sides.
-    c.tag.as_ref().is_none_or(|t| t == subject.tag)
-        && c.ids.iter().all(|want| Some(want.as_str()) == subject.id)
-        && c.classes.iter().all(|want| subject.classes.binary_search(&want.as_str()).is_ok())
+/// An element that compounds are tried on.
+struct Candidate<'b, 'a> {
+    doc: &'b Document,
+    element: NodeId,
+    subject: &'b Subject<'a>,
+    place: Place,
+}
+
+impl Candidate<'_, '_> {
+    /// All simple selectors in `c` must hold (AND).
+    fn matches(&self, c: &Compound) -> bool {
+        let subject = self.subject;
+        // `universal` and no tag impose no constraint. Tags are lowercase on both sides.
+        c.tag.as_ref().is_none_or(|t| t == subject.tag)
+            && c.ids.iter().all(|want| Some(want.as_str()) == subject.id)
+            && c.classes.iter().all(|want| subject.classes.binary_search(&want.as_str()).is_ok())
+            && c.attrs.iter().all(|test| {
+                subject.attrs.iter().find(|(name, _)| *name == test.name).is_some_and(|(_, v)| attr_matches(v, test))
+            })
+            && c.pseudos.iter().all(|pseudo| self.is(pseudo))
+    }
+
+    /// Recurses as deep as the parser lets functions nest.
+    fn is(&self, pseudo: &Pseudo) -> bool {
+        match pseudo {
+            Pseudo::Root => self.doc.parent(self.element) == Some(self.doc.root()),
+            Pseudo::Empty => self.subject.empty,
+            Pseudo::Nth { a, b, of_type, from_end } => {
+                let place = if *of_type { self.place.of_type } else { self.place.any };
+                let (a, b) = (i64::from(*a), i64::from(*b));
+                let distance = place[usize::from(*from_end)] as i64 - b;
+                // `n` counts from 0.
+                if a == 0 { distance == 0 } else { distance % a == 0 && distance / a >= 0 }
+            }
+            Pseudo::Link => self.subject.link,
+            Pseudo::Checked => self.subject.checked,
+            Pseudo::PlaceholderShown => self.subject.placeholder,
+            Pseudo::Disabled => self.subject.disabled == Some(true),
+            Pseudo::Enabled => self.subject.disabled == Some(false),
+            Pseudo::Not(list) => !list.iter().any(|c| self.matches(c)),
+            Pseudo::Is(list) => list.iter().any(|c| self.matches(c)),
+            Pseudo::Never => false,
+        }
+    }
+}
+
+fn attr_matches(value: &str, test: &AttrTest) -> bool {
+    let want = test.value.as_bytes();
+    // An empty part is in no value (Selectors 4, 6.2).
+    let some = !want.is_empty();
+    let same = |s: &[u8]| if test.ignore_case { s.eq_ignore_ascii_case(want) } else { s == want };
+    let value = value.as_bytes();
+    let (len, max) = (want.len(), value.len());
+    match test.op {
+        AttrOp::Exists => true,
+        AttrOp::Equals => same(value),
+        AttrOp::Word => some && value.split(|b| b.is_ascii_whitespace()).any(same),
+        AttrOp::Dash => value.get(..len).is_some_and(same) && matches!(value.get(len), None | Some(b'-')),
+        AttrOp::Prefix => some && value.get(..len).is_some_and(same),
+        AttrOp::Suffix => some && len <= max && same(&value[max - len..]),
+        AttrOp::Contains => some && value.windows(len).any(same),
+    }
 }

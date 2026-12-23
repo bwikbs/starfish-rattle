@@ -3,7 +3,9 @@
 
 use crate::color;
 use crate::model::{Component, Declaration, Rule, Stylesheet, Value};
-use crate::selector::{Combinator, Selector, SelectorBuilder};
+use crate::selector::{
+    AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorBuilder, Specificity,
+};
 use crate::tokenizer::{Token, Tokenizer};
 
 /// A token and the bytes `start..end` it covers in the source.
@@ -122,9 +124,9 @@ impl<'a> Parser<'a> {
         self.bump();
         let declarations = self.parse_declaration_list();
         // One bad selector drops the whole rule.
-        let selectors = self.toks[start..end]
-            .split(|t: &Spanned| t.tok == Token::Comma)
-            .map(parse_complex_selector)
+        let selectors = split_commas(&self.toks[start..end])
+            .into_iter()
+            .map(|part: &[Spanned]| self.complex_selector(part, 0))
             .collect::<Option<Vec<Selector>>>()?;
         Some(Rule {
             selectors,
@@ -313,24 +315,353 @@ fn component_len(toks: &[Spanned]) -> (usize, bool) {
     (toks.len(), false)
 }
 
-fn parse_complex_selector(toks: &[Spanned]) -> Option<Selector> {
-    let mut builder = SelectorBuilder::new();
-    let mut toks = trim_whitespace(toks).iter();
-    while let Some(t) = toks.next() {
-        match &t.tok {
-            Token::Whitespace => builder.push_combinator(Combinator::Descendant),
-            Token::Ident(name) => builder.set_tag(name.to_ascii_lowercase()),
-            Token::Hash(id) => builder.push_id(id.clone()),
-            Token::Delim('*') => builder.set_universal(),
-            Token::Delim('>') => builder.push_combinator(Combinator::Child),
-            Token::Delim('.') => match toks.next().map(|t: &Spanned| &t.tok) {
-                Some(Token::Ident(class)) => builder.push_class(class.clone()),
-                _ => builder.invalidate(),
-            },
-            _ => builder.invalidate(),
+/// The parts between the commas that are in no block or function.
+fn split_commas(toks: &[Spanned]) -> Vec<&[Spanned]> {
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < toks.len() {
+        if toks[i].tok == Token::Comma {
+            out.push(&toks[start..i]);
+            start = i + 1;
         }
+        i += component_len(&toks[i..]).0;
     }
-    builder.finish()
+    out.push(&toks[start..]);
+    out
+}
+
+/// How deep selectors in functions can nest.
+const MAX_SELECTOR_DEPTH: usize = 8;
+
+/// Pseudo-classes that are valid, as in Chrome 159, but true of nothing here: there is no pointer, no focus,
+/// no history and no script.
+// shortcut: some of these a page without all that can match, such as `:optional`, `:read-only`,
+// `:required` or `:lang(en)`; give them a `Pseudo` when a page needs one.
+const NEVER: &[&str] = &[
+    "hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "target-current",
+    "target-before", "target-after", "default", "indeterminate", "valid", "invalid", "user-valid",
+    "user-invalid", "required", "optional", "read-only", "read-write", "autofill",
+    "-webkit-autofill", "in-range", "out-of-range", "fullscreen", "-webkit-full-screen",
+    "-webkit-full-page-media", "-webkit-full-screen-ancestor", "-webkit-drag", "modal", "popover-open", "open",
+    "picture-in-picture", "playing", "paused", "muted", "seeking", "buffering", "stalled", "volume-locked",
+    "future", "past", "current", "host", "active-view-transition", "window-inactive", "horizontal", "vertical",
+    "increment", "decrement", "start", "end", "double-button", "single-button", "no-button", "corner-present",
+    "xr-overlay", "interest-source", "interest-target",
+];
+
+/// Pseudo-elements that are valid, as in Chrome 159, but have no box here. All `-webkit-` ones are too.
+const NEVER_ELEMENTS: &[&str] = &[
+    "first-line", "first-letter", "selection", "placeholder", "marker", "backdrop", "cue",
+    "file-selector-button", "details-content", "grammar-error", "spelling-error", "target-text",
+    "view-transition", "scroll-marker", "scroll-marker-group", "column", "checkmark", "picker-icon",
+    "interest-button", "search-text",
+];
+
+/// The same with arguments.
+// shortcut: these are not checked; upgrade when one of them has a box.
+const NEVER_FUNCTIONS: &[&str] = &[
+    "cue", "highlight", "part", "picker", "scroll-button", "slotted", "view-transition-group",
+    "view-transition-image-pair", "view-transition-new", "view-transition-old",
+];
+
+/// The attributes whose values have no case in an HTML document (HTML, "Case-sensitivity of selectors").
+const WITHOUT_CASE: &[&str] = &[
+    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear", "codetype",
+    "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype", "face", "frame",
+    "hreflang", "http-equiv", "lang", "language", "link", "media", "method", "multiple", "nohref", "noresize",
+    "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+    "text", "type", "valign", "valuetype", "vlink",
+];
+
+/// Selectors.
+impl Parser<'_> {
+    /// `depth` is the number of functions around it, in which a pseudo-element is invalid.
+    fn complex_selector(&self, toks: &[Spanned], depth: usize) -> Option<Selector> {
+        let mut builder = SelectorBuilder::new();
+        let mut toks = trim_whitespace(toks);
+        while !toks.is_empty() {
+            let len = self.simple_selector(toks, depth, &mut builder)?;
+            toks = &toks[len..];
+        }
+        builder.finish()
+    }
+
+    /// Feeds `builder` the simple selector or combinator that `toks` starts with. Returns its length, or
+    /// `None` if it is invalid.
+    fn simple_selector(&self, toks: &[Spanned], depth: usize, builder: &mut SelectorBuilder) -> Option<usize> {
+        let tok = |i: usize| toks.get(i).map(|t: &Spanned| &t.tok);
+        // A name, or `None` for `*`.
+        let name = |i: usize| match tok(i) {
+            Some(Token::Ident(name)) => Some(Some(name.to_ascii_lowercase())),
+            Some(Token::Delim('*')) => Some(None),
+            _ => None,
+        };
+        Some(match &toks[0].tok {
+            // In any namespace. No other prefix is declared, as at-rules are dropped.
+            Token::Delim('*') if tok(1) == Some(&Token::Delim('|')) => {
+                builder.set_type(name(2)?);
+                3
+            }
+            // In no namespace, where no element of a page is.
+            Token::Delim('|') => {
+                builder.set_type(name(1)?);
+                builder.push_pseudos("", vec![Pseudo::Never], Specificity::ZERO);
+                2
+            }
+            Token::Ident(_) | Token::Delim('*') => {
+                builder.set_type(name(0)?);
+                1
+            }
+            Token::Hash(id) => {
+                // `#1a` and `#-1` are hashes, but no names. An escaped digit is fine.
+                let text = &self.text(&toks[0])[1..];
+                let first = text.strip_prefix('-').unwrap_or(text).chars().next();
+                if first.is_none_or(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                builder.push_id(id.clone());
+                1
+            }
+            Token::Delim('.') => {
+                let Some(Token::Ident(class)) = tok(1) else { return None };
+                builder.push_class(class.clone());
+                2
+            }
+            Token::LeftBracket => {
+                let (len, closed) = component_len(toks);
+                builder.push_attr(self.attr_test(toks.get(1..len - 1).filter(|_| closed)?)?);
+                len
+            }
+            Token::Colon => self.pseudo(toks, depth, builder)?,
+            combinator => {
+                builder.push_combinator(match combinator {
+                    Token::Whitespace => Combinator::Descendant,
+                    Token::Delim('>') => Combinator::Child,
+                    Token::Delim('+') => Combinator::Next,
+                    Token::Delim('~') => Combinator::Later,
+                    _ => return None,
+                });
+                1
+            }
+        })
+    }
+
+    /// What is between the brackets of an attribute selector.
+    fn attr_test(&self, toks: &[Spanned]) -> Option<AttrTest> {
+        let toks = trim_whitespace(toks);
+        let tok = |i: usize| toks.get(i).map(|t: &Spanned| &t.tok);
+        // Attributes are in no namespace, so `|a` and `*|a` are `a`.
+        let at = match (tok(0), tok(1)) {
+            (Some(Token::Delim('*')), Some(Token::Delim('|'))) => 2,
+            (Some(Token::Delim('|')), _) => 1,
+            _ => 0,
+        };
+        let Some(Token::Ident(name)) = tok(at) else { return None };
+        let name = name.to_ascii_lowercase();
+        let toks = trim_whitespace(&toks[at + 1..]);
+        let tok = |i: usize| toks.get(i).map(|t: &Spanned| &t.tok);
+        let (op, len) = match (tok(0), tok(1)) {
+            (None, _) => return Some(AttrTest { name, op: AttrOp::Exists, value: String::new(), ignore_case: false }),
+            (Some(Token::Delim('=')), _) => (AttrOp::Equals, 1),
+            (Some(Token::Delim(c)), Some(Token::Delim('='))) if toks[0].end == toks[1].start => {
+                let op = match c {
+                    '~' => AttrOp::Word,
+                    '|' => AttrOp::Dash,
+                    '^' => AttrOp::Prefix,
+                    '$' => AttrOp::Suffix,
+                    '*' => AttrOp::Contains,
+                    _ => return None,
+                };
+                (op, 2)
+            }
+            _ => return None,
+        };
+        let toks = trim_whitespace(&toks[len..]);
+        let Some(Token::Ident(value) | Token::Str(value)) = toks.first().map(|t: &Spanned| &t.tok) else {
+            return None;
+        };
+        let ignore_case = match trim_whitespace(&toks[1..]) {
+            [] => WITHOUT_CASE.contains(&name.as_str()),
+            [Spanned { tok: Token::Ident(flag), .. }] if flag.eq_ignore_ascii_case("i") => true,
+            // Not in Chrome 159, but in Selectors 4.
+            [Spanned { tok: Token::Ident(flag), .. }] if flag.eq_ignore_ascii_case("s") => false,
+            _ => return None,
+        };
+        Some(AttrTest { name, op, value: value.clone(), ignore_case })
+    }
+
+    /// A pseudo-class or a pseudo-element. Returns its length.
+    fn pseudo(&self, toks: &[Spanned], depth: usize, builder: &mut SelectorBuilder) -> Option<usize> {
+        let double = toks.get(1)?.tok == Token::Colon;
+        let start = if double { 2 } else { 1 };
+        let (name, args, end) = match &toks.get(start)?.tok {
+            Token::Ident(name) => (name, None, start + 1),
+            Token::Function(name) => {
+                let (len, closed) = component_len(&toks[start..]);
+                if !closed {
+                    return None;
+                }
+                (name, Some(&toks[start + 1..start + len - 1]), start + len)
+            }
+            _ => return None,
+        };
+        let name = name.to_ascii_lowercase();
+        // These four are older than the second colon.
+        let old = args.is_none() && matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter");
+        if !double && !old {
+            let (pseudos, specificity) = match args {
+                Some(args) => self.functional_pseudo_class(&name, args, depth)?,
+                None => (pseudo_class(&name)?, Specificity::CLASS),
+            };
+            builder.push_pseudos(&name, pseudos, specificity);
+            return Some(end);
+        }
+        let known = match args {
+            Some(args) => NEVER_FUNCTIONS.contains(&name.as_str()) && !trim_whitespace(args).is_empty(),
+            None => old || NEVER_ELEMENTS.contains(&name.as_str()) || name.starts_with("-webkit-"),
+        };
+        if !known || depth > 0 {
+            return None;
+        }
+        let pseudo = match name.as_str() {
+            "before" => Some(PseudoElement::Before),
+            "after" => Some(PseudoElement::After),
+            _ => None,
+        };
+        builder.set_element(name, pseudo);
+        Some(end)
+    }
+
+    fn functional_pseudo_class(&self, name: &str, args: &[Spanned], depth: usize) -> Option<(Vec<Pseudo>, Specificity)> {
+        // The strongest of a list.
+        let max = |list: &[Selector]| list.iter().map(|s| s.specificity).max().unwrap_or(Specificity::ZERO);
+        // One bad selector makes the whole list bad.
+        let all = |args: &[Spanned]| -> Option<Vec<Selector>> {
+            split_commas(args).into_iter().map(|part: &[Spanned]| self.inner_selector(part, depth)).collect()
+        };
+        Some(match name {
+            "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                let of_type = name.ends_with("of-type");
+                let from_end = name.starts_with("nth-last");
+                let of = args.iter().position(|t| matches!(&t.tok, Token::Ident(w) if w.eq_ignore_ascii_case("of")));
+                let (a, b) = an_plus_b(&self.raw(&args[..of.unwrap_or(args.len())]))?;
+                match of {
+                    None => (vec![Pseudo::Nth { a, b, of_type, from_end }], Specificity::CLASS),
+                    Some(_) if of_type => return None,
+                    // shortcut: counting only what a selector matches; add it to `Nth` when a page needs it.
+                    Some(of) => (vec![Pseudo::Never], Specificity::CLASS.plus(max(&all(&args[of + 1..])?))),
+                }
+            }
+            "not" => {
+                let list = all(args)?;
+                let specificity = max(&list);
+                let compounds = list.into_iter().filter_map(Selector::into_compound).collect();
+                (vec![Pseudo::Not(compounds)], specificity)
+            }
+            "is" | "where" => {
+                let parts = split_commas(args).into_iter();
+                let list: Vec<Selector> = parts.filter_map(|part: &[Spanned]| self.inner_selector(part, depth)).collect();
+                let specificity = if name == "is" { max(&list) } else { Specificity::ZERO };
+                let compounds = list.into_iter().filter_map(Selector::into_compound).collect();
+                (vec![Pseudo::Is(compounds)], specificity)
+            }
+            "-webkit-any" => {
+                let compounds: Option<Vec<Compound>> = all(args)?.into_iter().map(Selector::into_compound).collect();
+                (vec![Pseudo::Is(compounds?)], Specificity::CLASS)
+            }
+            "has" => {
+                let mut specificity = Specificity::ZERO;
+                for part in split_commas(args) {
+                    // It may start with a combinator.
+                    let part = match trim_whitespace(part) {
+                        [Spanned { tok: Token::Delim('>' | '+' | '~'), .. }, rest @ ..] => rest,
+                        part => part,
+                    };
+                    specificity = specificity.max(self.inner_selector(part, depth)?.specificity);
+                }
+                (vec![Pseudo::Never], specificity)
+            }
+            "host" | "host-context" => {
+                let selector = self.inner_selector(args, depth)?;
+                let specificity = Specificity::CLASS.plus(selector.specificity);
+                selector.into_compound()?;
+                (vec![Pseudo::Never], specificity)
+            }
+            "lang" | "dir" | "state" | "active-view-transition-type" => {
+                let [Spanned { tok: Token::Ident(_), .. }] = trim_whitespace(args) else { return None };
+                (vec![Pseudo::Never], Specificity::CLASS)
+            }
+            _ => return None,
+        })
+    }
+
+    /// A selector in a function that has `depth` others around it.
+    fn inner_selector(&self, toks: &[Spanned], depth: usize) -> Option<Selector> {
+        if depth >= MAX_SELECTOR_DEPTH {
+            return None;
+        }
+        self.complex_selector(toks, depth + 1)
+    }
+}
+
+/// A pseudo-class without arguments. `name` is lowercase.
+fn pseudo_class(name: &str) -> Option<Vec<Pseudo>> {
+    let nth = |of_type: bool, from_end: bool| Pseudo::Nth { a: 0, b: 1, of_type, from_end };
+    Some(match name {
+        "root" | "scope" => vec![Pseudo::Root],
+        "empty" => vec![Pseudo::Empty],
+        "first-child" => vec![nth(false, false)],
+        "last-child" => vec![nth(false, true)],
+        "only-child" => vec![nth(false, false), nth(false, true)],
+        "first-of-type" => vec![nth(true, false)],
+        "last-of-type" => vec![nth(true, true)],
+        "only-of-type" => vec![nth(true, false), nth(true, true)],
+        "link" | "any-link" | "-webkit-any-link" => vec![Pseudo::Link],
+        "checked" => vec![Pseudo::Checked],
+        "disabled" => vec![Pseudo::Disabled],
+        "enabled" => vec![Pseudo::Enabled],
+        "placeholder-shown" => vec![Pseudo::PlaceholderShown],
+        // True of all, custom elements too: pages hide them by `:not(:defined)` until a script comes.
+        "defined" => vec![Pseudo::Is(vec![Compound::new()])],
+        _ if NEVER.contains(&name) => vec![Pseudo::Never],
+        _ => return None,
+    })
+}
+
+/// The `an+b` of CSS Syntax 3, 6. A number too large becomes the largest.
+fn an_plus_b(raw: &str) -> Option<(i32, i32)> {
+    let digits = |s: &str, sign: i64| {
+        let ok = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let value = s.bytes().fold(0_i64, |v, b| (v * 10 + i64::from(b.wrapping_sub(b'0'))).min(1 << 32));
+        ok.then_some((sign * value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    };
+    let integer = |s: &str| match s.as_bytes().first() {
+        Some(b'+') => digits(&s[1..], 1),
+        Some(b'-') => digits(&s[1..], -1),
+        _ => digits(s, 1),
+    };
+    let raw = raw.to_ascii_lowercase();
+    match raw.as_str() {
+        "even" => return Some((2, 0)),
+        "odd" => return Some((2, 1)),
+        _ => {}
+    }
+    let Some((a, b)) = raw.split_once('n') else {
+        return Some((0, integer(&raw)?));
+    };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => integer(a)?,
+    };
+    let b = b.trim();
+    let b = match b.as_bytes().first() {
+        None => 0,
+        Some(b'+') => digits(b[1..].trim_start(), 1)?,
+        Some(b'-') => digits(b[1..].trim_start(), -1)?,
+        _ => return None,
+    };
+    Some((a, b))
 }
 
 fn trim_whitespace(mut toks: &[Spanned]) -> &[Spanned] {

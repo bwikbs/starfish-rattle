@@ -52,6 +52,11 @@ impl StyledTree {
 
 /// Cascades every element against the UA sheet and `author_sheets`, in the given order. Infallible.
 pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
+    cascade_tree(doc, author_sheets, true)
+}
+
+/// `share` is whether siblings can share a style, which must make no difference but for time and memory.
+fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], share: bool) -> StyledTree {
     let ua = ua::ua_stylesheet();
     let mut sheets: Vec<(Origin, &Stylesheet)> = vec![(Origin::UserAgent, &ua)];
     for s in author_sheets {
@@ -66,7 +71,7 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
 
     let mut families = FontFamilies::new();
     let rules = place_rules(&sheets);
-    let mut matcher = Matcher::default();
+    let mut matcher = Matcher::new();
     for (i, placed) in rules.iter().enumerate() {
         for selector in &placed.rule.selectors {
             matcher.add(i, selector);
@@ -80,29 +85,40 @@ pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
     let mut next = doc.first_child(doc.root());
     while let Some(node) = next {
         if doc.tag_name(node).is_some() {
-            let subject = Subject::new(doc, node);
             // The last one left is the previous sibling.
             let mut left = None;
             while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
-                left = path.pop().zip(matcher.leave());
+                left = path.pop();
+                matcher.leave();
             }
-            // Siblings with equal subjects share a style. That is right only as long as nothing but the
-            // parent and the subject decides it. Whatever adds attribute, sibling or structural selectors
-            // has to compare those here too.
-            let twin = left.filter(|((_, s), _)| *s == subject);
-            let twin = twin.and_then(|((n, _), marks)| Some((marks, tree.styles[n.index()].clone()?)));
-            let (marks, style) = match twin {
+            matcher.visit(doc, node);
+            let subject = matcher.subject(doc, node);
+            let twin = left.filter(|_| share);
+            // Nothing but the parent, the subject and the siblings before and after decides which rules
+            // match. If no selector asks for siblings, equal subjects need no look at the rules.
+            let equal = twin.as_ref().is_some_and(|(_, s)| *s == subject) && !matcher.tells_siblings_apart();
+            let (hits, marks) = match if equal { matcher.take_previous() } else { None } {
+                Some(marks) => (None, marks),
+                None => {
+                    let hits = matcher.hits(doc, node, &subject);
+                    let marks = matcher.marks(&hits);
+                    (Some(hits), marks)
+                }
+            };
+            // The same rules, own declarations and parent make the same style.
+            let twin = twin.filter(|(_, s)| {
+                hits.is_none() || (subject.declares_like(s) && matcher.previous() == Some(&marks))
+            });
+            let style = match twin.and_then(|(n, _)| tree.styles[n.index()].clone()) {
                 Some(same) => same,
                 None => {
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
-                    let hits = matcher.hits(&subject);
                     let own = hints::own_declarations(&subject);
-                    let matched = matcher.matched_rules(&hits);
-                    let style = cascade(&rules, &matched, &own, parent, root_font_size, &mut families);
-                    (matcher.marks(&hits), Rc::new(style))
+                    let matched = matcher.matched_rules(&hits.unwrap_or_default());
+                    Rc::new(cascade(&rules, &matched, &own, parent, root_font_size, &mut families))
                 }
             };
-            matcher.enter(marks);
+            matcher.enter(marks, &subject);
             path.push((node, subject));
             if doc.tag_name(node) == Some("html") {
                 root_font_size = style.font_size;
@@ -131,7 +147,7 @@ fn next_in_document(doc: &Document, node: NodeId) -> Option<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_css::{Combinator, SelectorPart, parse_stylesheet};
+    use starfish_css::{AttrOp, Combinator, Compound, Pseudo, SelectorPart, parse_stylesheet};
     use starfish_dom::NodeKind;
     use starfish_html::parse;
 
@@ -1103,56 +1119,123 @@ mod tests {
         let Some((SelectorPart::Compound(c), left)) = parts.split_last() else {
             return false;
         };
-        let class = doc.get_attribute(node, "class").unwrap_or("");
-        if c.tag.as_ref().is_some_and(|t| Some(t.as_str()) != doc.tag_name(node))
-            || c.ids.iter().any(|id| Some(id.as_str()) != doc.get_attribute(node, "id"))
-            || c.classes.iter().any(|want| !class.split_ascii_whitespace().any(|c| c == want))
-        {
+        if !compound_naively(doc, node, c) {
             return false;
         }
         let Some((SelectorPart::Combinator(combinator), left)) = left.split_last() else {
             return true;
         };
-        let mut above = doc.parent(node).filter(|p| doc.tag_name(*p).is_some());
-        while let Some(p) = above {
-            if matches_naively(doc, p, left) {
-                return true;
+        let sibling = matches!(combinator, Combinator::Next | Combinator::Later);
+        let step = |n: NodeId| if sibling { doc.prev_sibling(n) } else { doc.parent(n) };
+        let mut at = step(node);
+        while let Some(n) = at {
+            // Text and comments are not in the way of `+`.
+            if doc.tag_name(n).is_some() {
+                if matches_naively(doc, n, left) {
+                    return true;
+                }
+                if matches!(combinator, Combinator::Child | Combinator::Next) {
+                    return false;
+                }
             }
-            if *combinator == Combinator::Child {
-                return false;
-            }
-            above = doc.parent(p).filter(|p| doc.tag_name(*p).is_some());
+            at = step(n);
         }
         false
     }
 
-    /// Pseudorandom pages and sheets of a few names, so that most selectors match somewhere.
-    #[test]
-    fn styles_agree_with_naive_matching() {
-        let tags = ["<b>", "<b class=x>", "<b class='y x x'>", "<i id=n>", "<i class=y id=n>", "</b>", "</i>", "</b>"];
-        let compounds = ["b", "i", "*", ".x", ".y", "#n", "i.y", ".x.y", "b.y.x", "#n.y", "i#n"];
+    fn compound_naively(doc: &Document, node: NodeId, c: &Compound) -> bool {
+        let class = doc.get_attribute(node, "class").unwrap_or("");
+        let has = |name: &str| doc.get_attribute(node, name).is_some();
+        let elements = |of_type: bool| -> Vec<NodeId> {
+            let all = doc.parent(node).map_or(Vec::new(), |p| doc.children(p));
+            let tag = |n: &NodeId| doc.tag_name(*n);
+            all.into_iter().filter(|n| tag(n).is_some() && (!of_type || tag(n) == tag(&node))).collect()
+        };
+        c.tag.as_ref().is_none_or(|t| Some(t.as_str()) == doc.tag_name(node))
+            && c.ids.iter().all(|id| Some(id.as_str()) == doc.get_attribute(node, "id"))
+            && c.classes.iter().all(|want| class.split_ascii_whitespace().any(|c| c == want))
+            && c.attrs.iter().all(|t| {
+                let fold = |s: &str| if t.ignore_case { s.to_ascii_lowercase() } else { s.to_string() };
+                let Some(value) = doc.get_attribute(node, &t.name).map(fold) else { return false };
+                let want = fold(&t.value);
+                match t.op {
+                    AttrOp::Exists => true,
+                    AttrOp::Equals => value == want,
+                    AttrOp::Word => value.split_ascii_whitespace().any(|word| word == want),
+                    AttrOp::Dash => value == want || value.starts_with(&format!("{want}-")),
+                    AttrOp::Prefix => !want.is_empty() && value.starts_with(&want),
+                    AttrOp::Suffix => !want.is_empty() && value.ends_with(&want),
+                    AttrOp::Contains => !want.is_empty() && value.contains(&want),
+                }
+            })
+            && c.pseudos.iter().all(|pseudo| match pseudo {
+                Pseudo::Root => doc.tag_name(node) == Some("html"),
+                Pseudo::Empty => doc.children(node).iter().all(|n| matches!(doc.kind(*n), NodeKind::Comment(_))),
+                Pseudo::Nth { a, b, of_type, from_end } => {
+                    let mut all = elements(*of_type);
+                    if *from_end {
+                        all.reverse();
+                    }
+                    let index = 1 + all.iter().position(|n| *n == node).unwrap() as i32;
+                    (0..100).any(|n| a * n + b == index)
+                }
+                Pseudo::Link => doc.tag_name(node) == Some("a") && has("href"),
+                Pseudo::Not(list) => !list.iter().any(|c| compound_naively(doc, node, c)),
+                Pseudo::Is(list) => list.iter().any(|c| compound_naively(doc, node, c)),
+                Pseudo::Checked | Pseudo::Disabled | Pseudo::Enabled | Pseudo::PlaceholderShown | Pseudo::Never => false,
+            })
+    }
+
+    /// Pseudorandom numbers below the argument.
+    fn random() -> impl FnMut(usize) -> usize {
         let mut state = 1u32;
-        let mut pick = |n: usize| {
+        move |n: usize| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (state >> 16) as usize % n
-        };
-        let mut hits = 0;
-        for _ in 0..300 {
-            let html: String = (0..30).map(|_| tags[pick(tags.len())]).collect();
-            let mut css = String::new();
-            for i in 0..12 {
-                for _ in 0..pick(2) {
-                    css.push_str(compounds[pick(compounds.len())]);
-                    css.push(',');
-                }
-                for _ in 0..pick(4) {
-                    css.push_str(compounds[pick(compounds.len())]);
-                    css.push_str([" ", ">"][pick(2)]);
-                }
-                css.push_str(&format!("{}{{width:{i}px;font-size:{}px}}", compounds[pick(compounds.len())], i + 100));
+        }
+    }
+
+    const TAGS: [&str; 22] = [
+        "<b>", "<b>", "<b></b>", "<b class=x>", "<b class='y x x'>", "<i id=n>", "<i class=y id=n>", "<i></i>", "</b>",
+        "</i>", "</b>", "t", "<!-- c -->", "<i title='x-Y z'>", "<b title=x></b>", "<b title=X></b>", "<b title=''></b>",
+        "<a href=x>", "<a></a>", "</a>", "<b style='color: red'></b>", "<b align=x></b>",
+    ];
+    const COMPOUNDS: [&str; 44] = [
+        "b", "i", "*", ".x", ".y", "#n", "i.y", ".x.y", "b.y.x", "#n.y", "i#n", "[title]", "b[title]", "[title=x]",
+        "[title=x i]", "[title~=x-Y]", "[title|=x]", "[title^=X]", "[title$=z]", "[title*=y i]", "[title*='']",
+        ":empty", "b:empty", ":first-child", ":last-child", "b:only-child", "i:first-of-type", ":last-of-type",
+        ":only-of-type", ":nth-child(2n)", "b:nth-child(-n + 3)", ":nth-last-child(3n+2)", ":nth-of-type(2)",
+        ":nth-last-of-type(2n+1)", ":not(b)", "b:not(.x, [title])", ":is(b, .y):not(:empty)", ":where(.x, #n)",
+        ":not(:not(.x))", ":not(:first-child)", "a:link", ":root", "b:hover", ":is(:nth-child(2), a)",
+    ];
+
+    /// Pages and sheets of a few names, so that most selectors match somewhere.
+    fn random_page(pick: &mut impl FnMut(usize) -> usize, compounds: &[&str], rules: usize) -> (String, String) {
+        let html = (0..30).map(|_| TAGS[pick(TAGS.len())]).collect();
+        let mut css = String::new();
+        for i in 0..rules {
+            for _ in 0..pick(2) {
+                css.push_str(compounds[pick(compounds.len())]);
+                css.push(',');
             }
+            for _ in 0..pick(4) {
+                css.push_str(compounds[pick(compounds.len())]);
+                css.push_str([" ", ">", "+", "~"][pick(4)]);
+            }
+            css.push_str(&format!("{}{{width:{i}px;font-size:{}px}}", compounds[pick(compounds.len())], i + 100));
+        }
+        (html, css)
+    }
+
+    #[test]
+    fn styles_agree_with_naive_matching() {
+        let mut pick = random();
+        let mut hits = vec![0; COMPOUNDS.len()];
+        for _ in 0..600 {
+            let (html, css) = random_page(&mut pick, &COMPOUNDS, 12);
             let doc = parse(&html);
             let sheet = parse_stylesheet(&css);
+            assert_eq!(sheet.rules.len(), 12, "{css}");
             let t = style_tree(&doc, &[parse_stylesheet(&css)]);
             for node in (0..doc.len()).map(NodeId::from_index) {
                 let Some(s) = t.get(node) else { continue };
@@ -1163,15 +1246,51 @@ mod tests {
                         assert_eq!(hit, matches(&doc, node, selector), "{html} {css}");
                         if hit {
                             best = best.max(Some((selector.specificity, i)));
-                            hits += 1;
                         }
                     }
                 }
                 let want = best.map_or(Length::Auto, |(_, i)| Length::Px(i as f32));
                 assert_eq!(s.width, want, "{html} {css}");
             }
+            // That the test is worth it: each compound must match and fail somewhere.
+            let alone = parse_stylesheet(&COMPOUNDS.map(|c| format!("{c} {{ x: 1 }}")).concat());
+            for (count, rule) in hits.iter_mut().zip(&alone.rules) {
+                let nodes = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n).is_some());
+                *count += nodes.filter(|n| matches_naively(&doc, *n, &rule.selectors[0].parts)).count();
+            }
         }
-        assert!(hits > 10_000, "{hits}");
+        for (count, compound) in hits.iter().zip(COMPOUNDS) {
+            let never = ["b:hover", "[title*='']"].contains(&compound);
+            assert_eq!(*count == 0, never, "{compound}");
+        }
+    }
+
+    /// A shared style is the one that the element would have alone, whatever tells the siblings apart.
+    #[test]
+    fn sharing_changes_nothing_on_random_pages() {
+        let mut pick = random();
+        // How often siblings shared a style, with selectors that look at siblings and without. Few rules, or
+        // most sheets have all kinds that forbid the short way.
+        let mut shared = [0, 0];
+        for i in 0..3000 {
+            let simple = i % 2;
+            let compounds: Vec<&str> =
+                COMPOUNDS.iter().filter(|c| simple == 0 || !c.contains(":")).copied().collect();
+            let (html, mut css) = random_page(&mut pick, &compounds, 1 + i / 2 % 6);
+            if simple == 1 {
+                css = css.replace(['+', '~'], ">").replace("[title>=", "[title~=");
+            }
+            let doc = parse(&html);
+            let sheets = || [parse_stylesheet(&css)];
+            let (with, without) = (style_tree(&doc, &sheets()), cascade_tree(&doc, &sheets(), false));
+            for (a, b) in with.styles.iter().zip(&without.styles) {
+                assert_eq!(a.as_deref(), b.as_deref(), "{html} {css}");
+            }
+            let styles: Vec<&Rc<ComputedStyle>> = with.styles.iter().flatten().collect();
+            shared[simple] += styles.iter().filter(|s| Rc::strong_count(s) > 1).count();
+            assert!(without.styles.iter().flatten().all(|s| Rc::strong_count(s) == 1));
+        }
+        assert!(shared[0] > 200 && shared[1] > 4000, "{shared:?}");
     }
 
     /// The style of the last of two siblings, which another element may keep apart.
@@ -1234,6 +1353,21 @@ mod tests {
         assert!(Rc::ptr_eq(styles[3], styles[4]));
         assert!(Rc::ptr_eq(styles[5], styles[6]));
         assert!(!Rc::ptr_eq(styles[4], styles[5]));
+    }
+
+    /// Three elements that only their place tells apart.
+    #[test]
+    fn equal_siblings_in_other_places_do_not_share() {
+        for (selector, want) in [
+            ("b + b", [false, true, true]), ("b ~ b", [false, true, true]), ("b + b + b", [false, false, true]),
+            ("b:nth-child(2)", [false, true, false]), ("b:last-of-type", [false, false, true]),
+            ("head ~ body b", [true, true, true]), ("b:empty", [true, true, true]),
+        ] {
+            let (doc, t) = style("<b></b><b></b><b></b>", &format!("{selector} {{ color: red }}"));
+            let nodes = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("b"));
+            let got: Vec<bool> = nodes.map(|n| t.computed(n).color == red()).collect();
+            assert_eq!(got, want, "{selector}");
+        }
     }
 
     #[test]
@@ -1329,17 +1463,18 @@ mod tests {
     #[test]
     fn open_elements_keep_little_of_what_they_match() {
         let sheet = parse_stylesheet(&"b b > b { } * { }".repeat(1000));
-        let mut matcher = Matcher::default();
+        let mut matcher = Matcher::new();
         for (i, rule) in sheet.rules.iter().enumerate() {
             matcher.add(i, &rule.selectors[0]);
         }
         let doc = parse("<b>");
-        let subject = Subject::new(&doc, find(&doc, "b"));
+        let b = find(&doc, "b");
+        let subject = matcher.subject(&doc, b);
         for _ in 0..500 {
-            let hits = matcher.hits(&subject);
-            matcher.enter(matcher.marks(&hits));
+            let hits = matcher.hits(&doc, b, &subject);
+            matcher.enter(matcher.marks(&hits), &subject);
         }
-        assert_eq!(matcher.hits(&subject).len(), 4000);
+        assert_eq!(matcher.hits(&doc, b, &subject).len(), 4000);
         assert!(matcher.kept_bytes() <= 500 * (4000 / 4 + 16), "{}", matcher.kept_bytes());
     }
 
