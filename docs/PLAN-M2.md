@@ -51,6 +51,10 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()`나 `vw` 위치가 있거나 1024바이트가 넘으면 그릴 수 없는 이미지로 본다(다음 줄). 색 위치는 앞의 64개만 남긴다.
   - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않거나 읽지 못한 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. 인자가 틀린 `url()`이나 그라디언트를 가려내지 못해서 `linear-gradient(x) blue`도 파랑이 되고(Chrome은 버린다), `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
   - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.
+  - 둥근 상자의 테두리는 고리 하나다. 폭이 0인 변이 있으면 이웃 변의 곡선이 그 변 쪽으로 끝까지 가늘어지며 이어진다(Chrome은 모서리의 대각선에서 자른다).
+  - 불투명한 테두리가 있는 둥근 상자의 배경은 테두리 밑으로 들어가지 않으므로, 둘이 만나는 곡선 위의 픽셀에 뒤의 색이 최대 1/4 비친다(starfish-rs와 같다. Chrome은 비치지 않는다).
+  - 둥근 모서리와 `circle` 마커의 안티에일리어싱은 정확한 넓이라서 가장자리 픽셀이 Chrome과 다르다(측정: 무작위 상자에서 채널 차 최대 98. 모양은 같다).
+  - 흐린 그림자는 상자 흐림 세 번이고 반지름을 정수로 반올림한다. 차이는 blur가 작을 때 가장 크다(측정: 3px에서 채널 차 최대 37).
   - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
   - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
@@ -641,6 +645,8 @@ impl Mask {
     /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
     /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
     pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
+    /// 구멍 없는 `new`와 같되, 반지름을 `new`의 `hole`처럼 줄이지 않는다. 테두리 안쪽을 채우는 배경에 쓴다(FX).
+    pub fn inside(shape: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
 /// 디코드한 이미지와, 줄여 그릴 때 쓰는 절반 크기들(1 × 1까지). straight RGBA8.
