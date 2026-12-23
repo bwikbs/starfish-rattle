@@ -129,6 +129,7 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, clips: &
 /// A box to be sorted.
 struct Spot {
     id: BoxId,
+    parent: BoxId,
     /// The groups around it: the nearest one, and that of its stacking context.
     group: usize,
     context: usize,
@@ -151,15 +152,32 @@ fn sort(
     let b = tree.get(root.id);
     let mut groups = vec![root];
     let mut stack = Vec::new();
-    push_children(&mut stack, b, own_style(b, styled), 0, 0);
-    while let Some(Spot { id, mut group, mut context, is_item }) = stack.pop() {
+    push_children(&mut stack, tree.root(), b, own_style(b, styled), 0, 0);
+    // For each of `Inlines::pictures` the last line with it, and its group there.
+    let mut opened: Vec<Option<(BoxId, usize)>> = vec![None; inlines.pictures.len()];
+    while let Some(Spot { id, parent, mut group, mut context, is_item }) = stack.pop() {
         let b = tree.get(id);
+        let style = own_style(b, styled);
+        let node = b.style.node();
+        let mut inline = match style {
+            Some(_) => doc.parent(node).map_or(Inline::NONE, |p| inlines.at(p)),
+            None => inlines.at(node),
+        };
+        while let Some(n) = inline.picture {
+            let (of, around) = inlines.pictures[n];
+            if b.kind == BoxKind::InlineBox && of == node {
+                opened[n] = Some((parent, groups.len()));
+            } else if let Some((_, there)) = opened[n].filter(|(line, _)| *line == parent) {
+                (group, context) = (there, there);
+                break;
+            }
+            inline = Inline { opacity: around.opacity * inline.opacity, ..around };
+        }
         if matches!(b.kind, BoxKind::TextRun | BoxKind::Marker | BoxKind::InlineBox) {
-            // shortcut: a translucent inline element is taken apart into its words and boxes, so where
-            // these overlap they show through each other; make it a group when a line has them in its box.
-            let inline = inlines.at(b.style.node());
+            // shortcut: a translucent inline element is one picture on each line only if it is painted itself, or
+            // else its words and boxes show through each other where they overlap; make it one when layout keeps
+            // a box for it.
             let item = if b.kind == BoxKind::InlineBox && inline.opacity < 1.0 {
-                // A background and a border overlap, too.
                 groups.push(Group::new(id, inline.opacity));
                 Item::Group(groups.len() - 1)
             } else {
@@ -172,9 +190,7 @@ fn sort(
             }
             continue;
         }
-        let style = own_style(b, styled);
         if let Some(s) = style {
-            let inline = doc.parent(b.style.node()).map_or(Inline::NONE, |p| inlines.at(p));
             let opacity = s.opacity * inline.opacity;
             // That of an inline element around it holds it, too.
             let z = inline.z.or(s.z_index.filter(|_| is_item || s.position != Position::Static));
@@ -205,14 +221,21 @@ fn sort(
                 groups[group].inlines.push(Item::Picture(id));
             }
         }
-        push_children(&mut stack, b, style, group, context);
+        push_children(&mut stack, id, b, style, group, context);
     }
     groups
 }
 
-fn push_children(stack: &mut Vec<Spot>, b: &LayoutBox, style: Option<&ComputedStyle>, group: usize, context: usize) {
+fn push_children(
+    stack: &mut Vec<Spot>,
+    parent: BoxId,
+    b: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    group: usize,
+    context: usize,
+) {
     let is_item = style.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex));
-    stack.extend(b.children.iter().rev().map(|&id| Spot { id, group, context, is_item }));
+    stack.extend(b.children.iter().rev().map(|&id| Spot { id, parent, group, context, is_item }));
 }
 
 /// The style of the element that `b` is the box of. A line, an anonymous block, a word and a marker
@@ -224,7 +247,7 @@ pub(crate) fn own_style<'a>(b: &LayoutBox, styled: &'a StyledTree) -> Option<&'a
     }
 }
 
-/// What the inline elements around something do to it.
+/// What the inline elements around something do to it, up to the `picture`.
 #[derive(Clone, Copy)]
 struct Inline {
     /// The product of their opacities.
@@ -234,44 +257,59 @@ struct Inline {
     /// The `z-index` of the outermost one that is a stacking context.
     // shortcut: the order of those in it is that of the document; make it a group when layout keeps a box for it.
     z: Option<i32>,
+    /// The innermost one that is painted and is translucent or in one that is: its parts are groups, which
+    /// have what is in it on their lines. An index into `Inlines::pictures`.
+    picture: Option<usize>,
 }
 
 impl Inline {
-    const NONE: Inline = Inline { opacity: 1.0, is_raised: false, z: None };
+    const NONE: Inline = Inline { opacity: 1.0, is_raised: false, z: None, picture: None };
 }
 
-/// The inline elements of a page. Layout leaves no box for them.
+/// The inline elements of a page. Layout leaves no box around what is in them.
 struct Inlines {
     /// By node index: the node and those around it, up to the first element with a box, which has
     /// its own place in the order. Empty if no element of the page is positioned or translucent.
     of_node: Vec<Inline>,
+    /// The elements, and what they and those around them do to their parts.
+    pictures: Vec<(NodeId, Inline)>,
 }
 
 impl Inlines {
     fn new(tree: &BoxTree, doc: &Document, styled: &StyledTree) -> Inlines {
         let raises = |s: &ComputedStyle| s.opacity < 1.0 || s.position != Position::Static;
         if !(0..doc.len()).any(|i| styled.get(NodeId::from_index(i)).is_some_and(raises)) {
-            return Inlines { of_node: Vec::new() };
+            return Inlines { of_node: Vec::new(), pictures: Vec::new() };
         }
         let mut has_box = vec![false; doc.len()];
+        let mut is_painted = vec![false; doc.len()];
         for id in tree.preorder() {
             let b = tree.get(id);
             if own_style(b, styled).is_some() {
                 has_box[b.style.node().index()] = true;
+            } else if b.kind == BoxKind::InlineBox {
+                is_painted[b.style.node().index()] = true;
             }
         }
         let mut of_node = vec![Inline::NONE; doc.len()];
+        let mut pictures = Vec::new();
         // A parent comes before its children.
         let mut stack = vec![doc.root()];
         while let Some(node) = stack.pop() {
             if let (false, Some(s)) = (has_box[node.index()], styled.get(node)) {
                 let around = doc.parent(node).map_or(Inline::NONE, |p| of_node[p.index()]);
                 let z = s.z_index.filter(|_| s.position != Position::Static);
-                of_node[node.index()] = Inline {
+                let mut inline = Inline {
                     opacity: around.opacity * s.opacity,
                     is_raised: around.is_raised || raises(s),
                     z: around.z.or(z).or((s.opacity < 1.0).then_some(0)),
+                    picture: around.picture,
                 };
+                if inline.opacity < 1.0 && is_painted[node.index()] {
+                    pictures.push((node, inline));
+                    inline = Inline { picture: Some(pictures.len() - 1), ..Inline::NONE };
+                }
+                of_node[node.index()] = inline;
             }
             let mut child = doc.first_child(node);
             while let Some(c) = child {
@@ -279,7 +317,7 @@ impl Inlines {
                 child = doc.next_sibling(c);
             }
         }
-        Inlines { of_node }
+        Inlines { of_node, pictures }
     }
 
     fn at(&self, node: NodeId) -> Inline {
@@ -448,10 +486,32 @@ mod tests {
         let html = |a: &str| order(&format!("<b id=a>one <b id=b>two</b></b><p id=p></p>three"), &format!("{css} #a{{{a}}}"));
         assert_eq!(html("position:relative"), "#p three #a one #b two");
         assert_eq!(html("position:relative;z-index:-1"), "#a one #b two #p three");
-        // Its background and its border are one picture.
-        assert_eq!(html("opacity:.5"), "#p three (0.5 #a ) one*0.5 (0.5 #b ) two*0.5");
+        // It is one picture.
+        assert_eq!(html("opacity:.5"), "#p three (0.5 #a one #b two )");
+        assert_eq!(html("opacity:0"), "#p three (0 #a one #b two )");
         // Floats are below it.
         assert_eq!(order("<b id=a>one <i id=f style='float:left'>two</i></b>", css), "#f two #a one");
+    }
+
+    #[test]
+    fn a_translucent_inline_box_is_one_picture_on_each_line() {
+        let order = |html: &str| order(html, "u{background:red} .o{opacity:.5}");
+        assert_eq!(order("<u id=a class=o>one<br>two</u> three"), "three (0.5 #a one ) (0.5 #a two )");
+        // One in another, with and without a background of its own.
+        let nested = "<u id=a class=o>one <u id=b class=o>two <b class=o>three</b></u> four</u>";
+        assert_eq!(order(nested), "(0.5 #a one four (0.5 #b two three*0.5 ) )");
+        assert_eq!(order("<b class=o>one <u id=a>two</u> <u id=b class=o>three</u></b>"), "one*0.5 (0.5 #a two ) (0.25 #b three )");
+        // It is a stacking context.
+        let raised = "<u id=a class=o>one <b class=r>two</b> three <i id=i class='b r' style='z-index:-1'>x</i></u> four";
+        assert_eq!(order(raised), "four (0.5 #a #i x one three two )");
+        // The line goes on after a box with lines of its own, and floats are in it.
+        let boxes = "<u id=a class=o>one <i id=i class=b>x<br><u id=b class=o>y</u></i> <i id=f style='float:left'>z</i>two</u>";
+        assert_eq!(order(boxes), "(0.5 #a #f z one #i x two (0.5 #b y ) )");
+        // A block that splits it is in no line.
+        let split = "<u id=a class=o>one<div id=d>two</div>three</u>";
+        assert_eq!(order(split), "(0.5 #a one ) (0.5 #d two ) (0.5 #a three )");
+        let split = "<u class=o id=a>one<u class=o id=b>two<p id=d class=o>three</p></u></u>";
+        assert_eq!(order(split), "(0.5 #a one (0.5 #b two ) ) (0.125 #d three )");
     }
 
     #[test]
