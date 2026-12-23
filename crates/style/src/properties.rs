@@ -2,17 +2,19 @@
 //! Declaration → typed field application.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use starfish_css::tokenizer::{Token, Tokenizer};
-use starfish_css::{Component, Declaration, Rgba};
+use starfish_css::{Component, Declaration, Rgba, Value};
 
 use crate::computed::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Display, FlexDirection, FlexWrap,
-    Float, FontWeight, JustifyContent, Length, LineHeight, ListStyleType, Position, TextAlign,
-    TextDecorationLine,
+    Float, FontWeight, JustifyContent, Length, LineHeight, ListStyleType, Overflow, OverflowWrap, Position,
+    TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
-use crate::effects::{self, Pending};
+use crate::effects;
+use crate::values::{Units, length, number};
 
 /// Computed numbers stay within ±this. CSS leaves the supported range to the UA, and `1e999px` arrives
 /// as infinity, which would become NaN in `0 * inf` here or `inf - inf` in layout.
@@ -22,66 +24,123 @@ pub(crate) fn in_range(v: f32) -> f32 {
     v.clamp(-LIMIT, LIMIT)
 }
 
-/// `value` in a unit of `unit_px` pixels.
-fn to_px(value: f32, unit_px: f32) -> f32 {
-    in_range(in_range(value) * unit_px)
-}
-
 /// `border-width: medium`, the initial value.
 pub(crate) const MEDIUM: f32 = 3.0;
 
-/// The parsed `font-family` declarations by source order, `None` for an invalid one. One long list
-/// can apply to every element, so it is parsed and stored once.
+/// The parsed families of `font-family` and `font` declarations by source order, `None` for an invalid
+/// one. One long list can apply to every element, so it is parsed and stored once.
 pub(crate) type FontFamilies = BTreeMap<usize, Option<Rc<Vec<String>>>>;
 
-/// Per-element resolution context for `em`/`rem`.
-#[derive(Clone, Copy)]
-pub(crate) struct EmContext {
-    /// Parent's computed font-size (basis for `em` on `font-size`).
-    pub parent_font_size: f32,
-    /// Root element's computed font-size (basis for `rem`).
-    pub root_font_size: f32,
+/// What is known only when all declarations are applied.
+#[derive(Default)]
+pub(crate) struct Pending {
+    /// `box-shadow` has no color of its own.
+    pub shadow_is_current_color: bool,
+    /// Top, right, bottom, left. `None` is currentColor.
+    pub border_color: [Option<Rgba>; 4],
+    /// `overflow-x` and `overflow-y`.
+    pub overflow: [Overflow; 2],
 }
 
-/// Applies `inherit`, `initial` or `unset`, if that is the value of `decl` and its property is one that the UA
-/// sheet or an attribute can set, `background-image` or `border-radius`. `border_color` is as in
-/// [`apply_declaration`].
-// shortcut: other properties ignore these words like an invalid value, and all ignore `revert`; add a
-// property when a page needs it.
+/// Applies `inherit`, `initial` or `unset`, if that is `value` and the property `name` is supported.
+// shortcut: `revert` and `revert-layer` are invalid but in `border`; that needs the values of the UA sheet.
 pub(crate) fn apply_wide_keyword(
     style: &mut ComputedStyle,
-    decl: &Declaration,
+    name: &str,
+    value: &Value,
     parent: &ComputedStyle,
-    border_color: &mut Option<Rgba>,
+    pending: &mut Pending,
 ) -> bool {
-    let [c] = &decl.value.components[..] else { return false };
-    let name = decl.name.as_str();
-    let inherited = matches!(
-        name,
-        "color" | "font-size" | "font-weight" | "font-family" | "text-align" | "list-style" | "list-style-type"
-    );
-    let from_parent = is_word(c, "inherit") || (inherited && is_word(c, "unset"));
-    let initial;
-    let from = if from_parent {
-        parent
-    } else if is_word(c, "initial") || is_word(c, "unset") {
-        initial = ComputedStyle::initial();
-        &initial
+    let [c] = &value.components[..] else { return false };
+    if is_word(c, "inherit") {
+        copy(style, parent, name, true, pending)
+    } else if is_word(c, "initial") {
+        copy(style, &ComputedStyle::initial(), name, false, pending)
+    } else if is_word(c, "unset") {
+        copy(style, &parent.inherit_from(), name, false, pending)
     } else {
-        return false;
-    };
-    // Without a style the parent's width is lost, so it counts as `medium`.
-    let keeps_width = from_parent && parent.border_style[0] != BorderStyle::None;
-    let width = |of_parent: f32| if keeps_width { of_parent } else { MEDIUM };
-    // Whether `name` is `prefix`, or the longhand of it for this side.
-    let side = |prefix: &str, side: &str| {
-        name.strip_prefix(prefix).is_some_and(|rest: &str| rest.is_empty() || rest.strip_prefix('-') == Some(side))
-    };
+        false
+    }
+}
+
+/// Copies what the property `name` sets from `from`, which is the parent or has the initial values of all
+/// properties that do not inherit. `false` if the property is not supported.
+fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: bool, pending: &mut Pending) -> bool {
+    if let Some((sides, part)) = border_parts(name) {
+        let parent_widths =
+            [from.border_top_width, from.border_right_width, from.border_bottom_width, from.border_left_width];
+        for side in sides {
+            if part.is_none_or(|p| p == BorderPart::Width) {
+                // Without a style the parent's width is lost, so it counts as `medium`.
+                let keeps = is_parent && from.border_style[side] != BorderStyle::None;
+                *border_widths(style)[side] = if keeps { parent_widths[side] } else { MEDIUM };
+            }
+            if part.is_none_or(|p| p == BorderPart::Style) {
+                style.border_style[side] = from.border_style[side];
+            }
+            if part.is_none_or(|p| p == BorderPart::Color) {
+                // shortcut: a parent's currentColor is the parent's color here, and not that of the child as in
+                // Chrome; that needs a mark in `ComputedStyle`.
+                pending.border_color[side] = is_parent.then_some(from.border_color[side]);
+            }
+        }
+        return true;
+    }
     match name {
         "display" => style.display = from.display,
+        "box-sizing" => style.box_sizing = from.box_sizing,
         "width" => style.width = from.width,
         "height" => style.height = from.height,
+        "min-width" => style.min_width = from.min_width,
+        "min-height" => style.min_height = from.min_height,
+        "max-width" => style.max_width = from.max_width,
+        "max-height" => style.max_height = from.max_height,
+        "position" => style.position = from.position,
         "float" => style.float = from.float,
+        "clear" => style.clear = from.clear,
+        "top" => style.top = from.top,
+        "right" => style.right = from.right,
+        "bottom" => style.bottom = from.bottom,
+        "left" => style.left = from.left,
+        "flex-direction" => style.flex_direction = from.flex_direction,
+        "flex-wrap" => style.flex_wrap = from.flex_wrap,
+        "justify-content" => style.justify_content = from.justify_content,
+        "align-items" => style.align_items = from.align_items,
+        "align-self" => style.align_self = from.align_self,
+        "flex-grow" => style.flex_grow = from.flex_grow,
+        "flex-shrink" => style.flex_shrink = from.flex_shrink,
+        "flex-basis" => style.flex_basis = from.flex_basis,
+        "flex" => {
+            style.flex_grow = from.flex_grow;
+            style.flex_shrink = from.flex_shrink;
+            style.flex_basis = from.flex_basis;
+        }
+        "row-gap" => style.row_gap = from.row_gap,
+        "column-gap" => style.column_gap = from.column_gap,
+        "gap" => {
+            style.row_gap = from.row_gap;
+            style.column_gap = from.column_gap;
+        }
+        "margin-top" => style.margin_top = from.margin_top,
+        "margin-right" => style.margin_right = from.margin_right,
+        "margin-bottom" => style.margin_bottom = from.margin_bottom,
+        "margin-left" => style.margin_left = from.margin_left,
+        "margin" => {
+            style.margin_top = from.margin_top;
+            style.margin_right = from.margin_right;
+            style.margin_bottom = from.margin_bottom;
+            style.margin_left = from.margin_left;
+        }
+        "padding-top" => style.padding_top = from.padding_top,
+        "padding-right" => style.padding_right = from.padding_right,
+        "padding-bottom" => style.padding_bottom = from.padding_bottom,
+        "padding-left" => style.padding_left = from.padding_left,
+        "padding" => {
+            style.padding_top = from.padding_top;
+            style.padding_right = from.padding_right;
+            style.padding_bottom = from.padding_bottom;
+            style.padding_left = from.padding_left;
+        }
         "color" => style.color = from.color,
         "background" => {
             style.background_color = from.background_color;
@@ -90,83 +149,105 @@ pub(crate) fn apply_wide_keyword(
         "background-color" => style.background_color = from.background_color,
         "background-image" => style.background_image = from.background_image.clone(),
         "border-radius" => style.border_radius = from.border_radius,
+        "box-shadow" => {
+            style.box_shadow = from.box_shadow;
+            pending.shadow_is_current_color = false;
+        }
+        "opacity" => style.opacity = from.opacity,
         "font-size" => style.font_size = from.font_size,
+        // The cascade has set the size before.
+        "font" => {
+            style.italic = from.italic;
+            style.font_weight = from.font_weight;
+            style.line_height = from.line_height;
+            style.font_family = Rc::clone(&from.font_family);
+        }
+        "font-style" => style.italic = from.italic,
         "font-weight" => style.font_weight = from.font_weight,
+        "line-height" => style.line_height = from.line_height,
         "font-family" => style.font_family = Rc::clone(&from.font_family),
         "text-align" => style.text_align = from.text_align,
         "text-decoration" | "text-decoration-line" => style.text_decoration_line = from.text_decoration_line,
         "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
-        _ if name.starts_with("margin") => {
-            for (at, slot, value) in [
-                ("top", &mut style.margin_top, from.margin_top),
-                ("right", &mut style.margin_right, from.margin_right),
-                ("bottom", &mut style.margin_bottom, from.margin_bottom),
-                ("left", &mut style.margin_left, from.margin_left),
-            ] {
-                if side("margin", at) {
-                    *slot = value;
-                }
-            }
-        }
-        _ if name.starts_with("padding") => {
-            for (at, slot, value) in [
-                ("top", &mut style.padding_top, from.padding_top),
-                ("right", &mut style.padding_right, from.padding_right),
-                ("bottom", &mut style.padding_bottom, from.padding_bottom),
-                ("left", &mut style.padding_left, from.padding_left),
-            ] {
-                if side("padding", at) {
-                    *slot = value;
-                }
-            }
-        }
-        "border" | "border-width" | "border-style" | "border-color" => {
-            if matches!(name, "border" | "border-width") {
-                style.border_top_width = width(from.border_top_width);
-                style.border_right_width = width(from.border_right_width);
-                style.border_bottom_width = width(from.border_bottom_width);
-                style.border_left_width = width(from.border_left_width);
-            }
-            if matches!(name, "border" | "border-style") {
-                style.border_style = from.border_style;
-            }
-            if matches!(name, "border" | "border-color") {
-                *border_color = from_parent.then_some(from.border_color[0]);
-            }
-        }
-        "border-top-width" => style.border_top_width = width(from.border_top_width),
-        "border-right-width" => style.border_right_width = width(from.border_right_width),
-        "border-bottom-width" => style.border_bottom_width = width(from.border_bottom_width),
-        "border-left-width" => style.border_left_width = width(from.border_left_width),
+        "visibility" => style.visible = from.visible,
+        "white-space" => style.white_space = from.white_space,
+        "text-transform" => style.text_transform = from.text_transform,
+        "word-break" => style.word_break = from.word_break,
+        "overflow-wrap" | "word-wrap" => style.overflow_wrap = from.overflow_wrap,
+        "letter-spacing" => style.letter_spacing = from.letter_spacing,
+        "text-indent" => style.text_indent = from.text_indent,
+        "vertical-align" => style.vertical_align = from.vertical_align,
+        "z-index" => style.z_index = from.z_index,
+        // If one axis of the parent is not `visible`, neither is the other, whose computed value is `auto`.
+        "overflow" => pending.overflow = [from.overflow; 2],
+        "overflow-x" => pending.overflow[0] = from.overflow,
+        "overflow-y" => pending.overflow[1] = from.overflow,
+        "table-layout" => style.table_fixed = from.table_fixed,
+        "border-collapse" => style.border_collapse = from.border_collapse,
+        "border-spacing" => style.border_spacing = from.border_spacing,
         _ => return false,
     }
     true
 }
 
-/// Apply one declaration onto `style`, or its border color onto `border_color`,
-/// where `None` is currentColor. Unknown properties and invalid values are
-/// ignored (never panics). `pending` is for [`effects::finish`]. The cascade handles `font-family` itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BorderPart {
+    Width,
+    Style,
+    Color,
+}
+
+/// The sides that a border property sets, and which part of them, `None` for all three.
+fn border_parts(name: &str) -> Option<(Range<usize>, Option<BorderPart>)> {
+    let rest = name.strip_prefix("border")?;
+    let side = ["-top", "-right", "-bottom", "-left"].iter().position(|side| rest.starts_with(side));
+    let (sides, part) = match side {
+        Some(i) => (i..i + 1, &rest[["-top", "-right", "-bottom", "-left"][i].len()..]),
+        None => (0..4, rest),
+    };
+    let part = match part {
+        "" => None,
+        "-width" => Some(BorderPart::Width),
+        "-style" => Some(BorderPart::Style),
+        "-color" => Some(BorderPart::Color),
+        _ => return None,
+    };
+    Some((sides, part))
+}
+
+/// Top, right, bottom, left.
+pub(crate) fn border_widths(style: &mut ComputedStyle) -> [&mut f32; 4] {
+    [
+        &mut style.border_top_width,
+        &mut style.border_right_width,
+        &mut style.border_bottom_width,
+        &mut style.border_left_width,
+    ]
+}
+
+/// Apply one declaration onto `style`. Returns whether its property took the
+/// value: unknown properties and invalid values are ignored (never panics).
+/// `pending` is for the end of the cascade, which handles the size and the
+/// family of a font itself.
 pub(crate) fn apply_declaration(
     style: &mut ComputedStyle,
     decl: &Declaration,
-    ctx: EmContext,
-    border_color: &mut Option<Rgba>,
+    units: &Units,
     pending: &mut Pending,
-) {
-    let comps = &decl.value.components;
-    // `em` on non-font-size lengths resolves against this element's own,
-    // already-applied font-size (font-size is applied first; see cascade).
-    let em = style.font_size;
-    let rem = ctx.root_font_size;
-    let size = |c: &Component| auto(c).or_else(|| length_pct(c, em, rem).filter(|_| !is_negative(c)));
-    let margin = |c: &Component| auto(c).or_else(|| length_pct(c, em, rem));
-    let padding = |c: &Component| length_pct(c, em, rem).filter(|_| !is_negative(c));
+) -> bool {
+    let comps = &decl.value.components[..];
+    let any = |c: &Component| length(c, units);
+    let padding = |c: &Component| any(c).filter(|_| !is_negative(c));
+    let size = |c: &Component| auto(c).or_else(|| padding(c));
+    let margin = |c: &Component| auto(c).or_else(|| any(c));
     let max_size = |c: &Component| if is_word(c, "none") { Some(Length::Auto) } else { padding(c) };
     let gap = |c: &Component| if is_word(c, "normal") { Some(Length::Px(0.0)) } else { padding(c) };
-    let border_width = |c: &Component| border_width_of(c, em, rem);
 
+    if let Some((sides, part)) = border_parts(&decl.name) {
+        return apply_border(style, comps, sides, part, units, pending);
+    }
     match decl.name.as_str() {
-        "display" => set(&mut style.display, as_display(comps)),
+        "display" => set(&mut style.display, display_of(comps)),
         "box-sizing" => set(
             &mut style.box_sizing,
             one_of(comps, &[("content-box", BoxSizing::ContentBox), ("border-box", BoxSizing::BorderBox)]),
@@ -188,11 +269,18 @@ pub(crate) fn apply_declaration(
         "right" => set(&mut style.right, single(comps, margin)),
         "bottom" => set(&mut style.bottom, single(comps, margin)),
         "left" => set(&mut style.left, single(comps, margin)),
+        "z-index" => set(&mut style.z_index, single(comps, z_index_of)),
+        "overflow" => {
+            let axes = if comps.len() <= 2 { four_sides(comps, overflow_of) } else { None };
+            set(&mut pending.overflow, axes.map(|[x, y, ..]| [x, y]))
+        }
+        "overflow-x" => set(&mut pending.overflow[0], single(comps, overflow_of)),
+        "overflow-y" => set(&mut pending.overflow[1], single(comps, overflow_of)),
 
         "flex-direction" => set(&mut style.flex_direction, flex_direction_of(comps)),
         // shortcut: `wrap-reverse` is ignored like an invalid value; upgrade with `FlexWrap`.
         "flex-wrap" => {
-            set(&mut style.flex_wrap, one_of(comps, &[("nowrap", FlexWrap::Nowrap), ("wrap", FlexWrap::Wrap)]));
+            set(&mut style.flex_wrap, one_of(comps, &[("nowrap", FlexWrap::Nowrap), ("wrap", FlexWrap::Wrap)]))
         }
         "justify-content" => set(&mut style.justify_content, justify_content_of(comps)),
         "align-items" => set(&mut style.align_items, align_items_of(comps)),
@@ -201,19 +289,17 @@ pub(crate) fn apply_declaration(
         "flex-shrink" => set(&mut style.flex_shrink, single(comps, flex_factor)),
         "flex-basis" => set(&mut style.flex_basis, single(comps, size)),
         "flex" => {
-            if let Some((grow, shrink, basis)) = flex_of(comps, size) {
-                style.flex_grow = grow;
-                style.flex_shrink = shrink;
-                style.flex_basis = basis;
-            }
+            let Some((grow, shrink, basis)) = flex_of(comps, size) else { return false };
+            (style.flex_grow, style.flex_shrink, style.flex_basis) = (grow, shrink, basis);
+            true
         }
         "row-gap" => set(&mut style.row_gap, single(comps, gap)),
         "column-gap" => set(&mut style.column_gap, single(comps, gap)),
         "gap" => {
-            if comps.len() <= 2 && let Some([row, column, ..]) = four_sides(comps, gap) {
-                style.row_gap = row;
-                style.column_gap = column;
-            }
+            let gaps = if comps.len() <= 2 { four_sides(comps, gap) } else { None };
+            let Some([row, column, ..]) = gaps else { return false };
+            (style.row_gap, style.column_gap) = (row, column);
+            true
         }
 
         "margin-top" => set(&mut style.margin_top, single(comps, margin)),
@@ -221,12 +307,12 @@ pub(crate) fn apply_declaration(
         "margin-bottom" => set(&mut style.margin_bottom, single(comps, margin)),
         "margin-left" => set(&mut style.margin_left, single(comps, margin)),
         "margin" => {
-            if let Some([t, r, b, l]) = four_sides(comps, margin) {
-                style.margin_top = t;
-                style.margin_right = r;
-                style.margin_bottom = b;
-                style.margin_left = l;
-            }
+            let Some([t, r, b, l]) = four_sides(comps, margin) else { return false };
+            style.margin_top = t;
+            style.margin_right = r;
+            style.margin_bottom = b;
+            style.margin_left = l;
+            true
         }
 
         "padding-top" => set(&mut style.padding_top, single(comps, padding)),
@@ -234,64 +320,185 @@ pub(crate) fn apply_declaration(
         "padding-bottom" => set(&mut style.padding_bottom, single(comps, padding)),
         "padding-left" => set(&mut style.padding_left, single(comps, padding)),
         "padding" => {
-            if let Some([t, r, b, l]) = four_sides(comps, padding) {
-                style.padding_top = t;
-                style.padding_right = r;
-                style.padding_bottom = b;
-                style.padding_left = l;
-            }
+            let Some([t, r, b, l]) = four_sides(comps, padding) else { return false };
+            style.padding_top = t;
+            style.padding_right = r;
+            style.padding_bottom = b;
+            style.padding_left = l;
+            true
         }
-
-        "border-top-width" => set(&mut style.border_top_width, single(comps, border_width)),
-        "border-right-width" => set(&mut style.border_right_width, single(comps, border_width)),
-        "border-bottom-width" => set(&mut style.border_bottom_width, single(comps, border_width)),
-        "border-left-width" => set(&mut style.border_left_width, single(comps, border_width)),
-        "border-width" => {
-            if let Some([t, r, b, l]) = four_sides(comps, border_width) {
-                style.border_top_width = t;
-                style.border_right_width = r;
-                style.border_bottom_width = b;
-                style.border_left_width = l;
-            }
-        }
-        // shortcut: one style and one color for all sides, so a declaration with a value per side is
-        // ignored; upgrade when `ComputedStyle` has them per side.
-        "border-style" => set(&mut style.border_style, single(comps, line_style).map(|line| [line; 4])),
-        "border-color" => {
-            if single(comps, is_current_color).is_some() {
-                *border_color = None;
-            } else if let Some(c) = as_color(comps) {
-                *border_color = Some(c);
-            }
-        }
-        "border" => apply_border_shorthand(style, comps, border_width, border_color),
 
         "color" => set(&mut style.color, as_color(comps)),
         "opacity" => set(&mut style.opacity, single(comps, opacity_of)),
+        "visibility" => {
+            set(&mut style.visible, one_of(comps, &[("visible", true), ("hidden", false), ("collapse", false)]))
+        }
 
-        // `em` and `%` on font-size resolve against the *parent* font-size.
-        "font-size" => set(&mut style.font_size, single(comps, |c| {
-            if let Some(size) = font_size_word(c, ctx.parent_font_size) {
-                return Some(size);
+        "font-style" => {
+            let font_style = font_style_of(comps).filter(|(_, len)| *len == comps.len());
+            set(&mut style.italic, font_style.map(|(italic, _)| italic))
+        }
+        "font-weight" => set(&mut style.font_weight, single(comps, font_weight_of)),
+        "line-height" => set(&mut style.line_height, single(comps, |c| line_height_of(c, units))),
+        "letter-spacing" => set(&mut style.letter_spacing, single(comps, |c| {
+            if is_word(c, "normal") {
+                return Some(0.0);
             }
-            let size = length_pct(c, ctx.parent_font_size, rem).filter(|_| !is_negative(c));
-            match size? {
-                Length::Px(px) => Some(px),
-                Length::Percent(pct) => Some(in_range(ctx.parent_font_size * pct / 100.0)),
-                Length::Auto | Length::Calc { .. } => None,
-            }
+            // shortcut: a percentage is invalid; it needs to be inherited as one.
+            px(c, units)
         })),
-        "font-weight" => set(&mut style.font_weight, font_weight_of(comps).map(FontWeight)),
-        "line-height" => set(&mut style.line_height, single(comps, |c| line_height_of(c, em, rem))),
         "text-align" => set(&mut style.text_align, text_align_of(comps)),
+        "text-indent" => set(&mut style.text_indent, single(comps, any)),
+        "text-transform" => set(&mut style.text_transform, text_transform_of(comps)),
+        "white-space" => set(&mut style.white_space, white_space_of(comps)),
+        "word-break" => {
+            // It works like `overflow-wrap: anywhere` (CSS Text 3 §5.2).
+            // shortcut: an `overflow-wrap` after it takes it away; needs a value of its own in `WordBreak`.
+            if single(comps, |c| is_word(c, "break-word").then_some(())).is_some() {
+                (style.word_break, style.overflow_wrap) = (WordBreak::Normal, OverflowWrap::Anywhere);
+                return true;
+            }
+            let words =
+                [("normal", WordBreak::Normal), ("break-all", WordBreak::BreakAll), ("keep-all", WordBreak::KeepAll)];
+            set(&mut style.word_break, one_of(comps, &words))
+        }
+        "overflow-wrap" | "word-wrap" => {
+            let words = [
+                ("normal", OverflowWrap::Normal),
+                ("break-word", OverflowWrap::BreakWord),
+                ("anywhere", OverflowWrap::Anywhere),
+            ];
+            set(&mut style.overflow_wrap, one_of(comps, &words))
+        }
+        "vertical-align" => {
+            let word = vertical_align_of(comps);
+            set(&mut style.vertical_align, word.or_else(|| single(comps, any).map(VerticalAlign::Length)))
+        }
         "text-decoration-line" => {
             let line = decoration_lines(comps).filter(|(_, len)| *len == comps.len());
-            set(&mut style.text_decoration_line, line.map(|(line, _)| line));
+            set(&mut style.text_decoration_line, line.map(|(line, _)| line))
         }
         "text-decoration" => set(&mut style.text_decoration_line, text_decoration_of(comps)),
         "list-style-type" => set(&mut style.list_style_type, list_style_type_of(comps)),
         "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
-        name => effects::apply(style, name, &decl.value, em, rem, pending),
+        "table-layout" => set(&mut style.table_fixed, one_of(comps, &[("auto", false), ("fixed", true)])),
+        "border-collapse" => {
+            set(&mut style.border_collapse, one_of(comps, &[("separate", false), ("collapse", true)]))
+        }
+        "border-spacing" => {
+            let space = |c: &Component| px(c, units).filter(|_| !is_negative(c));
+            let spaces = if comps.len() <= 2 { four_sides(comps, space) } else { None };
+            // One value is for both, and the first of two is across.
+            set(&mut style.border_spacing, spaces.map(|[across, down, ..]| [across, down]))
+        }
+        name => effects::apply(style, name, &decl.value, units, pending),
+    }
+}
+
+/// `<length>`, without percentages.
+fn px(c: &Component, units: &Units) -> Option<f32> {
+    match length(c, units) {
+        Some(Length::Px(px)) => Some(px),
+        _ => None,
+    }
+}
+
+/// `units` are those of the parent.
+pub(crate) fn font_size_of(c: &Component, units: &Units) -> Option<f32> {
+    if let Some(size) = font_size_word(c, units.em) {
+        return Some(size);
+    }
+    match length(c, units).filter(|_| !is_negative(c))? {
+        Length::Px(px) => Some(px),
+        Length::Percent(percent) => Some(in_range(units.em * percent / 100.0)),
+        Length::Auto | Length::Calc { .. } => None,
+    }
+}
+
+/// The parts of a `font` declaration.
+pub(crate) struct Font<'a> {
+    pub italic: bool,
+    pub weight: FontWeight,
+    /// `None` for a system font.
+    pub size: Option<&'a Component>,
+    pub line_height: Option<&'a Component>,
+    /// For [`font_family_of`], empty for a system font.
+    pub family: &'a str,
+}
+
+/// `[<style> || <variant> || <weight> || <stretch>]? <size> [/ <line-height>]? <family>`, or a system font,
+/// which has the initial values here. `None` if it is invalid up to the size: the parts after it are not read.
+pub(crate) fn font_of(value: &Value) -> Option<Font<'_>> {
+    let mut font = Font { italic: false, weight: FontWeight(400), size: None, line_height: None, family: "" };
+    let mut rest = &value.components[..];
+    let system = ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
+    if let [c] = rest && system.iter().any(|word| is_word(c, word)) {
+        return Some(font);
+    }
+    let stretches = [
+        "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded",
+        "extra-expanded", "ultra-expanded",
+    ];
+    let (mut italic, mut weight, mut variant, mut stretch, mut normals) = (false, false, false, false, 0);
+    while let Some(c) = rest.first() {
+        let mut len = 1;
+        if is_word(c, "normal") {
+            normals += 1;
+        } else if !italic && let Some((is_italic, n)) = font_style_of(rest) {
+            (italic, font.italic, len) = (true, is_italic, n);
+        } else if !weight && let Some(w) = font_weight_of(c) {
+            (weight, font.weight) = (true, w);
+        } else if !variant && is_word(c, "small-caps") {
+            variant = true;
+        } else if !stretch && stretches.iter().any(|word| is_word(c, word)) {
+            stretch = true;
+        } else {
+            break;
+        }
+        rest = &rest[len..];
+    }
+    if normals + [italic, weight, variant, stretch].iter().filter(|known| **known).count() > 4 {
+        return None;
+    }
+    let (size, mut after) = rest.split_first()?;
+    font.size = Some(size);
+    if let [slash, line, more @ ..] = after && is_slash(slash) {
+        font.line_height = Some(line);
+        after = more;
+    }
+    font.family = after_components(&value.raw, value.components.len() - after.len());
+    Some(font)
+}
+
+/// What is left of a value after its first `count` components. In those a font called `Red` is a color.
+fn after_components(raw: &str, count: usize) -> &str {
+    let mut tokens = Tokenizer::new(raw);
+    let (mut seen, mut depth) = (0, 0_usize);
+    while seen < count {
+        match tokens.next_token() {
+            Token::Eof => break,
+            Token::Whitespace => continue,
+            Token::Function(_) => depth += 1,
+            Token::LeftParen if depth > 0 => depth += 1,
+            Token::RightParen if depth > 0 => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            seen += 1;
+        }
+    }
+    &raw[tokens.pos()..]
+}
+
+/// Whether the `font-style` that `comps` starts with is slanted, and how many components it is.
+fn font_style_of(comps: &[Component]) -> Option<(bool, usize)> {
+    let slanted = one_of(comps.get(..1)?, &[("normal", false), ("italic", true), ("oblique", true)])?;
+    let angle = comps.get(1).filter(|_| is_word(&comps[0], "oblique"));
+    match angle {
+        Some(c @ Component::Dimension { .. }) if let Some(angle) = effects::angle_of(c) => {
+            (angle.abs() <= 90.0).then_some((angle != 0.0, 2))
+        }
+        _ => Some((slanted, 1)),
     }
 }
 
@@ -312,10 +519,11 @@ fn font_size_word(c: &Component, parent: f32) -> Option<f32> {
     words.into_iter().find(|(word, _)| is_word(c, word)).map(|(_, size)| size)
 }
 
-pub(crate) fn set<T>(slot: &mut T, value: Option<T>) {
-    if let Some(v) = value {
-        *slot = v;
-    }
+/// Returns whether there is a value.
+pub(crate) fn set<T>(slot: &mut T, value: Option<T>) -> bool {
+    let Some(v) = value else { return false };
+    *slot = v;
+    true
 }
 
 // --- value helpers ---
@@ -328,29 +536,12 @@ pub(crate) fn single<T>(comps: &[Component], parse: impl Fn(&Component) -> Optio
     }
 }
 
-/// `<length-percentage>`. Only 0 may lack a unit.
-pub(crate) fn length_pct(c: &Component, em: f32, rem: f32) -> Option<Length> {
-    match c {
-        Component::Dimension { value, unit } => match unit.as_str() {
-            "px" => Some(Length::Px(in_range(*value))),
-            "%" => Some(Length::Percent(in_range(*value))),
-            "em" => Some(Length::Px(to_px(*value, em))),
-            "rem" => Some(Length::Px(to_px(*value, rem))),
-            "in" => Some(Length::Px(to_px(*value, 96.0))),
-            "cm" => Some(Length::Px(to_px(*value, 96.0 / 2.54))),
-            "mm" => Some(Length::Px(to_px(*value, 96.0 / 25.4))),
-            "q" => Some(Length::Px(to_px(*value, 96.0 / 101.6))),
-            "pt" => Some(Length::Px(to_px(*value, 96.0 / 72.0))),
-            "pc" => Some(Length::Px(to_px(*value, 16.0))),
-            _ => None,
-        },
-        Component::Number(n) if *n == 0.0 => Some(Length::Px(0.0)),
-        _ => None,
-    }
-}
-
 pub(crate) fn auto(c: &Component) -> Option<Length> {
     is_word(c, "auto").then_some(Length::Auto)
+}
+
+pub(crate) fn is_slash(c: &Component) -> bool {
+    matches!(c, Component::Raw(text) if text == "/")
 }
 
 pub(crate) fn is_word(c: &Component, word: &str) -> bool {
@@ -367,7 +558,7 @@ pub(crate) fn is_negative(c: &Component) -> bool {
     matches!(c, Component::Dimension { value, .. } | Component::Number(value) if *value < 0.0)
 }
 
-fn border_width_of(c: &Component, em: f32, rem: f32) -> Option<f32> {
+fn border_width_of(c: &Component, units: &Units) -> Option<f32> {
     if let Component::Keyword(k) = c {
         return match k.to_ascii_lowercase().as_str() {
             "thin" => Some(1.0),
@@ -376,10 +567,7 @@ fn border_width_of(c: &Component, em: f32, rem: f32) -> Option<f32> {
             _ => None,
         };
     }
-    match length_pct(c, em, rem) {
-        Some(Length::Px(px)) if !is_negative(c) => Some(px),
-        _ => None,
-    }
+    px(c, units).filter(|_| !is_negative(c))
 }
 
 pub(crate) fn is_current_color(c: &Component) -> Option<()> {
@@ -393,19 +581,25 @@ pub(crate) fn as_color(comps: &[Component]) -> Option<Rgba> {
     }
 }
 
-fn as_display(comps: &[Component]) -> Option<Display> {
-    match comps {
-        [Component::Keyword(k)] => match k.to_ascii_lowercase().as_str() {
-            "block" => Some(Display::Block),
-            "inline" => Some(Display::Inline),
-            "inline-block" => Some(Display::InlineBlock),
-            "flex" => Some(Display::Flex),
-            "inline-flex" => Some(Display::InlineFlex),
-            "none" => Some(Display::None),
-            _ => None,
-        },
-        _ => None,
-    }
+fn display_of(comps: &[Component]) -> Option<Display> {
+    one_of(comps, &[
+        ("block", Display::Block),
+        ("inline", Display::Inline),
+        ("inline-block", Display::InlineBlock),
+        ("flex", Display::Flex),
+        ("inline-flex", Display::InlineFlex),
+        ("none", Display::None),
+        ("table", Display::Table),
+        ("inline-table", Display::InlineTable),
+        ("table-caption", Display::TableCaption),
+        ("table-header-group", Display::TableHeaderGroup),
+        ("table-row-group", Display::TableRowGroup),
+        ("table-footer-group", Display::TableFooterGroup),
+        ("table-row", Display::TableRow),
+        ("table-cell", Display::TableCell),
+        ("table-column-group", Display::TableColumnGroup),
+        ("table-column", Display::TableColumn),
+    ])
 }
 
 fn position_of(comps: &[Component]) -> Option<Position> {
@@ -480,10 +674,63 @@ fn align_self_of(comps: &[Component]) -> Option<AlignSelf> {
 }
 
 fn flex_factor(c: &Component) -> Option<f32> {
+    number(c).filter(|n| *n >= 0.0)
+}
+
+/// `auto` is `None`.
+// shortcut: `1.0` passes, which is no integer in CSS, and above 2^24 close numbers are equal, because a
+// component has an `f32`.
+fn z_index_of(c: &Component) -> Option<Option<i32>> {
+    if is_word(c, "auto") {
+        return Some(None);
+    }
     match c {
-        Component::Number(n) if *n >= 0.0 => Some(in_range(*n)),
+        Component::Number(n) if n.fract() == 0.0 || n.is_infinite() => Some(Some(*n as i32)),
         _ => None,
     }
+}
+
+/// `scroll`, `auto` and `clip` cut off like `hidden`.
+fn overflow_of(c: &Component) -> Option<Overflow> {
+    if is_word(c, "visible") {
+        return Some(Overflow::Visible);
+    }
+    let cuts = ["hidden", "scroll", "auto", "clip", "overlay"].iter().any(|word| is_word(c, word));
+    cuts.then_some(Overflow::Hidden)
+}
+
+fn vertical_align_of(comps: &[Component]) -> Option<VerticalAlign> {
+    one_of(comps, &[
+        ("baseline", VerticalAlign::Baseline),
+        ("sub", VerticalAlign::Sub),
+        ("super", VerticalAlign::Super),
+        ("text-top", VerticalAlign::TextTop),
+        ("text-bottom", VerticalAlign::TextBottom),
+        ("middle", VerticalAlign::Middle),
+        ("top", VerticalAlign::Top),
+        ("bottom", VerticalAlign::Bottom),
+    ])
+}
+
+fn text_transform_of(comps: &[Component]) -> Option<TextTransform> {
+    one_of(comps, &[
+        ("none", TextTransform::None),
+        ("uppercase", TextTransform::Uppercase),
+        ("lowercase", TextTransform::Lowercase),
+        ("capitalize", TextTransform::Capitalize),
+    ])
+}
+
+fn white_space_of(comps: &[Component]) -> Option<WhiteSpace> {
+    one_of(comps, &[
+        ("normal", WhiteSpace::Normal),
+        ("nowrap", WhiteSpace::Nowrap),
+        ("pre", WhiteSpace::Pre),
+        ("pre-wrap", WhiteSpace::PreWrap),
+        ("pre-line", WhiteSpace::PreLine),
+        // shortcut: its spaces hang at the end of a line, and do not wrap; needs a value in `WhiteSpace`.
+        ("break-spaces", WhiteSpace::PreWrap),
+    ])
 }
 
 /// `flex: none | initial | [<grow> <shrink>? || <basis>]` as (grow, shrink, basis).
@@ -566,7 +813,7 @@ fn is_decoration_style(c: &Component) -> bool {
 }
 
 fn is_thickness(c: &Component) -> bool {
-    is_word(c, "auto") || is_word(c, "from-font") || length_pct(c, 0.0, 0.0).is_some() || math_width(c).is_some()
+    is_word(c, "auto") || is_word(c, "from-font") || length(c, &Units::new(0.0, 0.0)).is_some() || math_width(c).is_some()
 }
 
 fn list_style_type_of(comps: &[Component]) -> Option<ListStyleType> {
@@ -617,45 +864,46 @@ fn line_style(c: &Component) -> Option<BorderStyle> {
     }
 }
 
-fn font_weight_of(comps: &[Component]) -> Option<u16> {
-    match comps {
-        [Component::Keyword(k)] => match k.to_ascii_lowercase().as_str() {
-            "bold" | "bolder" => Some(700),
-            "normal" | "lighter" => Some(400),
-            _ => None,
-        },
-        [Component::Number(n)] => Some(*n as u16),
-        _ => None,
+// shortcut: `bolder` and `lighter` do not look at the parent's weight; there are two weights to draw.
+fn font_weight_of(c: &Component) -> Option<FontWeight> {
+    let words = [("normal", 400), ("bold", 700), ("bolder", 700), ("lighter", 400)];
+    if let Some((_, weight)) = words.iter().find(|(word, _)| is_word(c, word)) {
+        return Some(FontWeight(*weight));
     }
+    number(c).filter(|n| (1.0..=1000.0).contains(n)).map(|n| FontWeight(n as u16))
 }
 
 /// A percentage becomes a length here, so that children inherit the length.
-fn line_height_of(c: &Component, em: f32, rem: f32) -> Option<LineHeight> {
+pub(crate) fn line_height_of(c: &Component, units: &Units) -> Option<LineHeight> {
     if is_negative(c) {
         return None;
     }
-    match c {
-        Component::Number(n) => Some(LineHeight::Number(in_range(*n))),
-        Component::Keyword(k) if k.eq_ignore_ascii_case("normal") => Some(LineHeight::Normal),
-        _ => match length_pct(c, em, rem)? {
-            Length::Px(px) => Some(LineHeight::Px(px)),
-            Length::Percent(pct) => Some(LineHeight::Px(in_range(em * pct / 100.0))),
-            Length::Auto | Length::Calc { .. } => None,
-        },
+    if is_word(c, "normal") {
+        return Some(LineHeight::Normal);
+    }
+    if let Some(n) = number(c) {
+        return Some(LineHeight::Number(n));
+    }
+    match length(c, units)? {
+        Length::Px(px) => Some(LineHeight::Px(px)),
+        Length::Percent(percent) => Some(LineHeight::Px(in_range(units.em * percent / 100.0))),
+        Length::Auto | Length::Calc { .. } => None,
     }
 }
 
 fn text_align_of(comps: &[Component]) -> Option<TextAlign> {
-    match comps {
-        [Component::Keyword(k)] => match k.to_ascii_lowercase().as_str() {
-            "left" => Some(TextAlign::Left),
-            "right" => Some(TextAlign::Right),
-            "center" => Some(TextAlign::Center),
-            "justify" => Some(TextAlign::Justify),
-            _ => None,
-        },
-        _ => None,
-    }
+    one_of(comps, &[
+        // Text goes from left to right.
+        ("start", TextAlign::Left),
+        ("left", TextAlign::Left),
+        ("end", TextAlign::Right),
+        ("right", TextAlign::Right),
+        ("center", TextAlign::Center),
+        ("justify", TextAlign::Justify),
+        ("-webkit-left", TextAlign::LeftBlocks),
+        ("-webkit-right", TextAlign::RightBlocks),
+        ("-webkit-center", TextAlign::CenterBlocks),
+    ])
 }
 
 /// A comma list of strings and of names written as words. Read from the source
@@ -783,37 +1031,66 @@ fn is_substitution(c: &Component) -> bool {
     }
 }
 
-/// `border: <width> || <style> || <color>` in any order for all four sides. An
-/// omitted part is reset to its initial value.
-fn apply_border_shorthand(
+/// `sides` and `part` are those of [`border_parts`]. A value for all sides may be one for each.
+fn apply_border(
     style: &mut ComputedStyle,
     comps: &[Component],
-    border_width: impl Fn(&Component) -> Option<f32>,
-    border_color: &mut Option<Rgba>,
-) {
+    sides: Range<usize>,
+    part: Option<BorderPart>,
+    units: &Units,
+    pending: &mut Pending,
+) -> bool {
+    if sides.len() == 1 && part.is_some() && comps.len() != 1 {
+        return false;
+    }
+    let (widths, lines, colors) = match part {
+        Some(BorderPart::Width) => (four_sides(comps, |c| border_width_of(c, units)), None, None),
+        Some(BorderPart::Style) => (None, four_sides(comps, line_style), None),
+        Some(BorderPart::Color) => {
+            let color = |c: &Component| match c {
+                Component::Color(rgba) => Some(Some(*rgba)),
+                _ => is_current_color(c).map(|()| None),
+            };
+            (None, None, four_sides(comps, color))
+        }
+        None => {
+            let Some((width, line, color)) = border_shorthand(comps, units) else { return false };
+            (Some([width; 4]), Some([line; 4]), Some([color; 4]))
+        }
+    };
+    for side in sides {
+        if let Some(widths) = widths {
+            *border_widths(style)[side] = widths[side];
+        }
+        if let Some(lines) = lines {
+            style.border_style[side] = lines[side];
+        }
+        if let Some(colors) = colors {
+            pending.border_color[side] = colors[side];
+        }
+    }
+    widths.is_some() || lines.is_some() || colors.is_some()
+}
+
+/// `<width> || <style> || <color>` in any order. An omitted part has its initial value.
+fn border_shorthand(comps: &[Component], units: &Units) -> Option<(f32, BorderStyle, Option<Rgba>)> {
     if comps.is_empty() || comps.len() > 3 {
-        return;
+        return None;
     }
     // shortcut: these go back to the UA sheet, whose <hr> has a border; they are the initial value here.
     let reset = matches!(comps, [Component::Keyword(k)]
         if matches!(k.to_ascii_lowercase().as_str(), "revert" | "revert-layer"));
     let (mut width, mut line, mut color) = (None, None, None);
     for c in if reset { &[] } else { comps } {
-        if width.is_none() && let Some(w) = border_width(c).or_else(|| math_width(c)) {
+        if width.is_none() && let Some(w) = border_width_of(c, units).or_else(|| math_width(c)) {
             width = Some(w);
         } else if line.is_none() && let Some(s) = line_style(c) {
             line = Some(s);
         } else if color.is_none() && let Some(rgba) = border_color_of(c) {
             color = Some(rgba);
         } else if !is_substitution(c) {
-            return;
+            return None;
         }
     }
-    let width = width.unwrap_or(MEDIUM);
-    style.border_top_width = width;
-    style.border_right_width = width;
-    style.border_bottom_width = width;
-    style.border_left_width = width;
-    style.border_style = [line.unwrap_or(BorderStyle::None); 4];
-    *border_color = color.flatten();
+    Some((width.unwrap_or(MEDIUM), line.unwrap_or(BorderStyle::None), color.flatten()))
 }

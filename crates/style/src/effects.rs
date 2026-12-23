@@ -7,15 +7,10 @@ use starfish_css::{Component, Rgba, Value, parse_components};
 
 use crate::computed::{BoxShadow, ComputedStyle, GradientLine, GradientStop, Length, LinearGradient};
 use crate::properties::{
-    as_color, auto, four_sides, in_range, is_current_color, is_math, is_negative, is_word, length_pct, set, single,
+    Pending, as_color, auto, four_sides, in_range, is_current_color, is_math, is_negative, is_slash, is_word, set,
+    single,
 };
-
-/// What waits for the final `color`.
-#[derive(Default)]
-pub(crate) struct Pending {
-    /// `box-shadow` has no color of its own.
-    pub shadow_is_current_color: bool,
-}
+use crate::values::{Units, length};
 
 /// The most stops of a gradient. Each element with a gradient has its own list.
 // shortcut: the stops after these are left out; raise it, or share the lists, if a page needs more.
@@ -29,15 +24,14 @@ const MAX_BACKGROUND: usize = 256;
 
 const TRANSPARENT: Rgba = Rgba { r: 0, g: 0, b: 0, a: 0 };
 
-/// Applies `name` if it is one of these properties. `em` and `rem` are in px.
+/// Applies `name` if it is one of these properties. Returns whether it took the value.
 pub(crate) fn apply(
     style: &mut ComputedStyle,
     name: &str,
     value: &Value,
-    em: f32,
-    rem: f32,
+    units: &Units,
     pending: &mut Pending,
-) {
+) -> bool {
     let comps = &value.components[..];
     match name {
         "background-color" => set(&mut style.background_color, as_color(comps)),
@@ -45,50 +39,49 @@ pub(crate) fn apply(
             let image = match comps {
                 [c] if is_word(c, "none") => Some(None),
                 [Component::Function { name, raw_args }] if name == "linear-gradient" => {
-                    gradient_of(raw_args, em, rem).map(Some)
+                    gradient_of(raw_args, units).map(Some)
                 }
                 _ => None,
             };
-            set(&mut style.background_image, image.map(|g| g.map(Rc::new)));
+            set(&mut style.background_image, image.map(|g| g.map(Rc::new)))
         }
         "background" => {
-            if let Some((color, image)) = background_of(comps, em, rem) {
-                style.background_color = color.unwrap_or(TRANSPARENT);
-                style.background_image = image.map(Rc::new);
-            }
+            let Some((color, image)) = background_of(comps, units) else { return false };
+            style.background_color = color.unwrap_or(TRANSPARENT);
+            style.background_image = image.map(Rc::new);
+            true
         }
         "border-radius" => {
-            let radius = |c: &Component| length_pct(c, em, rem).filter(|_| !is_negative(c));
-            set(&mut style.border_radius, four_sides(comps, radius));
+            let radius = |c: &Component| length(c, units).filter(|_| !is_negative(c));
+            set(&mut style.border_radius, four_sides(comps, radius))
         }
         "box-shadow" => {
-            let none = |c: &Component| ["none", "initial", "unset"].iter().any(|word| is_word(c, word));
-            if matches!(comps, [c] if none(c)) {
-                style.box_shadow = None;
-            } else if let Some((shadow, is_current_color)) = shadow_of(comps, em, rem) {
-                pending.shadow_is_current_color = is_current_color;
-                style.box_shadow = Some(shadow);
-            }
+            let none = single(comps, |c| is_word(c, "none").then_some((None, false)));
+            let shadow = none.or_else(|| shadow_of(comps, units).map(|(s, is_current)| (Some(s), is_current)));
+            let Some((shadow, is_current_color)) = shadow else { return false };
+            pending.shadow_is_current_color = is_current_color;
+            style.box_shadow = shadow;
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
 /// The color and the gradient of `background`. A valid value with an image that is not drawn has only its
 /// color. Without one it is dropped, so that the fallback before it stays.
-fn background_of(comps: &[Component], em: f32, rem: f32) -> Option<(Option<Rgba>, Option<LinearGradient>)> {
+fn background_of(comps: &[Component], units: &Units) -> Option<(Option<Rgba>, Option<LinearGradient>)> {
     if comps.len() > MAX_BACKGROUND {
         return None;
     }
     let mut layers = comps.split(|c| *c == Component::Comma);
-    let mut layer = layer_of(layers.next()?, em, rem)?;
+    let mut layer = layer_of(layers.next()?, units)?;
     for next in layers {
         // Only the last layer may have a color.
         if layer.color.is_some() {
             return None;
         }
         let lost = layer.lost || layer.gradient.is_some();
-        layer = layer_of(next, em, rem)?;
+        layer = layer_of(next, units)?;
         layer.lost |= lost || layer.gradient.is_some();
         layer.gradient = None;
     }
@@ -107,7 +100,7 @@ struct Layer {
 }
 
 /// `<image> || <position> [/ <size>]? || <repeat> || <attachment> || <box> || <box> || <color>`.
-fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
+fn layer_of(comps: &[Component], units: &Units) -> Option<Layer> {
     if comps.is_empty() {
         return None;
     }
@@ -126,7 +119,7 @@ fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
         } else if !image && let Component::Function { name, raw_args } = c && name == "linear-gradient" {
             image = true;
             // shortcut: an invalid one passes too, as `gradient_of` does not tell it from one that it can't read.
-            layer.gradient = gradient_of(raw_args, em, rem);
+            layer.gradient = gradient_of(raw_args, units);
             layer.lost = layer.gradient.is_none();
         } else if !image && is_other_image(c) {
             image = true;
@@ -185,22 +178,18 @@ fn repeat_len(comps: &[Component]) -> Option<usize> {
     (len > 0).then_some(len)
 }
 
-// shortcut: `vw` and the other units that `length_pct` does not know make the declaration invalid; they
+// shortcut: the units that `length` does not know make the declaration invalid; they
 // pass once it knows them.
 fn is_length(c: &Component) -> bool {
-    length_pct(c, 0.0, 0.0).is_some() || is_math(c)
-}
-
-fn is_slash(c: &Component) -> bool {
-    matches!(c, Component::Raw(text) if text == "/")
+    length(c, &Units::new(0.0, 0.0)).is_some() || is_math(c)
 }
 
 /// Whether a gradient with the valid `<position> [/ <size>]?` is as large as the box and not moved. A
 /// percentage moves it by none of the space that it leaves.
 fn is_whole_box(comps: &[Component]) -> bool {
     let mut parts = comps.split(is_slash);
-    let moves = |c: &Component| is_math(c) || matches!(length_pct(c, 1.0, 1.0), Some(Length::Px(v)) if v != 0.0);
-    let is_whole = |c: &Component| match length_pct(c, 1.0, 1.0) {
+    let moves = |c: &Component| is_math(c) || matches!(length(c, &Units::new(1.0, 1.0)), Some(Length::Px(v)) if v != 0.0);
+    let is_whole = |c: &Component| match length(c, &Units::new(1.0, 1.0)) {
         Some(size) => size == Length::Percent(100.0),
         None => !is_math(c),
     };
@@ -240,7 +229,7 @@ fn position_len(comps: &[Component]) -> Option<usize> {
 /// `[<angle> | to <side or corner>]? , <stop> , <stop>..`
 // shortcut: `currentcolor`, a hint such as `red, 30%, blue`, `in oklab` and a single stop without two
 // positions make the gradient invalid; add each when a page needs it.
-fn gradient_of(raw_args: &str, em: f32, rem: f32) -> Option<LinearGradient> {
+fn gradient_of(raw_args: &str, units: &Units) -> Option<LinearGradient> {
     if raw_args.len() > MAX_GRADIENT {
         return None;
     }
@@ -254,7 +243,7 @@ fn gradient_of(raw_args: &str, em: f32, rem: f32) -> Option<LinearGradient> {
     let mut stops = Vec::new();
     for part in parts {
         let [Component::Color(color), places @ ..] = part else { return None };
-        let place = |c: &Component| length_pct(c, em, rem);
+        let place = |c: &Component| length(c, units);
         match places {
             [] => stops.push(GradientStop { color: *color, pos: None }),
             [a] => stops.push(GradientStop { color: *color, pos: Some(place(a)?) }),
@@ -287,7 +276,7 @@ fn line_of(part: &[Component]) -> Option<GradientLine> {
 }
 
 /// In degrees. Only 0 may lack a unit.
-fn angle_of(c: &Component) -> Option<f32> {
+pub(crate) fn angle_of(c: &Component) -> Option<f32> {
     let (value, unit) = match c {
         Component::Dimension { value, unit } => (in_range(*value), unit.as_str()),
         Component::Number(n) if *n == 0.0 => (0.0, "deg"),
@@ -304,7 +293,7 @@ fn angle_of(c: &Component) -> Option<f32> {
 
 /// `<color>? && <length>{2,4}`, and whether its color is currentColor, for [`finish`] to fill in.
 // shortcut: `inset` and a list are invalid; upgrade when `ComputedStyle` has them.
-fn shadow_of(comps: &[Component], em: f32, rem: f32) -> Option<(BoxShadow, bool)> {
+fn shadow_of(comps: &[Component], units: &Units) -> Option<(BoxShadow, bool)> {
     let color = |c: &Component| match c {
         Component::Color(rgba) => Some(Some(*rgba)),
         _ => is_current_color(c).map(|()| None),
@@ -319,7 +308,7 @@ fn shadow_of(comps: &[Component], em: f32, rem: f32) -> Option<(BoxShadow, bool)
     }
     let mut px = [0.0; 4];
     for (slot, c) in px.iter_mut().zip(lengths) {
-        let Some(Length::Px(v)) = length_pct(c, em, rem) else { return None };
+        let Some(Length::Px(v)) = length(c, units) else { return None };
         *slot = v;
     }
     let [offset_x, offset_y, blur, spread] = px;
@@ -347,7 +336,7 @@ mod tests {
         style.color = color;
         finish(&mut style, &Pending::default());
         assert_eq!(style.box_shadow, Some(shadow));
-        finish(&mut style, &Pending { shadow_is_current_color: true });
+        finish(&mut style, &Pending { shadow_is_current_color: true, ..Pending::default() });
         assert_eq!(style.box_shadow, Some(BoxShadow { color, ..shadow }));
     }
 }
