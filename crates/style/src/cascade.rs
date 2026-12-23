@@ -6,12 +6,12 @@ use std::rc::Rc;
 use starfish_css::{Declaration, Rule, Specificity, Stylesheet};
 
 use crate::computed::{
-    BorderStyle, ComputedStyle, Decoration, Display, Float, FontWeight, LineHeight, Overflow, Position,
+    BorderStyle, ComputedStyle, Decoration, Display, Float, FontSizeKind, FontWeight, LineHeight, Overflow, Position,
 };
 use crate::effects;
 use crate::properties::{
-    Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, font_family_of, font_of,
-    font_size_of, line_height_of, set, single,
+    Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, fit_font_size,
+    font_family_of, font_of, font_size_of, line_height_of, single,
 };
 use crate::values::Units;
 
@@ -108,41 +108,52 @@ pub(crate) fn cascade(
     });
 
     // Apply font-size first so `em` on other lengths resolves against this
-    // element's own computed font-size.
+    // element's own computed font-size, and the family with it, on which the size depends.
     let mut result = parent.inherit_from();
     let style = &mut result;
     let mut pending = Pending::default();
-    for m in matched.iter().filter(|m| matches!(m.declaration.name.as_str(), "font-size" | "font")) {
-        let value = &m.declaration.value;
-        if apply_wide_keyword(style, "font-size", value, parent, &mut pending) {
+    for m in &matched {
+        let Declaration { name, value, .. } = m.declaration;
+        let (sets_size, sets_family) = match name.as_str() {
+            "font" => (true, true),
+            "font-size" => (true, false),
+            "font-family" => (false, true),
+            _ => continue,
+        };
+        let wide_size = sets_size && apply_wide_keyword(style, "font-size", value, parent, &mut pending);
+        let wide_family = sets_family && apply_wide_keyword(style, "font-family", value, parent, &mut pending);
+        if wide_size || wide_family {
             continue;
         }
-        let size = match m.declaration.name.as_str() {
-            "font" => read_font(m, &of_parent, &of_parent, families).map(|font| font.size),
-            _ => single(&value.components, |c| font_size_of(c, &of_parent)),
+        let (size, family) = match name.as_str() {
+            "font" => read_font(m, &of_parent, &of_parent, families).map(|font| (font.size, font.family)).unzip(),
+            "font-size" => (single(&value.components, |c| font_size_of(c, &of_parent)), None),
+            _ => (None, read_family(m, &value.raw, families)),
         };
-        set(&mut style.font_size, size);
+        if let Some(size) = size {
+            (style.font_size, style.font_size_kind) = size;
+        }
+        if let Some(family) = family {
+            (style.font_family, style.monospace) = family;
+        }
     }
+    fit_font_size(style, parent);
     let units = Units { em: style.font_size, ..of_parent };
     // The initial width, which counts only once a side has a style.
     for width in border_widths(style) {
         *width = MEDIUM;
     }
-    for m in matched.iter().filter(|m| m.declaration.name != "font-size") {
+    for m in matched.iter().filter(|m| !matches!(m.declaration.name.as_str(), "font-size" | "font-family")) {
         let Declaration { name, value, .. } = m.declaration;
         if apply_wide_keyword(style, name, value, parent, &mut pending) {
             continue;
         }
         match name.as_str() {
-            "font-family" => {
-                set(&mut style.font_family, read_family(m, &value.raw, families));
-            }
             "font" => {
                 if let Some(font) = read_font(m, &units, &of_parent, families) {
                     style.italic = font.italic;
                     style.font_weight = font.weight;
                     style.line_height = font.line_height;
-                    style.font_family = font.family;
                 }
             }
             _ => {
@@ -156,8 +167,8 @@ pub(crate) fn cascade(
 }
 
 /// `raw` is the list of families in the declaration `m`.
-fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies) -> Option<Rc<Vec<String>>> {
-    let parse = || font_family_of(raw).map(Rc::new);
+fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies) -> Option<Families> {
+    let parse = || font_family_of(raw);
     match m.source_order {
         Some(place) => families.entry(place).or_insert_with(parse).clone(),
         None => parse(),
@@ -168,18 +179,24 @@ fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies) -> Optio
 struct ReadFont {
     italic: bool,
     weight: FontWeight,
-    size: f32,
+    size: (f32, FontSizeKind),
     line_height: LineHeight,
-    family: Rc<Vec<String>>,
+    family: Families,
 }
 
 /// The `em` of the size is that of `of_parent`, and the one of the line height that of `units`.
 fn read_font(m: &MatchedDecl, units: &Units, of_parent: &Units, families: &mut FontFamilies) -> Option<ReadFont> {
     let Font { italic, weight, size, line_height, family } = font_of(&m.declaration.value)?;
     let Some(size) = size else {
-        // shortcut: a system font is the initial one.
-        let ComputedStyle { font_size: size, line_height, font_family: family, .. } = ComputedStyle::initial();
-        return Some(ReadFont { italic, weight, size, line_height, family });
+        // shortcut: a system font is the initial one, but for its size, which is in px; upgrade if a page needs it.
+        let initial = ComputedStyle::initial();
+        return Some(ReadFont {
+            italic,
+            weight,
+            size: (initial.font_size, FontSizeKind::Absolute),
+            line_height: initial.line_height,
+            family: (initial.font_family, initial.monospace),
+        });
     };
     Some(ReadFont {
         italic,

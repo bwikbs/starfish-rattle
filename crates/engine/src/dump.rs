@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use starfish_dom::Document;
+use starfish_font::FontSpec;
 use starfish_layout::{BoxTree, Rect, Viewport, layout};
 use starfish_paint::{Corners, FontMeasurer, ImageStore, PaintCmd, build_display_list};
 use starfish_style::{
@@ -132,12 +133,13 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
     for cmd in cmds {
         let line = match cmd {
             PaintCmd::FillRect { rect: r, color: c } => format!("F {} {}", rect(r), color(*c)),
-            PaintCmd::GlyphRun { origin, text: t, font_size, weight, color: c, ascent } => format!(
-                "T {} {} {} {} {} {} {}",
+            PaintCmd::GlyphRun { origin, text: t, font, color: c, ascent } => format!(
+                "{} {} {} {} {} {} {} {}",
+                kind(font),
                 bits(origin.0),
                 bits(origin.1),
-                bits(*font_size),
-                weight.0,
+                bits(font.size),
+                font.weight,
                 bits(*ascent),
                 color(*c),
                 text(t)
@@ -178,6 +180,14 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
         out.push('\n');
     }
     out
+}
+
+/// `T`, or `U <mono> <italic> <letter-spacing>` for text that M1 did not have.
+fn kind(font: &FontSpec) -> String {
+    if !font.mono && !font.italic && font.letter_spacing == 0.0 {
+        return "T".to_string();
+    }
+    format!("U {} {} {}", font.mono as u8, font.italic as u8, bits(font.letter_spacing))
 }
 
 fn rect(r: &Rect) -> String {
@@ -238,13 +248,14 @@ fn text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load_fonts;
+    use crate::{FontPaths, load_fonts};
+    use starfish_font::DEFAULT_REGULAR_PATH;
 
     const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/vectors/demo-display.txt");
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/demo.html");
 
     fn dump_page(stage: DumpStage, html: &str) -> String {
-        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
         dump(stage, html, None, 800.0, None, &fonts)
     }
 
@@ -266,11 +277,23 @@ mod tests {
     }
 
     #[test]
+    fn text_in_another_font_has_a_line_of_its_own() {
+        let html = "<style>body{margin:0;font-family:monospace;font-size:16px}</style>\
+                    <body>a<i>b</i><b style='font-family:serif;letter-spacing:2px'>c</b>";
+        assert_eq!(
+            dump_page(DumpStage::Display, html),
+            "U 1 0 00000000 00000000 00000000 41800000 400 41700000 000000ff 61\n\
+             U 1 1 00000000 411ce000 00000000 41800000 400 41700000 000000ff 62\n\
+             U 0 0 40000000 419fb000 00000000 41800000 700 41700000 000000ff 63\n"
+        );
+    }
+
+    #[test]
     fn a_style_has_all_its_fields() {
         let css = "p { box-sizing: border-box; min-width: 1px; max-height: 50%; position: fixed; top: 2px; right: 3px; left: 4px; \
                    clear: both; flex: 2 3 auto; gap: 1px 2px; opacity: .5; list-style: square; font-size: 1px; \
                    justify-content: center; align-self: end; text-decoration: underline overline }";
-        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
         let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, None, &fonts);
         let p = styles.lines().find(|l| l.contains(" p ")).unwrap();
         for field in [
@@ -328,7 +351,7 @@ mod tests {
     #[test]
     fn a_heading_that_just_fits() {
         let bold = Some(starfish_font::DEFAULT_BOLD_PATH);
-        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, bold).unwrap();
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, bold, ..FontPaths::default() }).unwrap();
         for (width, lines) in [("144.667px", 1), ("144.6px", 2)] {
             let html = format!("<!doctype html><h3 style='width:{width}'>The more city</h3>");
             let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &fonts);

@@ -20,8 +20,7 @@ impl LineMetrics {
     }
 }
 
-/// What picks a face and its size. M1 does not look at `family`: `weight`
-/// alone picks the face.
+/// What picks a face, its size and how it is written.
 #[derive(Debug, Clone, Copy)]
 pub struct FontQuery<'a> {
     pub family: &'a [String],
@@ -74,12 +73,12 @@ pub trait TextMeasurer {
 }
 
 /// For tests: every char (incl. space) advances `0.5 * size`, and the metrics
-/// are 0.8 / 0.2 / 0.2 of `size`. Makes word widths predictable.
+/// are 0.8 / 0.2 / 0.2 of `size`. The letter spacing is added to it. Makes word widths predictable.
 pub struct DefaultMeasurer;
 
 impl TextMeasurer for DefaultMeasurer {
     fn measure(&self, text: &str, font: &FontQuery) -> f32 {
-        text.chars().count() as f32 * 0.5 * font.size
+        text.chars().count() as f32 * (0.5 * font.size + font.letter_spacing)
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
@@ -128,6 +127,19 @@ mod tests {
         // space counts as a char.
         assert_eq!(m.measure(" ", &font(20.0, 700)), 10.0);
         assert_eq!(m.measure("", &font(16.0, 400)), 0.0);
+    }
+
+    // From starfish-rs crates/layout/src/lib.rs @ 8866dd1.
+    #[test]
+    fn letter_spacing_widens_word_width() {
+        let doc = starfish_html::parse("<html><body><p id='p'>abc</p></body></html>");
+        let css = "body{margin:0} p{margin:0;font-size:10px;letter-spacing:5px}";
+        let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
+        let (viewport, images) = (crate::Viewport::from_width(800.0), crate::ImageSizes::new());
+        let tree = crate::layout(&doc, &styled, viewport, &images, &DefaultMeasurer);
+        let word = tree.preorder().into_iter().map(|id| tree.get(id)).find(|b| b.text.is_some()).unwrap();
+        // 3 * 0.5 * 10, and 3 * 5.
+        assert_eq!(word.dimensions.content.width, 30.0);
     }
 
     #[test]

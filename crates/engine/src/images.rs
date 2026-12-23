@@ -174,7 +174,7 @@ fn decode(data: Vec<u8>, budget: &mut Budget) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DumpStage, MAX_DIMENSION, Pixmap, dump, load_fonts, render};
+    use crate::{DumpStage, FontPaths, MAX_DIMENSION, Pixmap, dump, load_fonts, render};
     use starfish_dom::NodeId;
     use starfish_font::DEFAULT_REGULAR_PATH;
 
@@ -216,12 +216,12 @@ mod tests {
     }
 
     fn render_html(html: &str, base: &Path) -> Pixmap {
-        let fonts = load_fonts(DEFAULT_REGULAR_PATH, None).unwrap();
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
         render(html, Some("body{margin:0} img{display:block}"), 50.0, Some(base), &fonts)
     }
 
     fn display(html: &str, base: &Path) -> String {
-        let fonts = load_fonts(DEFAULT_REGULAR_PATH, None).unwrap();
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
         dump(DumpStage::Display, html, Some("body{margin:0}"), 800.0, Some(base), &fonts)
     }
 
