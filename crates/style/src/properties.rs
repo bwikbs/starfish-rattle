@@ -700,7 +700,7 @@ const SYSTEM_COLORS: &[&str] = &[
 
 /// The color of a border or of another line, `None` for currentColor.
 // shortcut: a color function starfish_css can't compute draws in currentColor, and its arguments are
-// not checked, so `hsl(x)` passes; drop each one that starfish_css learns.
+// not checked, so `lab(x)` passes; drop each one that starfish_css learns.
 pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
     match c {
         Component::Color(rgba) => Some(Some(*rgba)),
@@ -708,9 +708,9 @@ pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
             let relative = raw_args.to_ascii_lowercase().starts_with("from ");
             let known = match name.as_str() {
                 // Without these, starfish_css would have read a valid one.
-                "rgb" | "rgba" => raw_args.contains('(') || relative,
+                "rgb" | "rgba" | "hsl" | "hsla" => raw_args.contains('(') || relative,
                 "alpha" => relative,
-                "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix"
+                "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix"
                 | "light-dark" | "contrast-color" => true,
                 _ => false,
             };

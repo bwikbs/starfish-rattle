@@ -143,6 +143,23 @@ impl Document {
         self.node_mut(parent).last_child = Some(child);
     }
 
+    /// Take `child` out of its parent, with all that is in it. Does nothing if it is detached.
+    pub fn detach(&mut self, child: NodeId) {
+        let node = self.node_mut(child);
+        let Some(parent) = node.parent.take() else {
+            return;
+        };
+        let (prev, next) = (node.prev_sibling.take(), node.next_sibling.take());
+        match prev {
+            Some(prev) => self.node_mut(prev).next_sibling = next,
+            None => self.node_mut(parent).first_child = next,
+        }
+        match next {
+            Some(next) => self.node_mut(next).prev_sibling = prev,
+            None => self.node_mut(parent).last_child = prev,
+        }
+    }
+
     // --- access ---
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -278,6 +295,26 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detach_from_each_place() {
+        for out in 0..3 {
+            let mut doc = Document::new();
+            let ids = ["a", "b", "c"].map(|name| doc.create_element(name));
+            for id in ids {
+                doc.append_child(doc.root(), id);
+            }
+            doc.detach(ids[out]);
+            doc.detach(ids[out]);
+            let left: Vec<NodeId> = ids.into_iter().filter(|id| *id != ids[out]).collect();
+            assert_eq!(doc.children(doc.root()), left);
+            assert_eq!(doc.last_child(doc.root()), Some(left[1]));
+            assert_eq!(doc.prev_sibling(left[1]), Some(left[0]));
+            assert_eq!((doc.parent(ids[out]), doc.next_sibling(ids[out])), (None, None));
+            doc.append_child(left[0], ids[out]);
+            assert_eq!(doc.children(left[0]), [ids[out]]);
+        }
+    }
 
     #[test]
     fn append_child_links() {

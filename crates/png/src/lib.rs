@@ -1,4 +1,8 @@
-//! PNG encoder, written from the PNG specification (third edition), RFC 1950 and RFC 1951.
+//! PNG encoder and decoder, written from the PNG specification (third edition), RFC 1950 and RFC 1951.
+
+mod decode;
+
+pub use decode::{DecodeError, Image, decode_rgba8, dimensions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeError {

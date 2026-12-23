@@ -257,6 +257,8 @@ impl Document {
 
     /// `child`(떨어진 노드)를 `parent`의 마지막 자식으로 붙인다. O(1).
     pub fn append_child(&mut self, parent: NodeId, child: NodeId);
+    /// 부모에서 떼어 낸다(안의 것도 함께). 떼어져 있으면 아무 일도 하지 않는다. 서식 요소의 끝 태그(§3.2)가 쓴다.
+    pub fn detach(&mut self, child: NodeId);
     /// `parent`의 마지막 자식이 `Text`면 `s`를 덧붙이고 `true`.
     pub fn append_text(&mut self, parent: NodeId, s: &str) -> bool;
 
@@ -286,6 +288,8 @@ impl Document {
 토크나이저는 `31d09d3`의 것에 오늘 `crates/html/src/tokenizer.rs`의 RawText/RcData 전환(`scan_rawtext`, `:477`)을 더한다. `31d09d3`에는 이 전환이 없어서 `<style>` 안의 `<`가 태그로 읽힌다. 트리 빌더는 `31d09d3`의 삽입 모드 7개 그대로다.
 
 SVG 안에서는 `<style>`도 보통 요소라서 RawText/RcData로 바뀌지 않고, 대신 `<![CDATA[..]]>`를 글자로 읽는다(`foreignObject`·`desc`·`title` 바로 안에서도 그렇다. `has_cdata`). 태그가 SVG 안인지는 열린 요소를 아는 트리 빌더가 정해 태그 하나를 처리할 때마다 토크나이저의 `in_svg`에 적는다(`<p>` 같은 HTML 태그는 SVG를 끝내고, `foreignObject`·`desc`·`title` 안은 다시 HTML이다). 토크나이저만 따로 쓰면 `in_svg`는 늘 false다. 이름 있는 문자 참조는 HTML 표준의 표 전체(2,125개, `references.rs`)를 쓴다.
+
+서식 요소(`b`, `i`, `a`, `font` 등)는 표준의 adoption agency 알고리즘과 활성 서식 목록을 그대로 따른다: `<b><p>x</b>y</p>`에서 `b`는 문단 앞에서 끝나고 문단 안에 사본이 생기며, 블록과 함께 닫힌 서식은 다음 글자에서 다시 열린다. 한도가 둘 있다. 목록은 `MAX_DEPTH`개까지이고, 사본의 크기 합은 입력의 16배 + 1 MB까지다(넘으면 다시 열지 않는다). 본문 글자의 NUL은 버리고 그 밖에서는 U+FFFD로 바꾼다.
 
 ```rust
 pub mod tokenizer {
@@ -375,9 +379,11 @@ pub mod color {
     pub fn parse_hex(body: &str) -> Option<Rgba>;
     /// CSS Color 4의 색 이름 148개(+`transparent`). 소문자 입력.
     pub fn named(name: &str) -> Option<Rgba>;
-    /// `rgb()`/`rgba()`의 괄호 안 텍스트(쉼표 구분).
+    /// `rgb()`/`rgba()`의 괄호 안 텍스트. 쉼표로 나눈 것과 공백으로 나눈 것.
     pub fn parse_rgb(raw_args: &str) -> Option<Rgba>;
-    /// 위 셋을 묶은 진입점: `"#f0f4f8"`, `"red"`, `"rgb(1, 2, 3)"`.
+    /// `hsl()`/`hsla()`의 괄호 안 텍스트. 쉼표로 나눈 것과 공백으로 나눈 것(`/ 알파`), `deg`·`grad`·`rad`·`turn`, `none`.
+    pub fn parse_hsl(raw_args: &str) -> Option<Rgba>;
+    /// 위 넷을 묶은 진입점: `"#f0f4f8"`, `"red"`, `"rgb(1, 2, 3)"`.
     pub fn parse_color(s: &str) -> Option<Rgba>;
 }
 
@@ -978,8 +984,8 @@ pub const MAX_DIMENSION: u32 = 20_000;
 /// Regular를 읽지 못하거나 파싱하지 못하면 사람이 읽을 메시지를 `Err`로.
 pub fn load_fonts(regular: &str, bold: Option<&str>) -> Result<FontDb, String>;
 
-/// 문서의 모든 `<style>` 요소의 텍스트를 문서 순서로 이어 붙인다(사이에 `\n`).
-pub fn extract_css(doc: &Document) -> String;
+/// 각 `<style>` 요소의 텍스트를 문서 순서로. 잇지 않고 하나씩 시트로 읽는다: 닫지 않은 주석이나 블록은 그 요소에서 끝난다.
+pub fn extract_css(doc: &Document) -> Vec<String>;
 
 /// HTML → 픽셀. `css`가 있으면 문서의 `<style>` 뒤에 오는 저자 시트로 더한다.
 /// 버퍼 크기는 `clamp(round(viewport_width)) × clamp(round(page_height))`, 각 1 이상 `MAX_DIMENSION` 이하.

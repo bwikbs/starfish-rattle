@@ -1,5 +1,5 @@
 // Ported from starfish-rs crates/css/src/color.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! `#hex`, `rgb()`, `rgba()` and the named colors.
+//! `#hex`, `rgb()`, `hsl()` and the named colors.
 
 use crate::model::Rgba;
 use crate::tokenizer::{Token, Tokenizer};
@@ -87,6 +87,56 @@ pub fn named(name: &str) -> Option<Rgba> {
 /// The text between the parentheses of `rgb()` or `rgba()`: `1, 2, 3, 50%` or `1 2 3 / 50%`.
 // shortcut: no `calc()` and no `from <color>`, add them when a page needs one.
 pub fn parse_rgb(raw_args: &str) -> Option<Rgba> {
+    let ([r, g, b], alpha, legacy) = arguments(raw_args)?;
+    // CSS Color 4, 5.1: with commas, all numbers or all percentages, and no `none`.
+    let percent = |t: &Token| matches!(t, Token::Percentage(_));
+    if legacy && (percent(&g) != percent(&r) || percent(&b) != percent(&r)) {
+        return None;
+    }
+    let part = |t: &Token| Some(to_byte(number(t, 255.0, legacy)?));
+    Some(Rgba { r: part(&r)?, g: part(&g)?, b: part(&b)?, a: opacity(&alpha, legacy)? })
+}
+
+/// The text between the parentheses of `hsl()` or `hsla()`: `120, 50%, 50%, 0.5` or `120deg 50 50 / 50%`.
+// shortcut: as for `parse_rgb`.
+pub fn parse_hsl(raw_args: &str) -> Option<Rgba> {
+    let ([hue, saturation, lightness], alpha, legacy) = arguments(raw_args)?;
+    let degrees = match &hue {
+        Token::Percentage(_) => return None,
+        Token::Dimension { value, unit } => {
+            value
+                * match unit.as_str() {
+                    "deg" => 1.0,
+                    "grad" => 0.9,
+                    "rad" => 180.0 / std::f32::consts::PI,
+                    "turn" => 360.0,
+                    _ => return None,
+                }
+        }
+        hue => number(hue, 0.0, legacy)?,
+    };
+    let part = |t: &Token| match t {
+        // With commas it has to be a percentage.
+        Token::Number(_) if legacy => None,
+        // The bound only keeps infinities out.
+        t => Some((number(t, 100.0, legacy)? / 100.0).clamp(0.0, 1e6)),
+    };
+    // As in Chrome, only the form with commas has a saturation of at most 100%.
+    let most_saturated = if legacy { 1.0 } else { 1e6 };
+    let (s, l) = (part(&saturation)?.min(most_saturated), part(&lightness)?);
+    // CSS Color 4, 7.1. An infinite hue is 0.
+    let hue = if degrees.is_finite() { degrees % 360.0 / 30.0 } else { 0.0 };
+    let channel = |n: f32| {
+        let k = n + hue;
+        let k = if k < 0.0 { k + 12.0 } else { k % 12.0 };
+        let most = s * l.min(1.0 - l);
+        to_byte((l - most * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0)
+    };
+    Some(Rgba { r: channel(0.0), g: channel(8.0), b: channel(4.0), a: opacity(&alpha, legacy)? })
+}
+
+/// The three parts of a color and its alpha, and whether there are commas between them.
+fn arguments(raw_args: &str) -> Option<([Token; 3], Token, bool)> {
     let mut tokenizer = Tokenizer::new(raw_args);
     let mut toks = Vec::new();
     loop {
@@ -97,32 +147,32 @@ pub fn parse_rgb(raw_args: &str) -> Option<Rgba> {
         }
     }
     let opaque = Token::Number(1.0);
-    let (r, g, b, alpha, legacy) = match toks.as_slice() {
-        [r, Token::Comma, g, Token::Comma, b] => (r, g, b, &opaque, true),
-        [r, Token::Comma, g, Token::Comma, b, Token::Comma, alpha] => (r, g, b, alpha, true),
-        [r, g, b] => (r, g, b, &opaque, false),
-        [r, g, b, Token::Delim('/'), alpha] => (r, g, b, alpha, false),
+    let (a, b, c, alpha, legacy) = match toks.as_slice() {
+        [a, Token::Comma, b, Token::Comma, c] => (a, b, c, &opaque, true),
+        [a, Token::Comma, b, Token::Comma, c, Token::Comma, alpha] => (a, b, c, alpha, true),
+        [a, b, c] => (a, b, c, &opaque, false),
+        [a, b, c, Token::Delim('/'), alpha] => (a, b, c, alpha, false),
         _ => return None,
     };
-    // CSS Color 4, 5.1: with commas, all numbers or all percentages, and no `none`.
-    let percent = |t: &Token| matches!(t, Token::Percentage(_));
-    if legacy && (percent(g) != percent(r) || percent(b) != percent(r)) {
-        return None;
-    }
-    // `full` is what 100% stands for.
-    let value = |t: &Token, full: f32| match t {
+    Some(([a.clone(), b.clone(), c.clone()], alpha.clone(), legacy))
+}
+
+/// A number, a percentage of `full`, or `none`, which only the form without commas has.
+fn number(t: &Token, full: f32, legacy: bool) -> Option<f32> {
+    match t {
         Token::Number(n) => Some(*n),
         Token::Percentage(p) => Some(p / 100.0 * full),
         Token::Ident(name) if !legacy && name.eq_ignore_ascii_case("none") => Some(0.0),
         _ => None,
-    };
-    let byte = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-    Some(Rgba {
-        r: byte(value(r, 255.0)?),
-        g: byte(value(g, 255.0)?),
-        b: byte(value(b, 255.0)?),
-        a: byte(value(alpha, 1.0)? * 255.0),
-    })
+    }
+}
+
+fn opacity(t: &Token, legacy: bool) -> Option<u8> {
+    Some(to_byte(number(t, 1.0, legacy)? * 255.0))
+}
+
+fn to_byte(v: f32) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
 }
 
 /// `"#f0f4f8"`, `"red"` or `"rgb(1, 2, 3)"`, in any case.
@@ -131,10 +181,20 @@ pub fn parse_color(s: &str) -> Option<Rgba> {
     if let Some(body) = s.strip_prefix('#') {
         return parse_hex(body);
     }
-    match s.strip_prefix("rgb(").or_else(|| s.strip_prefix("rgba(")) {
-        // The end of the input closes a function.
-        Some(args) => parse_rgb(args.strip_suffix(')').unwrap_or(args)),
-        None => named(&s),
+    let Some((name, args)) = s.split_once('(') else {
+        return named(&s);
+    };
+    // The end of the input closes a function.
+    let args = args.strip_suffix(')').unwrap_or(args);
+    function(name, args)
+}
+
+/// A color function. Expects a lowercase name.
+pub(crate) fn function(name: &str, raw_args: &str) -> Option<Rgba> {
+    match name {
+        "rgb" | "rgba" => parse_rgb(raw_args),
+        "hsl" | "hsla" => parse_hsl(raw_args),
+        _ => None,
     }
 }
 
@@ -249,6 +309,48 @@ mod tests {
     }
 
     #[test]
+    fn hsl_forms() {
+        for (args, want) in [
+            // The corners and halves of the color wheel.
+            ("0, 100%, 50%", rgba(255, 0, 0, 255)),
+            ("120, 100%, 50%", rgba(0, 255, 0, 255)),
+            ("240 100% 50%", rgba(0, 0, 255, 255)),
+            ("60 100 50", rgba(255, 255, 0, 255)),
+            ("30, 100%, 50%", rgba(255, 128, 0, 255)),
+            ("300, 100%, 25%", rgba(128, 0, 128, 255)),
+            ("210, 50%, 40%", rgba(51, 102, 153, 255)),
+            ("77, 0%, 50%", rgba(128, 128, 128, 255)),
+            ("77, 100%, 0%", rgba(0, 0, 0, 255)),
+            ("77 100% 100%", rgba(255, 255, 255, 255)),
+            // Units of the hue, which goes round.
+            ("120deg 100% 50%", rgba(0, 255, 0, 255)),
+            ("-240DEG 100% 50%", rgba(0, 255, 0, 255)),
+            ("840 100% 50%", rgba(0, 255, 0, 255)),
+            (".25turn, 100%, 50%", rgba(128, 255, 0, 255)),
+            ("100grad 100% 50%", rgba(128, 255, 0, 255)),
+            ("3.14159265rad 100% 50%", rgba(0, 255, 255, 255)),
+            ("1e9 100% 50%", rgba(170, 0, 255, 255)),
+            ("1e99 100% 50%", rgba(255, 0, 0, 255)),
+            ("none 100% 50%", rgba(255, 0, 0, 255)),
+            // Alpha.
+            ("120, 100%, 50%, 0.5", rgba(0, 255, 0, 128)),
+            ("120, 100%, 50%, 50%", rgba(0, 255, 0, 128)),
+            ("120 100% 50%/50%", rgba(0, 255, 0, 128)),
+            ("120 100% 50% / none", rgba(0, 255, 0, 0)),
+            // Out of range. These are the values of Chrome.
+            ("0, 115%, 52%", rgba(255, 10, 10, 255)),
+            ("0 113% 62%", rgba(255, 49, 49, 255)),
+            ("0 -5% 50%", rgba(128, 128, 128, 255)),
+            ("0 50% 1e99%", rgba(255, 255, 255, 255)),
+            ("0 50% -5%", rgba(0, 0, 0, 255)),
+        ] {
+            assert_eq!(parse_hsl(args), want, "{args}");
+            assert_eq!(parse_color(&format!("HSL({args})")), want, "{args}");
+            assert_eq!(parse_color(&format!("hsla({args}")), want, "{args}");
+        }
+    }
+
+    #[test]
     fn rgb_ignores_comments() {
         assert_eq!(parse_rgb("1,/*c*/2,3/* , 4 */"), rgba(1, 2, 3, 255));
         assert_eq!(parse_rgb("1/**/2/**/3"), rgba(1, 2, 3, 255));
@@ -286,7 +388,15 @@ mod tests {
             "rgb(1,, 2)",
             "rgb(a, b, c)",
             "rgb(inf, 0, 0)",
-            "hsl(1, 2%, 3%)",
+            "hsl(1, 2, 3)",
+            "hsl(1 2%)",
+            "hsl(1%, 2%, 3%)",
+            "hsl(1px 2% 3%)",
+            "hsl(1, 2%, none)",
+            "hsl(1deg 2deg 3%)",
+            "hsl(1, 2%, 3% / 1)",
+            "hsl(from red h s l)",
+            "lab(1 2 3)",
             "é",
         ] {
             assert_eq!(parse_color(s), None, "{s:?}");
