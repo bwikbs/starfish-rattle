@@ -148,6 +148,12 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `overflow: auto`와 `scroll`은 `hidden`으로 그린다. 스크롤바가 없고 자리도 차지하지 않는다(Chrome의 `--hide-scrollbars`와 같다. starfish-rs는 막대를 그린다).
 - `<html>`의 `overflow`와, `<html>`이 `visible`일 때 `<body>`의 것은 뷰포트의 것이므로 아무것도 자르지 않는다. 그림은 언제나 페이지 전체다.
 - `hover`와 `pointer`는 `none`이다(headless Chrome과 같다). `prefers-color-scheme`은 `light`, `prefers-reduced-motion`은 `no-preference`다. 뷰포트의 높이는 지금처럼 폭의 3/4다.
+- `@media (scripting: enabled)`는 거짓이고 `none`이 참이다: 스크립트를 돌리지 않는다. Chrome은 거꾸로다.
+- 미디어 쿼리 안의 `calc()`는 읽지 않는다. 그 쿼리는 거짓이다.
+- 참인 `@media` 안의 `<!--`와 `-->`는 건너뛴다. Chrome은 그 뒤의 규칙을 버린다.
+- `font-weight: calc(10 - .25)`는 정수로 자른다.
+- 여러 순환이 얽힌 사용자 정의 속성은 Chrome이 순환 밖의 것까지 무효로 할 때가 있다. 여기서는 순환에 든 것만 무효다.
+- `calc(9px +var(--n))`을 받는다(Chrome은 `+` 뒤에 공백이 없어 무효다). `var()`로 만든 글과 컴포넌트가 페이지에서 16 MiB를 넘으면 그 뒤의 것은 `unset`이다.
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
 - 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선으로 나누지만, 대각선 위의 픽셀에서 Chrome은 두 색을 섞고 여기서는 한 색이다. 둥근 테두리의 색이 변마다 다르면 색마다 고리를 하나씩 그려서, 색이 만나는 곳에서 두 색이 함께 가늘어진다.
