@@ -198,7 +198,8 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `height`가 있는 빈 셀의 기준선이 Chrome과 다르다.
 - `display: table-row`에서 셀 뒤에 오는 `absolute` 상자의 정적 위치가 Chrome과 다르다.
 - `<tr>`의 `overflow: hidden`은 자르지 않는다.
-- `rules`, `frame`, `bordercolor` 속성과 `empty-cells`는 읽지 않는다.
+- `frame`, `bordercolor` 속성과 `empty-cells`는 읽지 않는다. `rules="groups"`는 묶음 사이의 선을 그리지 않는다.
+- 붙은 테두리: `hidden`은 `none`과 같다(그래서 `border` 없는 `rules`의 바깥 선이 남는다). 안쪽 선이 굵을 때 Chrome이 표의 오른쪽 테두리를 넓히는 것은 따르지 않는다. 셀이 빠진 행에서는 선이 다를 수 있다. 한 페이지에서 셀 자리가 2,000,000개를 넘으면 그 뒤의 표는 셀마다 테두리를 따로 그린다.
 - `position: relative`인 인라인 요소 안의 `absolute` 상자는 그 인라인이 아니라 바깥 상자를 기준으로 놓인다(생성된 말풍선과 밑줄에 흔하다).
 - `<col style="min-width:40px" span=2>` 옆에 `%` 폭의 `<col>`이 있으면 auto 표의 폭이 Chrome보다 좁다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
@@ -490,13 +491,16 @@ pub struct LayoutBox {
     /// `[true, false]`, 뒤에 `[false, true]`인 빈 상자를 하나씩 남긴다.
     pub ends: [bool; 2],
     pub part: Option<TablePart>,
-    /// 붙은 테두리 모델에서 셀이 그릴 테두리. 있으면 스타일의 것 대신 쓴다.
+    /// 붙은 테두리 모델에서 셀과 표의 테두리. 있으면 스타일의 것 대신 쓴다(표의 패딩은 0이 된다).
     pub borders: Option<Box<CellBorders>>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePart { Table, Caption, Group, Row, Cell }
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CellBorders { pub width: [f32; 4], pub color: [Rgba; 4] }
+/// `width`는 네 변에 놓인 선의 절반. `is_raised`인 셀은 선 위에 그린다. 표는 `lines`에 모든 선을 그릴 순서로 갖는다.
+pub struct CellBorders { pub width: [f32; 4], pub is_raised: bool, pub lines: Vec<Line> }
+/// 두 교차점 사이의 선. `rect`는 배치 뒤 표의 내용 상자 왼쪽 위에서 잰다.
+pub struct Line { pub rect: Rect, pub color: Rgba, .. }
 
 pub struct FontQuery<'a> { pub family: &'a [String], pub weight: FontWeight, pub italic: bool, pub size: f32, pub letter_spacing: f32 }
 pub struct LineMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
@@ -613,9 +617,9 @@ pub(crate) fn box_size<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb_width:
 /// 놓은 상자의 내용(흐름 안의 자식, float, 줄)을 `dy`만큼 내린다. 셀의 `vertical-align`과 `<button>`이 쓴다.
 pub(crate) fn align_content(tree: &mut BoxTree, id: BoxId, dy: f32);
 // ---- table/collapse.rs ----
-/// 붙은 테두리를 다투어 셀마다 `borders`를 채운다. 표를 만든 직후, 폭을 재기 전에 한 번.
+/// 모든 표의 붙은 테두리를 다투어 셀과 표의 `borders`를 채운다. 상자 트리를 만든 직후, 폭을 재기 전에 한 번.
 /// 배치는 이미 듣는다: `LayoutBox::edges`가 `borders`가 있으면 스타일의 테두리 대신 쓰고, `block.rs`, `table.rs`, `table/columns.rs`가 셀에 그것을 부른다. 남은 것은 채우기와 페인트다.
-pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &StyledTree);
+pub(crate) fn collapse_borders<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>);
 ```
 
 약속(PLAN-M2.md 3.4절의 1~13에 이어서):
