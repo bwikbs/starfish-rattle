@@ -10,10 +10,10 @@ bside tests/fixtures/m2b/bside.html 400 chrome --max-diff-pixels 40
 kw tests/fixtures/m2b/kw.html 400 chrome
 sel tests/fixtures/m2b/sel.html 400 chrome
 sel2 tests/fixtures/m2b/sel2.html 400 chrome
-ws tests/fixtures/m2b/ws.html 400 chrome wait:LINES
-mono tests/fixtures/m2b/mono.html 400 chrome wait:LINES
+ws tests/fixtures/m2b/ws.html 400 chrome
+mono tests/fixtures/m2b/mono.html 400 chrome
 mono13 tests/fixtures/m2b/mono13.html 400 chrome
-spacing tests/fixtures/m2b/spacing.html 400 chrome wait:LINES
+spacing tests/fixtures/m2b/spacing.html 400 chrome
 glyphs tests/fixtures/m2b/glyphs.html 400 picture --far 48 --max-far-pixels 6
 fallback tests/fixtures/m2b/fallback.html 400 chrome
 monofall tests/fixtures/m2b/fallback.html 400 chrome

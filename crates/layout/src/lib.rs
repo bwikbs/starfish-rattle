@@ -11,10 +11,12 @@ mod flex;
 mod float;
 pub mod inline;
 mod intrinsic;
+mod linebreak;
 mod margins;
 mod measure;
 mod replaced;
 mod sizes;
+mod text;
 
 use starfish_dom::{Document, NodeKind};
 use starfish_style::{Display, StyledTree};

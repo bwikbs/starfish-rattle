@@ -544,6 +544,28 @@ fn a_float_goes_beside_the_line_it_is_met_on_if_it_fits() {
 }
 
 #[test]
+fn a_float_fits_with_the_ends_of_the_inline_boxes_around_it() {
+    check_lines(&[
+        (
+            "<i style='padding:0 6px'><u class=L style=width:188px></u></i>",
+            &["0 20: L@0,0"],
+        ),
+        (
+            "<i style='padding:0 6px'><u class=L style=width:189px></u></i>",
+            &["0 20: L@0,20"],
+        ),
+        (
+            "<i style=padding-right:6px>aaa<u class=L style=width:164px></u></i>",
+            &["0 20: aaa@164 L@0,0"],
+        ),
+        (
+            "<i style=padding-right:6px>aaa<u class=L style=width:165px></u></i>",
+            &["0 20: aaa@0 L@0,20"],
+        ),
+    ]);
+}
+
+#[test]
 fn a_float_in_the_middle_of_a_word_stays_with_it() {
     check_lines(&[
         (
@@ -725,6 +747,15 @@ fn a_static_position_is_where_the_box_was_met() {
             &["0 20: aaaaaaaaaaaaaaaaaaaaaaa@0", "A@0,20"],
         ),
         ("a<br><s class=A></s>", &["0 20: a@0", "A@0,20"]),
+        // With what is around it, also if that ends before the next word.
+        (
+            "<i>aaaaaaaaaaaaaaaaaaaaaaa <s class=A></s></i> b",
+            &["0 20: aaaaaaaaaaaaaaaaaaaaaaa@0", "20 20: A@0,20 b@0"],
+        ),
+        (
+            "aaaaaaaaaaaaaaaaaaaaaaa <i style=padding-left:7px><s class=A></s></i> b",
+            &["0 20: aaaaaaaaaaaaaaaaaaaaaaa@0", "20 20: A@7,20 b@7"],
+        ),
         // A block is on a line of its own.
         ("a <div class=A></div>b", &["0 20: a@0 A@0,20 b@20"]),
         ("<div class=A></div>b", &["0 20: A@0,0 b@0"]),
