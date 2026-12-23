@@ -165,6 +165,8 @@ impl Inlines {
             word.width = match text.as_str() {
                 // The stops are those of the block, with its `letter-spacing`.
                 "" => self.all[0].space,
+                // It has it from the longer word that it is a part of.
+                _ if word.at_end.is_some() => word.width,
                 text => cx.m.measure(text, &FontQuery::of(&style)),
             };
             if style.white_space.keeps_spaces() && style.white_space.wraps() {

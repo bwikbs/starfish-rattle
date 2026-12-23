@@ -18,11 +18,15 @@ impl TextMeasurer for Recorded {
         if text == " " {
             return 651.0 / 2048.0 * font.size;
         }
-        self.0
-            .iter()
-            .find(|w| w.0 == text)
-            .expect("a word of the demo")
-            .1
+        // A part of a word, where a line could end, is not in the vector.
+        self.0.iter().find(|w| w.0 == text).map_or(0.0, |w| w.1)
+    }
+
+    /// All at the first one, so that the parts of a word are as wide as that.
+    fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32> {
+        let mut widths = vec![0.0; text.chars().count()];
+        widths[0] = self.measure(text, font);
+        widths
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
