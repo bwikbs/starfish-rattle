@@ -1,0 +1,145 @@
+// Ported from starfish-rs crates/layout/src/inline.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
+//! What the inline boxes give the words in them: line height, baseline and offset.
+
+use std::collections::BTreeMap;
+
+use starfish_dom::NodeId;
+use starfish_style::{ComputedStyle, StyledTree};
+
+use super::run::{Piece, Word};
+use super::used_line_height;
+use crate::Cx;
+use crate::absolute::relative_offset;
+use crate::block::Laid;
+use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, is_flex, style_of};
+use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
+
+/// What a line of this style takes above its baseline, and below it. Above is the
+/// ascent and half the leading, in whole pixels as browsers do.
+pub(super) fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
+    let line_height = used_line_height(style, lm);
+    let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
+    (above, line_height - above)
+}
+
+/// What an inline box, or the container of the lines, gives the words in it.
+pub(super) struct Inline {
+    /// What a line with it takes above its baseline and below it (CSS 2.1 §10.8.1). This and
+    /// `offset` include the boxes around it.
+    pub(super) above: f32,
+    pub(super) below: f32,
+    pub(super) ascent: f32,
+    pub(super) descent: f32,
+    pub(super) space: f32,
+    /// How far `position: relative` moves what is in it.
+    pub(super) offset: (f32, f32),
+}
+
+impl Inline {
+    pub(super) fn of<M: TextMeasurer>(
+        node: NodeId,
+        around: Option<&Inline>,
+        cb: Cb,
+        cx: &Cx<M>,
+    ) -> Inline {
+        let style = style_of(cx.styled, BoxStyleRef::Node(node));
+        let font = FontQuery::of(&style);
+        let metrics = cx.m.line_metrics(&font);
+        let (above, below) = extent(&style, &metrics);
+        let mut inline = Inline {
+            above,
+            below,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            space: cx.m.measure(" ", &font),
+            offset: (0.0, 0.0),
+        };
+        if let Some(o) = around {
+            inline.above = above.max(o.above);
+            inline.below = below.max(o.below);
+            let (dx, dy) = relative_offset(&style, cb.0, cb.1);
+            inline.offset = (o.offset.0 + dx, o.offset.1 + dy);
+        }
+        inline
+    }
+}
+
+/// The width of the containing block, and its height if it is known.
+pub(super) type Cb = (f32, Option<f32>);
+
+/// The container of the lines and the inline boxes in it that were met so far. They are found in the
+/// document, as a box split around a block is not in the tree.
+pub(super) struct Inlines {
+    /// The container first.
+    pub(super) all: Vec<Inline>,
+    /// Where each is in `all`, by the index of its node.
+    pub(super) known: BTreeMap<usize, usize>,
+    pub(super) cb: Cb,
+}
+
+impl Inlines {
+    pub(super) fn new<M: TextMeasurer>(container: NodeId, cb: Cb, cx: &Cx<M>) -> Inlines {
+        // What is read of it is inherited, so an anonymous block has its element's.
+        Inlines {
+            all: vec![Inline::of(container, None, cb, cx)],
+            known: BTreeMap::from([(container.index(), 0)]),
+            cb,
+        }
+    }
+
+    pub(super) fn find<M: TextMeasurer>(&mut self, node: NodeId, cx: &Cx<M>) -> usize {
+        let mut new: Vec<NodeId> = Vec::new();
+        let mut next = Some(node);
+        let mut at = 0;
+        while let Some(node) = next {
+            if let Some(i) = self.known.get(&node.index()) {
+                at = *i;
+                break;
+            }
+            new.push(node);
+            next = cx.doc.parent(node);
+        }
+        for node in new.into_iter().rev() {
+            let inline = Inline::of(node, Some(&self.all[at]), self.cb, cx);
+            at = self.all.len();
+            self.all.push(inline);
+            self.known.insert(node.index(), at);
+        }
+        at
+    }
+
+    /// The one around the box styled by `r`, an element.
+    pub(super) fn around<M: TextMeasurer>(&mut self, r: BoxStyleRef, cx: &Cx<M>) -> usize {
+        let parent = cx.doc.parent(r.node());
+        parent.map_or(0, |p| self.find(p, cx))
+    }
+
+    /// Fill in `inline`, `space` and the `width` of a text.
+    pub(super) fn size<M: TextMeasurer>(&mut self, word: &mut Word, cx: &Cx<M>) {
+        if let Some(run) = word.space_before {
+            let run = self.find(run.node(), cx);
+            word.space = self.all[run].space;
+        }
+        word.inline = match &word.piece {
+            // The font of a `<br>` does not count, as in Chrome.
+            Piece::Atom(..) | Piece::Break => self.around(word.style, cx),
+            Piece::Text(_) => self.find(word.style.node(), cx),
+        };
+        if let Piece::Text(text) = &word.piece {
+            let style = style_of(cx.styled, word.style);
+            word.width = cx.m.measure(text, &FontQuery::of(&style));
+        }
+    }
+}
+
+/// The baseline of an atomic box from the top of its margin box: that of its last line (CSS 2.1
+/// §10.8.1), in a flex container the first one, and else the bottom.
+pub(super) fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &StyledTree) -> f32 {
+    let baseline = if is_flex(tree, id, styled) {
+        laid.first
+    } else {
+        laid.last
+    };
+    let d = tree.get(id).dimensions;
+    baseline.map_or(d.margin_box().height, |b| d.margin.top + b)
+}
