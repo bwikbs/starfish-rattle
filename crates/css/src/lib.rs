@@ -13,7 +13,8 @@ pub use selector::{Combinator, Compound, Selector, SelectorPart, Specificity};
 
 /// Never fails: it skips at-rules and drops malformed rules and declarations.
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
-    parser::parse(css)
+    // CSS Syntax 3, 3.3. In a page the HTML tokenizer has done it.
+    parser::parse(&css.replace('\0', "\u{fffd}"))
 }
 
 /// Declarations without a `{}` around them, as in a `style` attribute. Never fails: it drops malformed ones.
@@ -636,6 +637,30 @@ mod tests {
             "p{a ({b:c;}) d;color:red} q{color:blue}",
         ] {
             assert_eq!(outline(css), ["p:color", "q:color"], "{css:?}");
+        }
+    }
+
+    #[test]
+    fn escapes_in_rules() {
+        let r = one_rule("\\70.\\61 #\\31 b{\\;x:1;c\\6f lor:\\72 ed!\\69mportant;x\\;:2}");
+        assert_eq!(fmt_selector(&r.selectors[0]), "p#1b.a");
+        assert_eq!(outline("\\70{\\;x:1;c\\6f lor:red}"), ["p:;x,color"]);
+        assert!(r.declarations[1].important);
+        assert_eq!(r.declarations[1].value.components, [Component::Color(Rgba { r: 255, g: 0, b: 0, a: 255 })]);
+        // An escaped `;`, `{` or `}` ends nothing.
+        assert_eq!(outline("p{a:b\\;c:d;e:f\\}}q{g:\\{}"), ["p:a,e", "q:g"]);
+        // A string ends with its line.
+        assert_eq!(outline("p{a:'b\n;c:d}q{e:f}"), ["p:a,c", "q:e"]);
+        // NUL is no char of CSS.
+        assert_eq!(outline(".a\0b{c:d}"), [".a\u{fffd}b:c"]);
+    }
+
+    #[test]
+    fn raw_text_reads_the_same_again() {
+        for value in ["'a\nb'", "\"a\nb", "a \\\n b", "a\\\n", "\\72 ed \\", "f('a\nb)"] {
+            let r = parse_declarations(&format!("x:{value}"));
+            let v = &r[0].value;
+            assert_eq!(parse_components(&v.raw), v.components, "{value:?}");
         }
     }
 

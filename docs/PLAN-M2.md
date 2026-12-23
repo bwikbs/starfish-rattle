@@ -47,13 +47,24 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
-  - `hsl()` 같은 색 함수와 시스템 색은 모른다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: hsl(…) }`인 링크는 UA의 파랑이다.
+  - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
   - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
   - 높은 낱말이 float 아래로 밀려난 줄은 그 자리의 좁은 띠로 다시 나누지 않는다.
+  - float 옆에 남은 폭이 0이면 폭이 auto인 서식 문맥 상자는 float 아래로 간다(Chrome은 폭 0으로 그 자리에 두어 보이지 않는다. starfish-rs와 같다).
+  - 내용이 높이를 정하는 서식 문맥 상자는 `min-height`까지만 보고 자리를 고르므로, 더 아래에 있는 float와 겹칠 수 있다.
+  - float 옆에 들어가지 않는 서식 문맥 상자의 위 마진을 부모와 가를지는, 부모의 위 변에 걸린 float 가운데 가장 넓은 하나와 내용이 정하지 않는 폭만으로 정한다. 앞에서 이미 자리가 정해진 float 때문에 밀려나는 상자의 마진은 부모와 상쇄된 채로 남는다.
+  - 높이가 0인 float는 서식 문맥 상자를 밀어내지 않는다(Chrome은 때로 그 아래로 옮긴다).
+  - 부모의 끝에 있고 `clear`가 있는 빈 상자는 실제로 밀려났을 때만 그 마진이 부모 안에 남는다(명세대로다. Chrome은 이미 float를 지난 자리에서도 남길 때가 있어 부모의 높이가 다르다).
   - 넘친 줄의 끝이나 float 아래로 내려간 줄 앞에 있는 빈 인라인과 absolute의 정적 위치는 Chrome과 다를 수 있다. 글 없이 absolute만 있는 블록의 정적 위치는 `text-align`과 float를 보지 않는다.
+  - 인라인 안의 마지막 것인 `<br style="clear:both">`(`<i>…<br></i>`)도 float 아래로 내려간다. Chrome은 바로 뒤에 닫는 태그가 오면 `clear`를 무시한다(측정: 높이 50 대신 20. 명세에는 그런 예외가 없다).
+  - 줄 끝 공백을 빼야만 들어가는 float가 다음 인라인의 첫머리에 있을 때 두 가지가 Chrome과 다르다: 아주 좁은 float 뒤에 `clear`가 있는 float가 오면(78px에 `w1AVTo <i>` 2px, `clear: left`인 15px, `w2x</i>`) Chrome은 둘 다 다음 줄로 보내고, 꼭 맞는 float 뒤에 작은 float가 하나 더 오면(80px, 오른쪽 맞춤, 15px 다음 3px) 둘 다 지금 줄에 둔다.
   - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
+  - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
+  - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
+  - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -596,6 +607,8 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
 | `absolute::set_static_position(tree, id, x, y)` | 약속 6의 정적 위치를 남긴다. `Place`에서만 |
 | `float::place_out_of_flow(tree, id, cb, y, given, floats, cx)` | `Float`를 배치해 자리를 주거나 `Positioned`의 정적 위치를 왼쪽 끝에 남긴다. `y`는 `cb`의 content 위 변부터 |
 
+`FloatContext`는 위 변의 마진이 아직 열려 있어 다음 마진과 함께 움직일 float들(`Adjoining`)도 기억한다. `block.rs`와 `margins.rs`만 쓴다. FIT와 FLEX는 상자마다 `FloatContext::default()`를 넘기면 되고 이것을 알 필요가 없다.
+
 임시 본문(BASE): `layout_inline`은 M1의 줄 나누기에 원자 상자를 낱말처럼 끼우고(아래 변을 기준선에) `Float`는 배치해 지금 줄의 `y`에 놓는다. `inline_widths`와 `content_widths`는 `(0, f32::INFINITY)`(그러면 `fit`이 `1a56606`처럼 가득 채운다). `layout_flex`는 자식을 위에서 아래로 쌓고, `layout_absolutes`는 정적 위치에 `layout_fitted`를 부르고, `replaced_size`는 고유 크기를 돌려준다. `panic!`이나 `todo!()`를 남기지 않는다. `sizes.rs`, `float.rs`, `own_context`, `measure`는 임시가 아니라 완성본이다.
 
 ### 3.5 `starfish_raster`, `starfish_font`
@@ -802,7 +815,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 ```rust
-/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 언제나 255.
+/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 255이고, 파일이 끊겨서 없는 부분만 0(투명).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
@@ -829,8 +842,10 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). JPEG-B가 넣고, JPEG-A에서는 회색(128)에 알파 255다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
+- PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
-- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)와 공개된 알고리즘 설명으로 쓰고 libjpeg의 코드를 옮기지 않는다. 옮기게 되면 `NOTICE`에 IJG 고지를 넣는다.
+- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.
 
 ### 3.8 `starfish_engine`, `starfish_cli`
 
@@ -969,7 +984,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **PNG** (약 700줄) — PNG 디코더
 - 소유: `crates/png/**`
 - 의존: INFLATE, TOOL(벡터)
-- 내용: 3.7절
+- 내용: 3.7절. `IDAT`는 `2 * 기대한 바이트 수 + 64 KiB`쯤에서 그만 읽는다. 출력이 없는 블록만 이어지면 `limit`이 막지 못해 64 MiB에 5~6초가 든다
 - 새 테스트: 색 유형과 깊이의 유효한 조합 15가지 × 인터레이스 여부, 필터 0~4, `tRNS` 세 종류, 나뉜 `IDAT`, 자기가 만든 파일(`encode_rgba8`)의 왕복, 6.3절의 깨진 파일
 - 확인: `cargo test -p starfish_png`; `tool/rattle.sh test png`
 
@@ -1018,15 +1033,19 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **IMAGES** (약 550줄) — 파일에서 화면까지
 - 소유: `crates/engine/**`, `crates/cli/src/main.rs`, `NOTICE`
 - 의존: PNG, JPEG-A, ORDER, FIT
-- 내용: 3.8절
+- 내용: 3.8절. `raster::Image::new`는 절반 크기들을 만들려고 이미지를 다 읽으므로, 40 Mpx라고 적은 작은 파일도 거기서 213 MB와 0.4초가 든다. 그런 이미지도 한 페이지의 한도에 온전히 센다
 - 테스트 12: `decoded_img_emits_imageblit`, `broken_img_emits_placeholder_border`(둘은 `crates/engine`의 덤프로 본다), `decodes_2x2_png`, `missing_file_is_none_and_cached`, `non_image_file_is_none`, `resolve_relative_and_absolute`(바꿈), `intrinsic_size_via_trait`, `img_upscaled_pixels_match_source`, `broken_img_render_does_not_panic`, `img_huge_attr_render_does_not_hang`, `img_inf_attr_falls_back_to_intrinsic`, `img_intrinsic_render_height_grows`. 새로: 같은 `src` 1,000개가 한 번만 디코드됨, `/dev/zero`, `/proc/self/pagemap`, 폴더, FIFO, 한도 넷, 깨진 이미지도 한도에 듦
 - 확인: `G e2m4`, `G images`, `G boximg`, `G opinl`, `G boxedimg`
 
 **JPEG-B** (약 450줄) — progressive
 - 소유: `crates/jpeg/**`
 - 의존: JPEG-A
-- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다
-- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일, 스캔 10만 개짜리 파일
+- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다(한도는 progressive에만 있다. baseline은 새 성분이 있는 스캔만 읽는다)
+  - 허프만 표는 스캔이 쓰는 것만 있으면 된다: DC 스캔에는 AC 표가, AC 스캔에는 DC 표가 없을 수 있고, DC 정밀화 스캔은 표를 쓰지 않는다. `read_parts`는 지금 둘 다 요구한다
+  - 역 DCT는 스캔 안이 아니라 모든 스캔 뒤에 한 번 한다
+  - 메모리: 성분 넷인 40 Mpx는 계수 320 MB, 표본 160 MB, RGBA 160 MB이고 여기에 파일이 더해진다. 700 MB를 넘지 않게 블록 행마다 변환해 그리거나, 끝난 성분의 계수를 바로 놓는다
+  - 파일이 끊겨서 없는 부분은 baseline에서도 투명하다(알파 0, 3.7절)
+- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일(없는 부분의 알파 0), 스캔 10만 개짜리 파일, 표가 하나뿐인 스캔, 성분 넷인 40 Mpx의 메모리
 - 확인: `cargo test -p starfish_jpeg`
 
 구현이 아닌 일: **V-REF**(검증자, TOOL 직후) — `tool/ref-golden.sh`를 돌려 골든과 벡터를 커밋. **V-GATE**(검증자, 병합마다) — 공통 완료 기준. **V-M2**(검증자, 끝) — 6절 전부와 README의 기능 목록.
@@ -1169,7 +1188,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 한 페이지의 합 | 디코드를 시도한 100,000,000픽셀과 읽은 256 MiB. 문서 순서로, 실패한 것도 센다 | 그 뒤 이미지는 깨짐 |
 | inflate 출력 | 행 크기로 계산한 정확한 바이트 수 | 거기서 멈추고 그 앞까지 씀 |
 | 허프만 부호 | 15비트(PNG), 16비트(JPEG). 넘치는 표는 거부 | 깨진 데이터 |
-| JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
+| progressive JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
 
 깨진 입력 시험(세 디코더 모두, 두 빌드 모두): 모든 위치에서 자르기, 모든 비트 뒤집기(1 KB 이하 파일), 머리말의 폭·높이를 0·1·2³¹−1로, 길이 필드를 `0xFFFFFFFF`로, 정해진 씨앗의 무작위 바이트 1만 개. 조건은 panic과 멈춤이 없고 `rgba.len()`이 맞는 것이다.
 
@@ -1185,7 +1204,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
 | 100 × 60 상자의 `blur` 100px 그림자 1,000개, 800 × 600 페이지(페이지만 한 상자면 11~16초로 잰 적이 있고 한도에 넣지 않는다) | 10초 | 100 MB |
-| 40 Mpx PNG 하나, 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
+| 40 Mpx PNG 하나(채널당 8비트. 바쁜 기계에서 3~5초, 16비트는 6~9초로 쟀고 한도에 넣지 않는다), 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
 | 100 Mpx 어치 이미지 | 15초 | 1.3 GB |
 
 starfish-rs는 줄바꿈하는 column 20겹과 글자 옆 float 24겹에서 20초를 넘긴다(측정). 여기서는 `Pass`의 규칙이 막으므로 캐시를 더해 통과시키는 것은 고친 것이 아니다.

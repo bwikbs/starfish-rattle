@@ -486,6 +486,17 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         while let Some(a) = self.run.asides.get(next).filter(|a| a.word == words.start) {
             if a.after_space || !has_space {
                 if matches!(a.what, What::Open { empty: false, .. }) || self.starts_line(next) {
+                    // Only a space in the same text as the word before it can be dropped.
+                    let i = words.start;
+                    let same_text = i > 0
+                        && self.run.asides[aside].after_space
+                        && self.run.words[i].space_before == Some(self.run.words[i - 1].style);
+                    if same_text {
+                        for _ in next..self.after_tight_float(next, space) {
+                            self.meet(next);
+                            next += 1;
+                        }
+                    }
                     break;
                 }
                 after_space = after_space.or(Some(self.line.outs.len()));
@@ -516,7 +527,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             } else {
                 self.line.avail
             };
-            if is_break || self.fits(&words, next, self.line.width + space, avail) {
+            if is_break || self.fits(&words, next, space, avail) {
                 break;
             }
             if !is_empty {
@@ -554,6 +565,30 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         self.line.below = self.line.below.max(below);
         self.fit_band();
         next
+    }
+
+    /// After the first float from the aside `next` on, before the same word, that fits on the line only
+    /// without the `space` at its end. Chrome drops that then and ends the line after the float,
+    /// with the starts of the inline boxes around it. 0 if there is none.
+    fn after_tight_float(&self, next: usize, space: f32) -> usize {
+        let word = self.run.asides[next].word;
+        let (x, mut avail) = (self.line.width, self.line.avail);
+        for (k, a) in self.run.asides.iter().enumerate().skip(next) {
+            let What::Out(id) = a.what else { continue };
+            if a.word != word || self.tree.get(id).level != Level::Float {
+                break;
+            }
+            if !self.fits_beside(id, x + space, avail) {
+                return if self.fits_beside(id, x, avail) {
+                    k + 1
+                } else {
+                    0
+                };
+            }
+            let r = self.tree.get(id).dimensions.margin_box();
+            avail -= if r.height > 0.0 { r.width } else { 0.0 };
+        }
+        0
     }
 
     /// Whether the aside `k` starts a new line: a positioned box after a space at the end of a line
@@ -597,9 +632,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         (above, below)
     }
 
-    /// Whether `words`, with the floats among them from the aside `next` on, have room in a line
-    /// `avail` wide from `x` on.
-    fn fits(&self, words: &Range<usize>, mut next: usize, mut x: f32, mut avail: f32) -> bool {
+    /// Whether `words`, with the floats among them from the aside `next` on, have room after
+    /// `space` at the end of the line, `avail` wide.
+    fn fits(&self, words: &Range<usize>, mut next: usize, space: f32, mut avail: f32) -> bool {
+        let mut x = self.line.width;
         words.clone().all(|i| {
             while let Some(a) = self.run.asides.get(next).filter(|a| a.word == i) {
                 if let What::Out(id) = a.what
@@ -612,6 +648,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 }
                 next += 1;
             }
+            if i == words.start {
+                // A float right after the space does not need that.
+                x += space;
+            }
             x += self.run.words[i].width;
             x <= avail + FITS
         })
@@ -623,18 +663,26 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         match what {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
-                let inline = &self.inlines.all[inline];
-                self.line.above = self.line.above.max(inline.above);
-                self.line.below = self.line.below.max(inline.below);
-                self.fit_band();
+                self.include(inline);
             }
             What::Out(id) => {
+                // The inline box it is in is on this line, too, even if none of its words are.
+                let around = self.inlines.around(self.tree.get(id).style, self.cx);
+                self.include(around);
                 self.line.outs.push((word, id, self.line.width));
                 if self.tree.get(id).level == Level::Float {
                     self.meet_float(id);
                 }
             }
         }
+    }
+
+    /// Make the line as high as the inline box `i` needs.
+    fn include(&mut self, i: usize) {
+        let inline = &self.inlines.all[i];
+        self.line.above = self.line.above.max(inline.above);
+        self.line.below = self.line.below.max(inline.below);
+        self.fit_band();
     }
 
     /// Place a float beside the line so far, or have it wait for the end of the line, if it does not
@@ -1125,6 +1173,22 @@ mod tests {
                 for (got, want) in all(tree).iter().zip(&placed.2) {
                     assert_eq!(got, want, "{html}");
                 }
+            });
+        }
+    }
+
+    #[test]
+    fn a_flex_container_has_its_first_baseline_and_others_the_last() {
+        let laid = Laid {
+            first: Some(3.0),
+            last: Some(9.0),
+            ..Laid::default()
+        };
+        for (display, want) in [("inline-flex", 5.0), ("inline-block", 11.0)] {
+            let css = format!("#a{{display:{display};margin:2px}}");
+            on_a("x", &css, |tree, a, cx| {
+                lay(tree, a, Pass::Place, 90.0, cx);
+                assert_eq!(atom_baseline(tree, a, laid, cx.styled), want, "{display}");
             });
         }
     }

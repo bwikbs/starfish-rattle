@@ -153,10 +153,19 @@ impl<'a> Tokenizer<'a> {
             if c == quote {
                 break;
             }
+            if matches!(c, '\n' | '\r' | '\u{c}') {
+                // Without a quote the line is no string, and no value takes this token.
+                self.pos -= 1;
+                return Token::Delim(quote);
+            }
             if c != '\\' {
                 s.push(c);
-            } else if let Some(escaped) = self.bump_char() {
-                s.push(escaped);
+            } else if self.input[self.pos..].starts_with("\r\n") {
+                self.pos += 2;
+            } else if matches!(self.peek(), Some(b) if is_newline(b)) {
+                self.pos += 1;
+            } else if self.peek().is_some() {
+                s.push(self.consume_escape());
             }
         }
         Token::Str(s)
@@ -209,10 +218,10 @@ impl<'a> Tokenizer<'a> {
             if b == b')' || is_whitespace(b) {
                 break;
             }
-            if b == b'\\' && !matches!(self.peek_at(1), Some(b'\n' | b'\r' | 0x0c)) {
+            if self.is_escape(0) {
                 self.pos += 1;
-            }
-            if let Some(c) = self.bump_char() {
+                s.push(self.consume_escape());
+            } else if let Some(c) = self.bump_char() {
                 s.push(c);
             }
         }
@@ -220,18 +229,55 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn consume_name(&mut self) -> String {
-        let start = self.pos;
-        while matches!(self.peek(), Some(b) if is_ident_start(b) || b.is_ascii_digit()) {
+        let mut name = String::new();
+        loop {
+            let start = self.pos;
+            while matches!(self.peek(), Some(b) if is_ident_start(b) || b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            name.push_str(&self.input[start..self.pos]);
+            if !self.is_escape(0) {
+                return name;
+            }
             self.pos += 1;
+            name.push(self.consume_escape());
         }
-        self.input[start..self.pos].to_string()
     }
 
-    /// Whether an identifier starts here. A `-` starts one only before a letter or another `-`,
+    /// Whether an identifier starts here. A `-` starts one only before a letter, an escape or another `-`,
     /// so that `2-3` is two numbers.
     fn starts_ident(&self) -> bool {
         let letter = usize::from(self.peek() == Some(b'-'));
-        matches!(self.peek_at(letter), Some(b) if is_ident_start(b))
+        self.is_escape(letter) || matches!(self.peek_at(letter), Some(b) if is_ident_start(b))
+    }
+
+    /// Whether the byte at `offset` is a `\` that escapes something: before a newline it does not.
+    fn is_escape(&self, offset: usize) -> bool {
+        self.peek_at(offset) == Some(b'\\')
+            && !matches!(self.peek_at(offset + 1), Some(b) if is_newline(b))
+    }
+
+    /// What the text after a `\` stands for: 1 to 6 hex digits and one whitespace, or any char.
+    fn consume_escape(&mut self) -> char {
+        let rest = &self.input[self.pos..];
+        let digits = rest
+            .bytes()
+            .take(6)
+            .take_while(|b: &u8| b.is_ascii_hexdigit())
+            .count();
+        if digits == 0 {
+            return self.bump_char().unwrap_or(char::REPLACEMENT_CHARACTER);
+        }
+        let code = u32::from_str_radix(&rest[..digits], 16).unwrap_or(0);
+        self.pos += digits;
+        if self.input[self.pos..].starts_with("\r\n") {
+            self.pos += 2;
+        } else if matches!(self.peek(), Some(b) if is_whitespace(b)) {
+            self.pos += 1;
+        }
+        // Not a surrogate and not above U+10FFFF.
+        let c = char::from_u32(code).filter(|c| *c != '\0');
+        c.unwrap_or(char::REPLACEMENT_CHARACTER)
     }
 
     /// Whether a `+`, `-` or `.` here starts a number.
@@ -283,6 +329,10 @@ impl<'a> Tokenizer<'a> {
             self.pos += 1;
         }
     }
+}
+
+fn is_newline(b: u8) -> bool {
+    matches!(b, b'\n' | b'\r' | 0x0c)
 }
 
 fn is_whitespace(b: u8) -> bool {
@@ -487,6 +537,99 @@ mod tests {
             let mut toks = lex(css);
             toks.pop();
             assert_eq!(toks, want, "{css}");
+        }
+    }
+
+    #[test]
+    fn escapes() {
+        for (css, want) in [
+            ("\\72 ed", "red"),
+            ("\\72\ned", "red"),
+            ("\\72\r\ned", "red"),
+            ("\\72\ted", "red"),
+            ("r\\65 d", "red"),
+            ("\\000072ed", "red"),
+            ("\\72\\65\\64", "red"),
+            ("\\72 \\65 \\64 ", "red"),
+            ("\\rx\\;\\}\\ \\\"", "rx;} \""),
+            ("\\1F600", "\u{1F600}"),
+            ("\\0000611", "a1"),
+            ("-\\61", "-a"),
+            ("\\-1", "-1"),
+            ("\\é", "é"),
+            (
+                "\\0 \\000000\\d800\\DFFF\\110000\\ffffff",
+                "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            ),
+            ("a\\", "a\u{fffd}"),
+        ] {
+            assert_eq!(lex(css), [Token::Ident(want.into()), Token::Eof], "{css:?}");
+            assert_eq!(
+                lex(&format!("#{css}"))[0],
+                Token::Hash(want.into()),
+                "{css:?}"
+            );
+            assert_eq!(
+                lex(&format!("@{css}"))[0],
+                Token::AtKeyword(want.into()),
+                "{css:?}"
+            );
+            assert_eq!(
+                lex(&format!("url({css}"))[1],
+                Token::Str(want.into()),
+                "{css:?}"
+            );
+            let unit = Token::Dimension {
+                value: 1.0,
+                unit: want.to_lowercase(),
+            };
+            assert_eq!(lex(&format!("1{css}"))[0], unit, "{css:?}");
+        }
+        assert_eq!(lex("\\72 gb(")[0], Token::Function("rgb".into()));
+        assert_eq!(lex("u\\72l([)")[1], Token::Str("[".into()));
+        // One whitespace belongs to the escape, and only after hex digits.
+        assert_eq!(lex("\\61  b")[1], Token::Whitespace);
+        assert_eq!(lex("\\g b")[1], Token::Whitespace);
+        for newline in ["\n", "\r", "\u{c}"] {
+            assert_eq!(
+                lex(&format!("\\{newline}a"))[0],
+                Token::Delim('\\'),
+                "{newline:?}"
+            );
+            assert_eq!(
+                lex(&format!("#\\{newline}a"))[0],
+                Token::Delim('#'),
+                "{newline:?}"
+            );
+            assert_eq!(
+                lex(&format!("1-\\{newline}a"))[1],
+                Token::Delim('-'),
+                "{newline:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn escapes_and_newlines_in_strings() {
+        for (css, want) in [
+            ("'\\61  b\\'c'", "a b'c"),
+            ("'a\\\nb\\\r\nc\\\rd\\\u{c}e'", "abcde"),
+            ("'\\0'", "\u{fffd}"),
+            ("'a\\", "a"),
+            ("'\\22 \"'", "\"\""),
+        ] {
+            assert_eq!(lex(css), [Token::Str(want.into()), Token::Eof], "{css:?}");
+        }
+        for newline in ["\n", "\r\n", "\u{c}"] {
+            assert_eq!(
+                lex(&format!("'a{newline}b")),
+                [
+                    Token::Delim('\''),
+                    Token::Whitespace,
+                    Token::Ident("b".into()),
+                    Token::Eof
+                ]
+            );
         }
     }
 

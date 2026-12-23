@@ -202,22 +202,19 @@ mod tests {
     }
 
     #[test]
-    fn auto_close_option_across_inline() {
-        // The second <option> closes the first even though a <b> is open
-        // inside it; "y" lands in the second <option>.
-        assert_eq!(
-            shape("<select><option><b>x<option>y"),
-            "\
-(document
-  (element html
-    (element head)
-    (element body
+    fn auto_close_option() {
+        // Only right inside of it, as in Chrome; starfish-rs also closes a `<b>` between.
+        assert_body(
+            "<select><option>x<option><b>y<option>z",
+            "(element body
       (element select
         (element option
-          (element b
-            \"x\"))
+          \"x\")
         (element option
-          \"y\")))))"
+          (element b
+            \"y\"
+            (element option
+              \"z\")))))",
         );
     }
 
@@ -700,6 +697,239 @@ mod tests {
             \"(\")
           (element rt
             \"x\"))))",
+        );
+    }
+
+    /// The body as tags, with `</>` for each end.
+    fn brief(html: &str) -> String {
+        fn go(doc: &Document, id: NodeId, out: &mut String) {
+            match doc.kind(id) {
+                NodeKind::Text(t) => out.push_str(t),
+                NodeKind::Element(e) => {
+                    out.push_str(&format!("<{}", e.name));
+                    for a in &e.attrs {
+                        out.push_str(&format!(" {}={}", a.name, a.value));
+                    }
+                    out.push('>');
+                    for c in doc.children(id) {
+                        go(doc, c, out);
+                    }
+                    out.push_str("</>");
+                }
+                _ => {}
+            }
+        }
+        let doc = parse(html);
+        let mut out = String::new();
+        for c in doc.children(doc.last_child(doc.last_child(doc.root()).unwrap()).unwrap()) {
+            go(&doc, c, &mut out);
+        }
+        out
+    }
+
+    // All as in Chrome 159.
+    #[test]
+    fn misnested_formatting() {
+        for (html, want) in [
+            // The end tag ends it before the block, and in the block.
+            ("<b><p>x</b>y</p>z", "<b></><p><b>x</>y</>z"),
+            ("<b>1<p>2</b>3</p>", "<b>1</><p><b>2</>3</>"),
+            ("<p>1<b>2<i>3</b>4</i>5", "<p>1<b>2<i>3</></><i>4</>5</>"),
+            (
+                "<b><i><p>x</b>y</i>z",
+                "<b><i></></><i></><p><i><b>x</>y</>z</>",
+            ),
+            ("<b><span><p>x</b>y", "<b><span></></><p><b>x</>y</>"),
+            (
+                "<b><u><i><s><em><p>x</b>y",
+                "<b><u><i><s><em></></></></></><i><s><em><p><b>x</>y</></></></>",
+            ),
+            (
+                "<b><div><div>x</b>y",
+                "<b></><div><b></><div><b>x</>y</></>",
+            ),
+            (
+                "<b><ul><li>x</li></b><li>y</ul>",
+                "<b></><ul><b><li>x</></><li>y</></>",
+            ),
+            // A block that ends before it does not end it.
+            (
+                "<p><b>x</p>y<p>z</b>w",
+                "<p><b>x</></><b>y</><p><b>z</>w</>",
+            ),
+            (
+                "<p><b><font size=1>x<p>y",
+                "<p><b><font size=1>x</></></><p><b><font size=1>y</></></>",
+            ),
+            (
+                "<div><b>x</div><br>y<div>z",
+                "<div><b>x</></><b><br></>y<div>z</></>",
+            ),
+            // Of more than three that are alike, three go on. The order of attributes is no difference.
+            (
+                "<p><b><b><b><b>x<p>y",
+                "<p><b><b><b><b>x</></></></></><p><b><b><b>y</></></></>",
+            ),
+            (
+                "<p><b c=1 d=1><b d=1 c=1><b c=1 d=1><b c=1 d=1><b>x<p>y",
+                "<p><b c=1 d=1><b d=1 c=1><b c=1 d=1><b c=1 d=1><b>x</></></></></></>\
+                 <p><b d=1 c=1><b c=1 d=1><b c=1 d=1><b>y</></></></></>",
+            ),
+            // One of these ends the one before.
+            ("<a>x<a>y", "<a>x</><a>y</>"),
+            ("<a>x<div>y<a>z", "<a>x</><div><a>y</><a>z</></>"),
+            ("<p><a>x<p><a>y", "<p><a>x</></><p><a>y</></>"),
+            ("<nobr>x<nobr>y", "<nobr>x</><nobr>y</>"),
+            // Nothing to end, or a block between.
+            ("x</b>y", "xy"),
+            ("<div><b>x</b></b>y", "<div><b>x</>y</>"),
+            ("<b>x<object></b>y</object>z", "<b>x<object>y</>z</>"),
+            (
+                "<b><table><td>x</b>y<i>z</table>w",
+                "<b><table><td>xy<i>z</></></>w</>",
+            ),
+            ("<b>x<marquee></b>y</marquee>z", "<b>x<marquee>y</>z</>"),
+            (
+                "<p><b>x</p><table><td><i>y</table>z",
+                "<p><b>x</></><table><td><i>y</></></><b>z</>",
+            ),
+            // Out of scope.
+            ("<b><svg><desc></b>x", "<b><svg><desc>x</></></>"),
+            // The new link is in the table, but what follows the table is in neither.
+            (
+                "<a>1<table><td><a>2</table>3",
+                "<a>1<table><td><a>2</></></>3</>",
+            ),
+            ("<a>1<table><a>2</a></table>3", "<a>1<table><a>2</></></>3"),
+            // Which tags open it again.
+            ("<p><b>x</p></br>y", "<p><b>x</></><b><br></>y</>"),
+            ("<p><b>x</p><rt>y", "<p><b>x</></><rt><b>y</></>"),
+            ("<p><b>x</p><source>y", "<p><b>x</></><source></><b>y</>"),
+            ("<p><b>x</p><img>y", "<p><b>x</></><b><img></>y</>"),
+            // Raw text is not formatted, but what follows it is.
+            (
+                "<p><b>x</p><style>y</style>z",
+                "<p><b>x</></><style>y</><b>z</>",
+            ),
+            (
+                "<p><b>x</p><textarea>y</textarea>z",
+                "<p><b>x</></><textarea>y</><b>z</>",
+            ),
+            (
+                "<svg><title><p><b>x</p>y",
+                "<svg><title><p><b>x</></><b>y</></></>",
+            ),
+            ("<marquee><b>x</marquee>y", "<marquee><b>x</></>y"),
+            (
+                "<p><b>x</p><svg><title>y",
+                "<p><b>x</></><b><svg><title>y</></></>",
+            ),
+            // Eight blocks at most, and the copy keeps its place after the other one.
+            (
+                "<section><b><div><div><div><div><div><div><div><div><div><i>x</b>y</div></div></\
+                 div></div></div></div></div></div></div></section>z",
+                "<section><b></><div><b></><div><b></><div><b></><div><b></><div><b></><div><b></\
+                 ><div><b></><div><b><div><i>xy</></></></></></></></></></></></><b><i>z</></>",
+            ),
+            // SVG has its own elements of these names.
+            ("<a><svg><a>x</a>y</a>z", "<a><svg><a>x</>y</></>z"),
+            ("<p><b><svg></p>x", "<p><b><svg></></></><b>x</>"),
+            ("<b><svg><button></b>x", "<b><svg><button></></></>x"),
+        ] {
+            assert_eq!(brief(html), want, "{html}");
+        }
+    }
+
+    #[test]
+    fn copies_of_formatting_are_limited() {
+        // 500 elements for each of 20,000 paragraphs, and one attribute of 100 KB for each.
+        let many: String = (0..500).map(|i| format!("<b i{i}>")).collect();
+        let long = format!("<b x={}>", "y".repeat(100_000));
+        for open in [many, long] {
+            let html = format!("<p>{open}{}", "<p>x".repeat(20_000));
+            let doc = parse(&html);
+            let mut size = 0;
+            for i in 0..doc.len() {
+                if let NodeKind::Element(e) = doc.kind(NodeId::from_index(i)) {
+                    size += 128
+                        + e.attrs
+                            .iter()
+                            .map(|a| a.name.len() + a.value.len())
+                            .sum::<usize>();
+                }
+            }
+            assert!(
+                size < 40 * html.len() + (1 << 20),
+                "{size} of {}",
+                html.len()
+            );
+            assert!(depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH);
+        }
+    }
+
+    #[test]
+    fn raw_text_elements_keep_their_text() {
+        for tag in [
+            "style", "script", "title", "textarea", "noembed", "noframes",
+        ] {
+            let html = format!("<p><b>x</p><{tag}>t</{tag}>");
+            assert_eq!(brief(&html), format!("<p><b>x</></><{tag}>t</>"));
+        }
+    }
+
+    #[test]
+    fn the_list_of_formatting_is_limited() {
+        let open: String = (0..600).map(|i| format!("<b i{i}>")).collect();
+        let doc = parse(&format!("<p>{open}</p>x"));
+        // <html>, <head>, <body>, <p>, 600 and the copies of the last 512.
+        assert_eq!(depth_and_count(&doc, doc.root()).1, 4 + 600 + 512);
+    }
+
+    // Comparing copies of the attributes took 6 s.
+    #[test]
+    fn many_formatting_elements_with_attributes() {
+        let html: String = (0..50_000).map(|i| format!("<font z={i} y>")).collect();
+        assert_eq!(parse(&html).len(), 50_004);
+    }
+
+    #[test]
+    fn links_in_tables_stay_within_max_depth() {
+        for unit in [
+            "<a><table>",
+            "<a><table><p>",
+            "<a><b><table>",
+            "<a><table></a><i><p>x",
+        ] {
+            let doc = parse(&unit.repeat(1_000));
+            let depth = depth_and_count(&doc, doc.root()).0;
+            assert!((500..=MAX_DEPTH).contains(&depth), "{unit}: {depth}");
+        }
+    }
+
+    #[test]
+    fn adoption_stays_within_max_depth() {
+        let open: String = (0..600).map(|i| format!("<b><i a{i}><div>x")).collect();
+        for close in ["</b>", "</i>", "</b></i>", "</b><i><p>", "</div></b>"] {
+            let doc = parse(&format!("{open}{}", close.repeat(700)));
+            assert!(depth_and_count(&doc, doc.root()).0 <= MAX_DEPTH, "{close}");
+        }
+    }
+
+    #[test]
+    fn nul_in_text() {
+        assert_body(
+            "a\0b<p>\0</p>",
+            "(element body\n      \"ab\"\n      (element p))",
+        );
+        assert_body("\0", "(element body)");
+        assert_body(
+            "<svg>a\0<![CDATA[\0]]><desc>b\0<p>\0",
+            "(element body
+      (element svg
+        \"a\u{fffd}\u{fffd}\"
+        (element desc
+          \"b\"
+          (element p))))",
         );
     }
 

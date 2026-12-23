@@ -11,13 +11,45 @@ use crate::dimensions::{Dimensions, Rect};
 use crate::measure::TextMeasurer;
 
 /// How far too wide a float may be: parts of a whole (3 × 33.3333%) can add up to a bit more.
-const FITS: f32 = 0.01;
+pub(crate) const FITS: f32 = 0.01;
 
-/// The floats of one block formatting context: whether each is a left one, and its margin box in
-/// page coordinates.
+/// The floats of one block formatting context: whether each is a left one, its margin box in page
+/// coordinates, and the lowest bottom edge of those up to it.
 #[derive(Debug, Default)]
 pub(crate) struct FloatContext {
-    floats: Vec<(bool, Rect)>,
+    floats: Vec<(bool, Rect, f32)>,
+    /// The lowest bottom edge of the left ones and of the right ones, and the lowest top edge.
+    bottoms: [Option<f32>; 2],
+    top: Option<f32>,
+    /// The floats that hang on a top edge whose margins are still open. `None` when no edge is.
+    adjoining: Option<Adjoining>,
+}
+
+/// The floats that the next margin moves, along with the top edge they are at.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Adjoining {
+    left: bool,
+    right: bool,
+    /// The margin box of the widest one.
+    pub(crate) width: f32,
+}
+
+impl Adjoining {
+    pub(crate) fn add(&mut self, left: bool, width: f32) {
+        self.left |= left;
+        self.right |= !left;
+        self.width = self.width.max(width);
+    }
+
+    /// Whether `clear` names one of them.
+    pub(crate) fn named(self, clear: Clear) -> bool {
+        match clear {
+            Clear::None => false,
+            Clear::Left => self.left,
+            Clear::Right => self.right,
+            Clear::Both => self.left || self.right,
+        }
+    }
 }
 
 /// Whether the margin box `r` keeps others away. One without a width or a height does not, but
@@ -37,11 +69,18 @@ fn overlaps(r: &Rect, y: f32, height: f32) -> bool {
 }
 
 impl FloatContext {
+    /// Without the first ones, as long as all of them end at `y` or above.
+    // shortcut: one float that goes far down keeps all after it here; index them by their edges when
+    // a page has a lot of floats beside such a one.
+    fn below(&self, y: f32) -> &[(bool, Rect, f32)] {
+        &self.floats[self.floats.partition_point(|f| f.2 <= y)..]
+    }
+
     /// The part of `left..right` that no float takes in the band `[y, y + height)`, as `(left,
     /// right)`. A band without a height is a point. Where floats meet, the right end is before the left.
     pub(crate) fn band(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
         let (mut l, mut r) = (left, right);
-        for (is_left, rect) in &self.floats {
+        for (is_left, rect, _) in self.below(y) {
             if !is_obstacle(rect) || !overlaps(rect, y, height) {
                 continue;
             }
@@ -56,30 +95,53 @@ impl FloatContext {
 
     /// The lowest bottom edge of the floats `clear` names, at least `y`.
     pub(crate) fn clearance(&self, clear: Clear, y: f32) -> f32 {
-        let named = |is_left: bool| match clear {
-            Clear::None => false,
-            Clear::Left => is_left,
-            Clear::Right => !is_left,
-            Clear::Both => true,
+        let [left, right] = self.bottoms;
+        let named = match clear {
+            Clear::None => [None, None],
+            Clear::Left => [left, None],
+            Clear::Right => [None, right],
+            Clear::Both => [left, right],
         };
-        let floats = self.floats.iter().filter(|f| named(f.0));
-        floats.fold(y, |y, f| y.max(f.1.y + f.1.height))
+        named.into_iter().flatten().fold(y, f32::max)
     }
 
     /// The nearest bottom edge below `y`, where there may be more room.
     pub(crate) fn next_bottom(&self, y: f32) -> Option<f32> {
-        let obstacles = self.floats.iter().filter(|f| is_obstacle(&f.1));
+        let obstacles = self.below(y).iter().filter(|f| is_obstacle(&f.1));
         let bottoms = obstacles.map(|f| f.1.y + f.1.height);
         bottoms.filter(|b| *b > y).min_by(f32::total_cmp)
     }
 
     /// The lowest top edge, at least `y`: no float is above an earlier one.
     pub(crate) fn lowest_top(&self, y: f32) -> f32 {
-        self.floats.iter().fold(y, |y, f| y.max(f.1.y))
+        self.top.map_or(y, |top| y.max(top))
+    }
+
+    /// The top edge of a block begins, and floats go with it until `settle`.
+    pub(crate) fn open_edge(&mut self) {
+        self.adjoining = self.adjoining.or(Some(Adjoining::default()));
+    }
+
+    /// No margin that follows moves a float any more.
+    pub(crate) fn settle(&mut self) {
+        self.adjoining = None;
+    }
+
+    pub(crate) fn adjoining(&self) -> Adjoining {
+        self.adjoining.unwrap_or_default()
     }
 
     pub(crate) fn add(&mut self, left: bool, margin_box: Rect) {
-        self.floats.push((left, margin_box));
+        let bottom = margin_box.y + margin_box.height;
+        let lowest = self.floats.last().map_or(bottom, |f| bottom.max(f.2));
+        self.floats.push((left, margin_box, lowest));
+        let side = &mut self.bottoms[usize::from(!left)];
+        *side = Some(side.map_or(bottom, |b| b.max(bottom)));
+        self.top = Some(self.lowest_top(margin_box.y));
+        if let Some(adjoining) = &mut self.adjoining {
+            let obstacle = is_obstacle(&margin_box);
+            adjoining.add(left, if obstacle { margin_box.width } else { 0.0 });
+        }
     }
 }
 
@@ -106,7 +168,8 @@ pub(crate) fn place_float(
         let (l, r) = floats.band(y, margin_box.height, left, right);
         // One without a width fits where nothing is left, too.
         let r = r.max(l);
-        if margin_box.width <= r - l + FITS {
+        // Nor does one that is too wide for the box go below floats that are not beside it.
+        if margin_box.width <= r - l + FITS || (l, r) == (left, right) {
             break (l, r);
         }
         // Below all floats it goes over the edge.

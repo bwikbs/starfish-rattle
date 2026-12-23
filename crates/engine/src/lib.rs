@@ -5,7 +5,7 @@ mod dump;
 
 use std::path::Path;
 
-use starfish_css::parse_stylesheet;
+use starfish_css::{Stylesheet, parse_stylesheet};
 use starfish_dom::{Document, NodeKind};
 use starfish_layout::{BoxTree, Viewport, layout};
 use starfish_paint::{FontMeasurer, ImageStore, paint};
@@ -31,23 +31,25 @@ pub fn load_fonts(regular: &str, bold: Option<&str>) -> Result<FontDb, String> {
     FontDb::from_bytes(regular_data, bold_data).map_err(|e| format!("unusable font {files}: {e:?}"))
 }
 
-/// The text of all `<style>` elements in document order, each piece followed by a newline.
-pub fn extract_css(doc: &Document) -> String {
-    let mut css = String::new();
+/// The text of each `<style>` element, in document order. Each is a sheet of its own, so that an unclosed
+/// comment or block ends with its element.
+pub fn extract_css(doc: &Document) -> Vec<String> {
+    let mut sheets = Vec::new();
     let mut stack = vec![doc.root()];
     while let Some(id) = stack.pop() {
         let children = doc.children(id);
         if doc.tag_name(id) == Some("style") {
+            let mut css = String::new();
             for &c in &children {
                 if let NodeKind::Text(t) = doc.kind(c) {
                     css.push_str(t);
-                    css.push('\n');
                 }
             }
+            sheets.push(css);
         }
         stack.extend(children.into_iter().rev());
     }
-    css
+    sheets
 }
 
 /// Renders a page. `css` is one more author sheet, after those of the document. Infallible.
@@ -70,7 +72,7 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
 
 fn style_page(html: &str, css: Option<&str>) -> (Document, StyledTree) {
     let doc = starfish_html::parse(html);
-    let mut sheets = vec![parse_stylesheet(&extract_css(&doc))];
+    let mut sheets: Vec<Stylesheet> = extract_css(&doc).iter().map(|css: &String| parse_stylesheet(css)).collect();
     sheets.extend(css.map(parse_stylesheet));
     let styled = style_tree(&doc, &sheets);
     (doc, styled)
@@ -109,8 +111,22 @@ mod tests {
         let doc = starfish_html::parse(
             "<html><head><style>p{color:red}</style></head><body><div><style>a{}</style></div><style>b{}</style></body></html>",
         );
-        assert_eq!(extract_css(&doc), "p{color:red}\na{}\nb{}\n");
-        assert_eq!(extract_css(&starfish_html::parse("<p>style</p>")), "");
+        assert_eq!(extract_css(&doc), ["p{color:red}", "a{}", "b{}"]);
+        assert!(extract_css(&starfish_html::parse("<p>style</p>")).is_empty());
+    }
+
+    #[test]
+    fn a_broken_style_element_spoils_no_other() {
+        for broken in ["/*", "x", "b{", "b{c:url(", "@x", "b{c:'"] {
+            let html = format!("<style>{broken}</style><style>body{{background:#ff0000}}</style>");
+            assert_eq!(render_html(&html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]), "{broken}");
+        }
+        // Formatting that goes on from a paragraph is no part of it either.
+        let html = "<p><b></p><style>body{background:#ff0000}</style>";
+        assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));
+        // The later one wins, and `<!-- -->` in one is no part of its text.
+        let html = "<style>body{background:#0000ff}</style><style><!-- body{background:#ff0000} --></style>";
+        assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));
     }
 
     #[test]
