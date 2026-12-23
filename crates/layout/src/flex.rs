@@ -7,12 +7,12 @@
 
 use std::ops::Range;
 
-use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length};
+use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow};
 
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
 use crate::block::{Content, Given, MeasureKey, Pass, layout_block, measure};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, clips, is_flex, style_of};
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
@@ -262,7 +262,10 @@ impl Flex {
             shrink: s.flex_shrink,
             basis,
             limits,
-            auto_min: is_auto([s.min_width, s.min_height][self.main]),
+            // What is cut does not have to fit (§4.5).
+            auto_min: is_auto([s.min_width, s.min_height][self.main])
+                && !clips(tree, id, cx.styled)
+                && (b.kind != BoxKind::Image || s.overflow == Overflow::Visible),
             image,
             align,
             stretch: align == AlignItems::Stretch
