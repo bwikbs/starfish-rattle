@@ -49,7 +49,10 @@ pub fn extract_css(doc: &Document) -> Vec<String> {
             }
             sheets.push(css);
         }
-        stack.extend(children.into_iter().rev());
+        // What is in a template is no part of the page.
+        if doc.tag_name(id) != Some("template") {
+            stack.extend(children.into_iter().rev());
+        }
     }
     sheets
 }
@@ -114,6 +117,8 @@ mod tests {
         );
         assert_eq!(extract_css(&doc), ["p{color:red}", "a{}", "b{}"]);
         assert!(extract_css(&starfish_html::parse("<p>style</p>")).is_empty());
+        let template = "<template><style>p{color:red}</style></template><style>a{}</style>";
+        assert_eq!(extract_css(&starfish_html::parse(template)), ["a{}"]);
     }
 
     #[test]
