@@ -44,6 +44,9 @@ impl TextMeasurer for Shaped {
                 ('f', 'i') => 0.0,
                 (_, 'f') => 7.0,
                 (_, 'i') => 6.0,
+                (_, 'a') => 9.005,
+                (_, '\u{2010}') => 4.005,
+                (_, '\u{ad}') => 0.0,
                 _ => 9.0,
             });
             let at = out.len() - 1;
@@ -119,6 +122,19 @@ fn lines_are_those_of_chrome() {
         (30.0, "ab-cd<b>-</b>ef", "ab-¦cd-¦ef"),
         (10.0, "é<b>é</b>-<b>é</b>?<b>.</b>é", "éé-¦é?.é"),
         (10.0, "é…<b>é</b>…é", "é…¦é…¦é"),
+        // An opening quote is known by what is after it, also in another text.
+        (10.0, "漢“<b>漢</b>”漢", "漢¦“漢”¦漢"),
+        (10.0, "漢“<b><i class=fl>x</i></b><i>漢</i>", "漢¦“漢¦x"),
+        (10.0, "漢“ 漢", "漢“¦漢"),
+        (10.0, "漢“<wbr>漢", "漢“¦漢"),
+        (10.0, "漢“<br>漢", "漢“¦漢"),
+        (10.0, "漢“<b class=k></b>漢", "漢“¦漢"),
+        (10.0, "漢€(<b>1</b>", "漢¦€(1"),
+        (10.0, "漢€(<b>é</b>", "漢¦€¦(é"),
+        // Nor is a letter apart from its mark, and what is before a line break or a box does not count.
+        (0.0, "<b class=bw>ab<i>&#x301;c</i></b>", "a¦b\u{301}¦c"),
+        (10.0, "1<br>-1", "1¦-1"),
+        (10.0, "1<b class=k></b>-1", "1¦-1"),
         // Of which element the property counts: that of the char before.
         (30.0, "ab<b class=all>cd</b>ef<b class=all>gh</b><b class=all>ij</b>", "abc¦d¦efg¦hij"),
         (10.0, "é…<b class=nowrap>é…é</b>é…é", "é…¦é…éé…¦é"),
@@ -232,6 +248,9 @@ fn a_word_that_is_not_broken_stays_one_text() {
     let css = "p{text-align:right}";
     let want = [one("x-", 6.0, 18.0), one("Y", 15.0, 9.0)];
     assert_eq!(lines(html, css, 24.0, &Shaped), want);
+    // A hyphen is a text of its own: 9.005 and 4.005 px each take whole 1/64 px.
+    let hyphen = lines("<p>a&shy;a</p>", "p{text-align:right}", 17.0, &Shaped);
+    assert_eq!(hyphen[0][0].1, 17.0 - 9.015625 - 4.015625);
     // The least width has it (as in Chrome), and the longest part is `x-`, of 15.5 px.
     let narrow = "<div style='width:0'><p style='float:left;text-align:right'>x-Y</p></div>";
     assert_eq!(lines(narrow, "", 100.0, &Shaped)[1], one("Y", 6.5, 9.0));
