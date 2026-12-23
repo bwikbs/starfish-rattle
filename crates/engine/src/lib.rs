@@ -3,10 +3,12 @@
 
 mod dump;
 
+use std::path::Path;
+
 use starfish_css::parse_stylesheet;
 use starfish_dom::{Document, NodeKind};
-use starfish_layout::{BoxTree, ImageSizes, Viewport, layout};
-use starfish_paint::{FontMeasurer, paint};
+use starfish_layout::{BoxTree, Viewport, layout};
+use starfish_paint::{FontMeasurer, ImageStore, paint};
 use starfish_style::{StyledTree, style_tree};
 
 pub use dump::{DumpStage, dump};
@@ -49,12 +51,15 @@ pub fn extract_css(doc: &Document) -> String {
 }
 
 /// Renders a page. `css` is one more author sheet, after those of the document. Infallible.
+/// `base` is the folder that the paths of images start from.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, fonts: &FontDb) -> Pixmap {
+// shortcut: all images are broken; the package IMAGES reads them from `base`.
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, _base: Option<&Path>, fonts: &FontDb) -> Pixmap {
     let (doc, styled) = style_page(html, css);
-    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &ImageSizes::new(), &FontMeasurer(fonts));
+    let images = ImageStore::new();
+    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
-    paint(&tree, &doc, &styled, fonts, width, height)
+    paint(&tree, &doc, &styled, fonts, &images, width, height)
 }
 
 /// The bytes of a PNG file.
@@ -96,7 +101,7 @@ mod tests {
     }
 
     fn render_html(html: &str, width: f32) -> Pixmap {
-        render(html, None, width, &fonts())
+        render(html, None, width, None, &fonts())
     }
 
     #[test]
@@ -148,7 +153,7 @@ mod tests {
     #[test]
     fn the_extra_sheet_comes_after_the_document_s() {
         let html = "<style>body{background:#ff0000}</style>";
-        let pm = render(html, Some("body{background:#0000ff}"), 10.0, &fonts());
+        let pm = render(html, Some("body{background:#0000ff}"), 10.0, None, &fonts());
         assert_eq!(pm.pixel(0, 0), Some([0, 0, 255, 255]));
         assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));
     }

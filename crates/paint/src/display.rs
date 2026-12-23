@@ -1,14 +1,31 @@
 // Ported from starfish-rs crates/paint/src/display.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 // The canvas background and the rounding of borders are from the same file @ 8866dd1.
-//! The display list: the backgrounds and borders of all blocks, then all text, each in tree order
-//! (CSS 2 Appendix E, for a page without floats, positioning and inline boxes that paint).
+// Images are from the same file @ 1a56606, and the order is in order.rs.
+//! The display list: what to paint, from back to front.
 
 use starfish_dom::{Document, NodeId};
 use starfish_font::FontDb;
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
-use starfish_style::{BorderStyle, ComputedStyle, Display, FontWeight, Rgba, StyledTree};
+use starfish_style::{BorderStyle, ComputedStyle, Display, FontWeight, LinearGradient, Rgba, StyledTree};
 
+use crate::images::{ImageId, ImageStore};
+use crate::order::{Step, own_style, walk};
 use crate::raster::round_half_up;
+
+/// The radii of the corners in px, `x` across and `y` down: top left, top right, bottom right, bottom
+/// left. They fit the sides: who makes a command scales them down as `RoundRect` does.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Corners {
+    pub x: [f32; 4],
+    pub y: [f32; 4],
+}
+
+impl Corners {
+    /// A corner is square if either of its radii is 0 or less. Whether all are.
+    pub fn is_square(&self) -> bool {
+        self.x.iter().zip(&self.y).all(|(x, y)| *x <= 0.0 || *y <= 0.0)
+    }
+}
 
 /// A paint command in page coordinates, which the rasterizer rounds. Colors are straight.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,40 +34,54 @@ pub enum PaintCmd {
     FillRect { rect: Rect, color: Rgba },
     /// `origin` is the top left of the content area. The baseline is at `origin.1 + ascent`.
     GlyphRun { origin: (f32, f32), text: String, font_size: f32, weight: FontWeight, color: Rgba, ascent: f32 },
+    /// Not for square corners: those take `FillRect`.
+    FillRound { rect: Rect, corners: Corners, color: Rgba },
+    /// `outer` without `inner`: a round border, or the marker `circle`. An empty `inner` is no hole.
+    FillRing { outer: Rect, outer_corners: Corners, inner: Rect, inner_corners: Corners, color: Rgba },
+    Gradient { rect: Rect, corners: Corners, gradient: LinearGradient },
+    /// The shadow of the border box `rect`. Nothing is painted where that box is.
+    Shadow { rect: Rect, corners: Corners, color: Rgba, blur: f32, spread: f32, offset: (f32, f32) },
+    Image { dest: Rect, image: ImageId },
+    /// What follows up to its `PopLayer` is painted as one picture, and that with this opacity.
+    PushLayer { opacity: f32 },
+    PopLayer,
 }
 
-/// The canvas background, then all backgrounds and borders, then all text. `canvas` is the (width, height) of the image.
+/// What `walk` goes over, after the background of the canvas. `canvas` is the (width, height) of the image.
 pub fn build_display_list(
     tree: &BoxTree,
     doc: &Document,
     styled: &StyledTree,
     fonts: &FontDb,
+    images: &ImageStore,
     canvas: (f32, f32),
 ) -> Vec<PaintCmd> {
     let mut out = Vec::new();
     let source = canvas_source(doc, styled, tree.get(tree.root()).style.node());
-    if let Some(style) = source.and_then(|n| styled.get(n)) {
-        let rect = Rect { x: 0.0, y: 0.0, width: canvas.0, height: canvas.1 };
-        out.push(PaintCmd::FillRect { rect, color: style.background_color });
-    }
-    let mut texts = Vec::new();
-    for id in tree.preorder() {
-        let b = tree.get(id);
-        let Some(style) = styled.get(b.style.node()) else { continue };
-        match b.kind {
-            BoxKind::TextRun => emit_text(b, style, fonts, &mut texts),
-            BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image => {
+    walk(tree, doc, styled, |step| match step {
+        Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
+        Step::Close => out.push(PaintCmd::PopLayer),
+        Step::Paint(id, opacity) => {
+            let b = tree.get(id);
+            // Here, as the opacity of the root is that of the canvas, too.
+            if let (true, Some(style)) = (id == tree.root(), source.and_then(|n| styled.get(n))) {
+                let rect = Rect { x: 0.0, y: 0.0, width: canvas.0, height: canvas.1 };
+                out.push(PaintCmd::FillRect { rect, color: style.background_color });
+            }
+            if let Some(style) = own_style(b, styled) {
                 if source != Some(b.style.node()) {
                     emit_background(b, style, &mut out);
                 }
                 emit_borders(b, style, &mut out);
+                if b.kind == BoxKind::Image {
+                    emit_image(b, images, &mut out);
+                }
+            } else if let (BoxKind::TextRun, Some(style)) = (b.kind, styled.get(b.style.node())) {
+                // shortcut: no markers; the package FX draws them.
+                emit_text(b, style, opacity, fonts, &mut out);
             }
-            // The style is that of the element around them, which has a box of its own.
-            // shortcut: no markers; the package FX draws them.
-            BoxKind::InlineBox | BoxKind::AnonymousBlock | BoxKind::LineBox | BoxKind::Marker => {}
         }
-    }
-    out.extend(texts);
+    });
     out
 }
 
@@ -99,7 +130,30 @@ fn emit_borders(b: &LayoutBox, style: &ComputedStyle, out: &mut Vec<PaintCmd>) {
     }
 }
 
-fn emit_text(b: &LayoutBox, style: &ComputedStyle, fonts: &FontDb, out: &mut Vec<PaintCmd>) {
+/// The image, or a thin gray frame for a broken one.
+fn emit_image(b: &LayoutBox, images: &ImageStore, out: &mut Vec<PaintCmd>) {
+    let dest = b.dimensions.content;
+    if dest.width <= 0.0 || dest.height <= 0.0 {
+        return;
+    }
+    if let Some(image) = images.of_node(b.style.node()) {
+        out.push(PaintCmd::Image { dest, image });
+        return;
+    }
+    let (right, bottom) = (dest.x + dest.width - 1.0, dest.y + dest.height - 1.0);
+    for rect in [
+        Rect { height: 1.0, ..dest },
+        Rect { y: bottom, height: 1.0, ..dest },
+        Rect { width: 1.0, ..dest },
+        Rect { x: right, width: 1.0, ..dest },
+    ] {
+        out.push(PaintCmd::FillRect { rect, color: Rgba { r: 128, g: 128, b: 128, a: 255 } });
+    }
+}
+
+/// `opacity` is that of the inline elements around the word. Its color takes it, as a layer for each
+/// word would take too long.
+fn emit_text(b: &LayoutBox, style: &ComputedStyle, opacity: f32, fonts: &FontDb, out: &mut Vec<PaintCmd>) {
     let text = b.text.as_deref().unwrap_or("");
     if text.is_empty() {
         return;
@@ -110,7 +164,7 @@ fn emit_text(b: &LayoutBox, style: &ComputedStyle, fonts: &FontDb, out: &mut Vec
         text: text.to_string(),
         font_size: style.font_size,
         weight: style.font_weight,
-        color: style.color,
+        color: Rgba { a: (style.color.a as f32 * opacity).round() as u8, ..style.color },
         ascent: fonts.line_metrics(style.font_weight.0, style.font_size).ascent,
     });
 }
@@ -126,7 +180,7 @@ mod tests {
     fn list(html: &str, css: &str) -> Vec<PaintCmd> {
         let fonts = fonts();
         let (doc, styled, tree) = page(html, css, 800.0, &fonts);
-        build_display_list(&tree, &doc, &styled, &fonts, (800.0, 600.0))
+        build_display_list(&tree, &doc, &styled, &fonts, &ImageStore::new(), (800.0, 600.0))
     }
 
     fn fills(cmds: &[PaintCmd]) -> Vec<(Rect, Rgba)> {
@@ -165,7 +219,7 @@ mod tests {
             .iter()
             .map(|c| match c {
                 PaintCmd::GlyphRun { text, .. } => text.as_str(),
-                PaintCmd::FillRect { .. } => "a fill",
+                _ => "no text",
             })
             .collect();
         assert_eq!(texts, ["under", "over"]);
@@ -259,5 +313,118 @@ mod tests {
         assert_eq!(fills(&list("<div></div>", css)), [(rect(0.0, 0.0, 3.0, 9.0), BLUE)]);
         assert_eq!(list("<div></div>", "div{border:4px solid transparent}"), []);
         assert_eq!(list("<div></div>", "div{border:4px none #0000ff}"), []);
+    }
+
+    // From starfish-rs crates/paint/src/display.rs @ 1a56606.
+
+    fn first_fill(cmds: &[PaintCmd], of: Rgba) -> usize {
+        cmds.iter().position(|c| matches!(c, PaintCmd::FillRect { color, .. } if *color == of)).expect("a fill")
+    }
+
+    const GREEN: Rgba = Rgba { r: 0, g: 255, b: 0, a: 255 };
+
+    #[test]
+    fn inline_block_paints_its_background() {
+        let cmds = list(
+            "<html><body><div><span class='ib'>x</span></div></body></html>",
+            "body{margin:0} div{margin:0} .ib{display:inline-block;width:50px;height:20px;background:#00ff00}",
+        );
+        assert!(fills(&cmds).iter().any(|(r, c)| *c == GREEN && r.width == 50.0), "{cmds:?}");
+    }
+
+    #[test]
+    fn paint_order_inflow_then_float_then_positioned() {
+        let cmds = list(
+            "<html><body><div id='wrap'><div id='n'></div><div id='f'></div><div id='a'></div></div></body></html>",
+            "body{margin:0} #wrap{position:relative} #n{background:#ff0000;height:20px} \
+             #f{float:left;width:40px;height:20px;background:#00ff00} \
+             #a{position:absolute;top:0;left:0;width:30px;height:20px;background:#0000ff}",
+        );
+        let (red, green, blue) = (first_fill(&cmds, RED), first_fill(&cmds, GREEN), first_fill(&cmds, BLUE));
+        assert!(red < green, "in-flow {red} before float {green}");
+        assert!(green < blue, "float {green} before positioned {blue}");
+    }
+
+    #[test]
+    fn inflow_only_display_list_unchanged() {
+        let cmds = list(
+            "<html><body><div id='d'><p>hi</p></div></body></html>",
+            "body{margin:0} #d{background:#ff0000;border:2px solid #0000ff}",
+        );
+        let glyphs = cmds.iter().position(|c| matches!(c, PaintCmd::GlyphRun { .. })).expect("glyphs");
+        let (background, border) = (first_fill(&cmds, RED), first_fill(&cmds, BLUE));
+        assert!(background < border && border < glyphs);
+        // The background, 4 sides of the border and the text.
+        assert_eq!(cmds.len(), 6, "{cmds:?}");
+    }
+
+    #[test]
+    fn opacity_brackets_subtree_with_push_pop() {
+        let html = "<html><body><div id='d'><p>x</p></div></body></html>";
+        let css = "body{margin:0} #d{background:#ff0000;width:50px;height:50px}";
+        let cmds = list(html, &format!("{css} #d{{opacity:0.5}}"));
+        let is_push = |c: &PaintCmd| matches!(c, PaintCmd::PushLayer { opacity } if *opacity == 0.5);
+        let push = cmds.iter().position(is_push).expect("PushLayer");
+        let pop = cmds.iter().rposition(|c| *c == PaintCmd::PopLayer).expect("PopLayer");
+        let glyphs = cmds.iter().position(|c| matches!(c, PaintCmd::GlyphRun { .. })).expect("glyphs");
+        assert!(push < glyphs && glyphs < pop, "{cmds:?}");
+        assert!(!list(html, css).iter().any(|c| matches!(c, PaintCmd::PushLayer { .. })));
+    }
+
+    // Not from there.
+
+    #[test]
+    fn the_opacity_of_the_root_is_that_of_the_canvas() {
+        let canvas = PaintCmd::FillRect { rect: rect(0.0, 0.0, 800.0, 600.0), color: RED };
+        let cmds = list("<body>", "html{opacity:.5} body{background:#ff0000}");
+        assert_eq!(cmds, [PaintCmd::PushLayer { opacity: 0.5 }, canvas.clone(), PaintCmd::PopLayer]);
+        // That of the body is not, as in Chrome.
+        let cmds = list("<body>", "body{background:#ff0000;opacity:.5}");
+        assert_eq!(cmds, [canvas, PaintCmd::PushLayer { opacity: 0.5 }, PaintCmd::PopLayer]);
+    }
+
+    #[test]
+    fn words_take_the_opacity_of_inline_elements() {
+        let cmds = list("<b><i>x</i></b>", "b{opacity:.5;color:#0000ff80} i{opacity:.5}");
+        let colors: Vec<u8> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                PaintCmd::GlyphRun { color, .. } => Some(color.a),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((colors, cmds.len()), (vec![32], 1));
+    }
+
+    #[test]
+    fn images_whole_and_broken() {
+        let html = "<img src=a width=20 height=10><img src=b width=20 height=10><img src=b width=0 height=10>";
+        let css = "body{margin:0} img{display:block;padding:1px;background:#ff0000}";
+        let fonts = fonts();
+        let (doc, styled, tree) = page(html, css, 800.0, &fonts);
+        let first = (0..doc.len()).map(NodeId::from_index).find(|n| doc.tag_name(*n) == Some("img")).unwrap();
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(1, 1, vec![9; 4]).unwrap());
+        images.assign(first, image);
+        let cmds = build_display_list(&tree, &doc, &styled, &fonts, &images, (800.0, 600.0));
+        let fill = |x, y, width, height, color| PaintCmd::FillRect { rect: rect(x, y, width, height), color };
+        let gray = Rgba { r: 128, g: 128, b: 128, a: 255 };
+        let expected = [
+            fill(0.0, 0.0, 22.0, 12.0, RED),
+            PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), image },
+            fill(0.0, 12.0, 22.0, 12.0, RED),
+            fill(1.0, 13.0, 20.0, 1.0, gray),
+            fill(1.0, 22.0, 20.0, 1.0, gray),
+            fill(1.0, 13.0, 1.0, 10.0, gray),
+            fill(20.0, 13.0, 1.0, 10.0, gray),
+            fill(0.0, 24.0, 2.0, 12.0, RED),
+        ];
+        assert_eq!(cmds, expected);
+    }
+
+    #[test]
+    fn corners_with_a_radius_of_zero_are_square() {
+        let corners = |x: f32, y: f32| Corners { x: [0.0, 0.0, x, 0.0], y: [5.0, 0.0, y, -1.0] };
+        assert_eq!([corners(1.0, 0.0), corners(-1.0, 2.0), corners(1.0, 2.0)].map(|c| c.is_square()), [true, true, false]);
     }
 }
