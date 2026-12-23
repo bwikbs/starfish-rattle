@@ -4,8 +4,6 @@
 
 use starfish_style::{ComputedStyle, FontWeight};
 
-use crate::sizes::cut;
-
 /// Whole-pixel metrics of one line. The `Normal` line height is
 /// `ascent + descent + line_gap`. `x_height` is the height of an `x`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,11 +43,11 @@ impl<'a> FontQuery<'a> {
     }
 }
 
-/// The size Chrome takes text widths and line metrics at: cut to 1/100 px, and that to 1/64 px. A
-/// heading of 18.72 px is 1/4 px narrower by that in 150 px, which can save a line.
+/// The size Chrome takes line metrics at: cut to 1/100 px. For widths it cuts that to 1/64 px, which
+/// is up to who measures.
 fn text_size(size: f32) -> f32 {
     if size.abs() < 10_000.0 {
-        cut((size * 100.0).trunc() / 100.0)
+        (size * 100.0).trunc() / 100.0
     } else {
         size
     }
@@ -111,15 +109,13 @@ mod tests {
     /// As measured in Chrome.
     #[test]
     fn text_sizes_are_cut() {
-        for (size, in_64ths) in [
-            (16.0, 1024.0),
-            (16.5, 1056.0),
-            (13.3, 851.0),
-            (19.2, 1228.0),
-            (18.73, 1198.0),
-            (18.703125, 1196.0),
+        for (size, want) in [
+            (16.0, 16.0),
+            (16.5, 16.5),
+            (18.703125, 18.7),
+            (17.129, 17.12),
         ] {
-            assert_eq!(text_size(size), in_64ths / 64.0, "{size}");
+            assert_eq!(text_size(size), want, "{size}");
         }
         assert_eq!([0.0, 1e30].map(text_size), [0.0, 1e30]);
     }

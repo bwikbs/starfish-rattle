@@ -117,6 +117,11 @@ expect("abs1: that of starfish-rs, whose lengths are not cut", ["tool/gate-m2.sh
 near = ["python3", "tool/near-display.py", reference, "tests/vectors/m2/abs1-display.txt"]
 expect("near-display: 1/16 px", [*near, "0.0625"], 0)
 expect("near-display: 1/1000 px", [*near, "0.001"], 1)
+command = "F 00000000 00000000 43c80000 42c80000 "
+for what, color, want in ("the same color", "404040ff", 0), ("another color, which is near as a number", "4040ffff", 1):
+    for name, text in ("a", "404040ff"), ("b", color):
+        (OUT / name).write_text(command + text + "\n")
+    expect(f"near-display: {what}", ["python3", "tool/near-display.py", str(OUT / "a"), str(OUT / "b"), "0.0625"], want)
 (OUT / "starfish").write_text("#!/bin/bash\nexit 1\n")
 expect("e2m3: the program fails", ["tool/gate-m2.sh", "e2m3"], 1)
 (OUT / "starfish").write_text("#!/bin/bash\nsleep 9\n")

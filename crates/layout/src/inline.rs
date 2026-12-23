@@ -34,7 +34,7 @@ const FITS: f32 = 1.0 / 64.0;
 pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     match style.line_height {
         LineHeight::Px(v) => nearest(v),
-        LineHeight::Number(n) => cut(n * style.font_size),
+        LineHeight::Number(n) => cut(nearest(style.font_size) * n),
         LineHeight::Normal => lm.normal_line_height(),
     }
 }

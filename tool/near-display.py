@@ -9,25 +9,24 @@ import struct
 import sys
 
 
-def number(field):
-    """A field as a coordinate. As floats, colors are far smaller or larger than those, or they are the same in both."""
-    try:
-        value = struct.unpack(">f", bytes.fromhex(field))[0]
-    except (ValueError, struct.error):
-        return None
-    return value if value == 0 or 1 / 1024 <= abs(value) <= 1e5 else None
+# How many fields after the command are coordinates, or a weight between them. All others, such as colors and texts,
+# are the same or not.
+COORDINATES = {"F": 4, "I": 4, "R": 12, "T": 5}
 
 
 def near(a, b):
-    if a == b:
-        return True
-    a, b = number(a), number(b)
-    return a is not None and b is not None and abs(a - b) <= float(sys.argv[3])
+    try:
+        a, b = (struct.unpack(">f", bytes.fromhex(field))[0] for field in (a, b))
+    except (ValueError, struct.error):
+        return False
+    return abs(a - b) <= float(sys.argv[3])
 
 
 def same(a, b):
     a, b = a.split(), b.split()
-    return len(a) == len(b) and all(map(near, a, b))
+    end = 1 + COORDINATES.get(a[0] if a else "", 0)
+    return a[end:] == b[end:] and a[:1] == b[:1] and len(a) == len(b) and all(
+        x == y or near(x, y) for x, y in zip(a[1:end], b[1:end]))
 
 
 lists = [[line for line in open(path).read().splitlines() if not line.startswith("#")] for path in sys.argv[1:3]]

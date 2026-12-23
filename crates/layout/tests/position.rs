@@ -402,3 +402,59 @@ fn the_page_is_as_high_as_what_is_placed_in_it() {
     // A fixed box is not on the page.
     assert_eq!(height("position:fixed;top:50px"), 10.0);
 }
+
+/// What is left of a box 6401 x 1281 of 1/64 px is odd, and the half before the last `<p>` is cut. Its
+/// place and its width are those of Chrome.
+#[test]
+fn halves_are_cut() {
+    let reversed = "display:flex;flex-direction:row-reverse;justify-content";
+    let auto = "width:10px;margin:0 auto";
+    for (div, p, want) in [
+        (
+            "text-align:center",
+            vec!["display:inline-block;width:10px"],
+            (2880, 0, 640),
+        ),
+        ("", vec![auto], (2880, 0, 640)),
+        (
+            "",
+            vec![
+                "float:left;width:20px;height:9px",
+                "display:flex;width:11px;margin:0 auto",
+            ],
+            (3488, 0, 704),
+        ),
+        (
+            "",
+            vec!["position:absolute;left:0;right:0;top:0;bottom:0;margin:auto;width:10px"],
+            (2880, 512, 640),
+        ),
+        (
+            "display:flex;justify-content:center;align-items:center",
+            vec!["position:absolute;width:10px"],
+            (2880, 512, 640),
+        ),
+        // Not a half, but a part.
+        ("display:flex", vec!["flex:.9 0 0px"], (0, 0, 5760)),
+        (
+            &format!("{reversed}:center"),
+            vec!["width:10px"],
+            (2880, 0, 640),
+        ),
+        (
+            &format!("{reversed}:space-evenly"),
+            vec!["width:10px"; 2],
+            (1707, 0, 640),
+        ),
+    ] {
+        let inside: String = p.iter().map(|p| format!("<p style='{p}'></p>")).collect();
+        let css = "body{margin:0;font-size:0;line-height:0} p{margin:0;height:4px} \
+            div{position:relative;width:100.02px;height:20.02px}";
+        let (_, tree) = page(&format!("<div style='{div}'>{inside}</div>"), css, 400.0);
+        let last = *tree.preorder().last().unwrap();
+        let r = tree.get(last).dimensions.content;
+        let got = [r.x, r.y, r.width].map(|v| v * 64.0);
+        let want = [want.0, want.1, want.2].map(|v: i32| v as f32);
+        assert_eq!(got, want, "{div} {inside}");
+    }
+}

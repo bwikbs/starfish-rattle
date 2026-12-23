@@ -336,6 +336,27 @@ mod tests {
         }
     }
 
+    /// In 1/64 px, for `line-height` of `normal` and 1.2, as measured in Chrome.
+    #[test]
+    fn lines_of_font_sizes_with_a_fraction() {
+        for (size, want) in [
+            ("19.09px", [1472.0, 1466.0]),
+            ("14.4px", [1024.0, 1106.0]),
+            ("18.72px", [1344.0, 1437.0]),
+            ("15.99px", [1216.0, 1227.0]),
+            ("17.129px", [1280.0, 1315.0]),
+        ] {
+            let heights = ["normal", "1.2"].map(|line_height| {
+                let html = format!("<p style='font-size:{size};line-height:{line_height}'>a");
+                let boxes = dump_page(DumpStage::Layout, &html);
+                let line = boxes.lines().find(|l| l.contains("LineBox")).unwrap();
+                let height = line.split(' ').nth(6).unwrap();
+                f32::from_bits(u32::from_str_radix(height, 16).unwrap()) * 64.0
+            });
+            assert_eq!(heights, want, "{size}");
+        }
+    }
+
     #[test]
     fn a_line_for_each_command() {
         let rect = |x: f32| Rect { x, y: 1.0, width: 2.0, height: 0.5 };
