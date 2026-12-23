@@ -320,6 +320,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
+pub border_is_current_color: [bool; 4], // true. 테두리 색을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub background_is_current_color: bool,  // false. 배경을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
