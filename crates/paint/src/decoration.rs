@@ -5,11 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use starfish_font::{FaceId, FontDb, MAX_FONT_PX, PathSeg};
+use starfish_font::{FaceId, FontDb, FontSpec, MAX_FONT_PX, PathSeg};
 use starfish_layout::{BoxId, BoxKind, BoxTree, Rect};
 use starfish_style::{ComputedStyle, TextDecorationLine};
 
 use crate::display::{PaintCmd, faded};
+use crate::font_of;
 use crate::raster::round_half_up;
 
 /// The lines drawn before the text, and the one drawn over it.
@@ -28,11 +29,14 @@ pub(crate) struct Decorations<'a> {
     canvas: (f32, f32),
     /// By box index: whether the text of the same element goes on before the word, and after it.
     goes_on: Vec<(bool, bool)>,
-    /// By (is bold, glyph). `None` for a glyph without an outline.
-    shapes: BTreeMap<(bool, u16), Option<Shape>>,
+    /// `None` for a glyph without an outline.
+    shapes: BTreeMap<Key, Option<Shape>>,
     /// How many rects the page may still have before only the innermost elements draw.
     rects_left: usize,
 }
+
+/// The face, whether it is italic, and the glyph.
+type Key = (FaceId, bool, u16);
 
 /// The outline of a glyph in font units, with y up.
 struct Shape {
@@ -45,7 +49,7 @@ struct Shape {
 
 /// A glyph of a word that a line may have to leave out.
 struct Placed {
-    key: (bool, u16),
+    key: Key,
     x: f32,
     up: f32,
 }
@@ -79,8 +83,9 @@ impl<'a> Decorations<'a> {
         let Some(decorations) = style.decorations.as_deref() else { return };
         let b = self.tree.get(id);
         let content = b.dimensions.content;
-        let ascent_at = |size: f32| self.fonts.line_metrics(style.font_weight.0, size).ascent;
-        let ascent = ascent_at(style.font_size);
+        let font = font_of(style);
+        let ascent_at = |size: f32| self.fonts.line_metrics(&FontSpec { size, ..font }).ascent;
+        let ascent = ascent_at(font.size);
         // Words of one text meet on a whole pixel, so that there is no seam.
         let (before, after) = self.goes_on[id.index()];
         let start = if before { round_half_up(content.x) } else { content.x };
@@ -123,10 +128,10 @@ impl<'a> Decorations<'a> {
                 };
                 if line != TextDecorationLine::LINE_THROUGH {
                     let text = b.text.as_deref().unwrap_or("");
-                    let glyphs = glyphs.get_or_insert_with(|| place(self.fonts, text, style, content.x));
+                    let glyphs = glyphs.get_or_insert_with(|| place(self.fonts, text, &font, content.x));
                     let baseline = content.y + ascent;
                     let band = (baseline - (y + height), baseline - y);
-                    for (left, right) in self.ink(glyphs, style.font_size, band, t.min(13.0)) {
+                    for (left, right) in self.ink(glyphs, font.size, band, t.min(13.0)) {
                         draw(from, left.min(end));
                         from = from.max(right);
                     }
@@ -158,12 +163,12 @@ impl<'a> Decorations<'a> {
 }
 
 /// The glyphs of `text` from `x` on.
-fn place(fonts: &FontDb, text: &str, style: &ComputedStyle, mut x: f32) -> Vec<Placed> {
+fn place(fonts: &FontDb, text: &str, font: &FontSpec, mut x: f32) -> Vec<Placed> {
     let mut out = Vec::new();
-    for g in fonts.shape(text, style.font_weight.0, style.font_size) {
+    for g in fonts.shape(text, font) {
         let c = text.get(g.cluster..).and_then(|t| t.chars().next());
         if !c.is_some_and(is_crossed) {
-            out.push(Placed { key: (g.face == FaceId::Bold, g.glyph_id), x: x + g.x_offset, up: g.y_offset });
+            out.push(Placed { key: (g.face, font.italic, g.glyph_id), x: x + g.x_offset, up: g.y_offset });
         }
         x += g.x_advance;
     }
@@ -184,10 +189,9 @@ fn is_crossed(c: char) -> bool {
 }
 
 impl Shape {
-    fn new(fonts: &FontDb, (is_bold, glyph): (bool, u16)) -> Option<Shape> {
-        let face = if is_bold { FaceId::Bold } else { FaceId::Regular };
-        let (segments, scale) = fonts.glyph_outline(face, glyph, 1.0)?;
-        Some(Shape { segments, scale, area: fonts.glyph_box(face, glyph, 1.0)? })
+    fn new(fonts: &FontDb, (face, italic, glyph): Key) -> Option<Shape> {
+        let (segments, scale) = fonts.glyph_outline(face, italic, glyph, 1.0)?;
+        Some(Shape { segments, scale, area: fonts.glyph_box(face, italic, glyph, 1.0)? })
     }
 
     /// From where to where the outline is between the heights `bottom` and `top`, all in px.
@@ -299,6 +303,22 @@ mod tests {
     }
 
     #[test]
+    fn the_gaps_of_an_italic_letter_are_where_it_leans() {
+        assert_eq!(drawn("<p><u>a|a</u>"), "0.0..10.2 16+1 #0, 14.8..25.0 16+1 #0, a|a");
+        // The line is below the baseline, where the bar goes to the left. The same letter can be upright, too.
+        let html = "<p><u>a|a <em style='font-style:italic'>a|a</em></u>";
+        // Chrome's gap is some 0.2 px narrower.
+        let italic = "30.1..39.8 16+1 #0, 44.6..55.1 16+1 #0, a|a";
+        assert_eq!(drawn(html), format!("0.0..10.2 16+1 #0, 14.8..30.1 16+1 #0, a|a, {italic}"));
+    }
+
+    #[test]
+    fn letter_spacing_is_under_the_line() {
+        assert_eq!(drawn("<p style='letter-spacing:3px'><u>aa</u>"), "0.0..25.6 16+1 #0, aa");
+        assert_eq!(drawn("<p style='letter-spacing:-3px'><u>a|a</u>"), "0.0..7.2 16+1 #0, 11.8..16.0 16+1 #0, a|a");
+    }
+
+    #[test]
     fn the_gaps_of_a_letter_and_its_mark_join() {
         // The mark reaches further to the left than the bar, and less far to the right than the "g".
         assert_eq!(drawn("<p><u>a|\u{327}a</u>"), "0.0..7.9 16+1 #0, 14.8..25.0 16+1 #0, a|\u{327}a");
@@ -312,7 +332,8 @@ mod tests {
         assert_eq!(drawn("<p><u>\u{2020}\u{25cf}</u>").matches('+').count(), 1);
         // The font has neither character: both are the same box.
         assert_eq!(drawn("<p><u>a\u{4e2d}a</u>"), "0.0..29.2 16+1 #0, a\u{4e2d}a");
-        assert_eq!(drawn("<p><u>a\u{e000}a</u>").matches('+').count(), 2);
+        // One that is not drawn.
+        assert_eq!(drawn("<p><u>a\u{e000}a</u>"), "0.0..19.6 16+1 #0, a\u{e000}a");
     }
 
     #[test]

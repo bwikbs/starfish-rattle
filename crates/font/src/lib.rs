@@ -1,5 +1,5 @@
 // Ported from starfish-rs crates/paint/src/font.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
-//! The two faces of a document: shaping, line metrics and glyph masks. Layout measures and paint
+//! The faces of a document: shaping, line metrics and glyph masks. Layout measures and paint
 //! draws with the same shaped runs, so that both agree.
 
 use starfish_glyph::Outline;
@@ -12,12 +12,49 @@ pub use starfish_ttf::{FaceError, PathSeg};
 /// The default regular face, the file that starfish-rs embeds (md5 `6d5eb3d5b2ed190cab2be8a39e8877a5`).
 pub const DEFAULT_REGULAR_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 pub const DEFAULT_BOLD_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+pub const DEFAULT_MONO_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+pub const DEFAULT_MONO_BOLD_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf";
 
 /// Upper bound on the font size, to bound what rasterising costs. A larger one gives glyphs of this size.
 pub const MAX_FONT_PX: f32 = 4096.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FaceId { Regular, Bold }
+/// How many names of a `font-family` are looked at.
+// shortcut: the page repeats a long list for each word; raise it if a page has a known name after more.
+const MAX_FAMILIES: usize = 32;
+
+/// What picks a face, its size and how it is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontSpec {
+    pub mono: bool,
+    pub weight: u16,
+    pub italic: bool,
+    pub size: f32,
+    /// In px, after each character.
+    pub letter_spacing: f32,
+}
+
+/// Whether the first name in a `font-family` that is known is of a monospace font.
+pub fn is_mono(family: &[String]) -> bool {
+    const MONO: [&str; 8] =
+        ["monospace", "ui-monospace", "Courier", "Courier New", "Consolas", "Menlo", "Monaco", "DejaVu Sans Mono"];
+    const OTHER: [&str; 13] = [
+        "sans-serif", "serif", "system-ui", "ui-sans-serif", "ui-serif", "cursive", "fantasy", "DejaVu Sans",
+        "DejaVu Serif", "Arial", "Helvetica", "Times", "Times New Roman",
+    ];
+    for name in family.iter().take(MAX_FAMILIES) {
+        let is_in = |known: &[&str]| known.iter().any(|k| k.eq_ignore_ascii_case(name));
+        if is_in(&MONO) {
+            return true;
+        }
+        if is_in(&OTHER) {
+            return false;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FaceId { Regular, Bold, Mono, MonoBold }
 
 /// In px. Kerning is part of `x_advance`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,56 +72,74 @@ pub struct ShapedGlyph {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32 }
 
-/// A regular face and perhaps a bold one.
-pub struct FontDb { regular: Face, bold: Option<Face> }
+/// A regular face and perhaps others. The regular one does for each that is not there.
+pub struct FontDb { regular: Face, bold: Option<Face>, mono: Option<Face>, mono_bold: Option<Face> }
 
 impl FontDb {
     /// The caller reads the files.
     pub fn from_bytes(regular: Vec<u8>, bold: Option<Vec<u8>>) -> Result<FontDb, FaceError> {
         let regular = Face::parse(regular)?;
-        let bold = match bold {
-            Some(data) => Some(Face::parse(data)?),
-            None => None,
-        };
-        Ok(FontDb { regular, bold })
+        Ok(FontDb { regular, bold: parse(bold)?, mono: None, mono_bold: None })
     }
 
-    /// `Bold` from weight 600 on, if there is a bold face.
-    pub fn face_for(&self, weight: u16) -> FaceId {
-        if weight >= 600 && self.bold.is_some() { FaceId::Bold } else { FaceId::Regular }
+    pub fn with_mono(self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> Result<FontDb, FaceError> {
+        Ok(FontDb { mono: Some(Face::parse(regular)?), mono_bold: parse(bold)?, ..self })
+    }
+
+    /// The bold face from weight 600 on. Without a monospace face it is as if `mono` were not set, and
+    /// without a bold one as if the weight were less.
+    pub fn face_for(&self, font: &FontSpec) -> FaceId {
+        let is_bold = font.weight >= 600;
+        match (font.mono && self.mono.is_some(), is_bold) {
+            (true, true) if self.mono_bold.is_some() => FaceId::MonoBold,
+            (true, _) => FaceId::Mono,
+            (false, true) if self.bold.is_some() => FaceId::Bold,
+            (false, _) => FaceId::Regular,
+        }
     }
 
     fn face(&self, id: FaceId) -> &Face {
-        match (id, &self.bold) {
-            (FaceId::Bold, Some(bold)) => bold,
-            _ => &self.regular,
-        }
+        let face = match id {
+            FaceId::Regular => None,
+            FaceId::Bold => self.bold.as_ref(),
+            FaceId::Mono => self.mono.as_ref(),
+            FaceId::MonoBold => self.mono_bold.as_ref(),
+        };
+        face.unwrap_or(&self.regular)
     }
 
     /// Shape `text` as one left-to-right run. A character that the face lacks becomes glyph 0.
     ///
     /// Default ignorable characters, such as the soft hyphen, are the glyph of the space without
     /// an advance, or are left out if the face has none. They keep their own cluster.
+    /// So are private use characters that the face lacks: they are icons of a font that is not here, for
+    /// which nothing is better than a box.
+    ///
+    /// `letter_spacing` is part of `x_advance`, also of the last glyph. As in Chrome, it is cut to
+    /// 1/65536 px, keeps letters from becoming a ligature but not kerning, and is not added to what has no
+    /// width: ignorable characters and combining marks.
     ///
     /// shortcut: a combining mark is a glyph of its own beside its letter (`e` + U+0301 is not `é`);
     /// port the normalisation and `mark` positioning of rustybuzz when such text has to look right.
-    pub fn shape(&self, text: &str, weight: u16, size: f32) -> Vec<ShapedGlyph> {
-        let id = self.face_for(weight);
+    pub fn shape(&self, text: &str, font: &FontSpec) -> Vec<ShapedGlyph> {
+        let id = self.face_for(font);
         let face = self.face(id);
-        let gsub = face.table(*b"GSUB").unwrap_or_default();
+        let spacing = (font.letter_spacing * 65536.0).trunc() / 65536.0;
+        let gsub = if spacing == 0.0 { face.table(*b"GSUB").unwrap_or_default() } else { &[] };
         let mut glyphs: Vec<GlyphInfo> = Vec::new();
         let mut ignorables: Vec<u32> = Vec::new();
         // The glyphs since the last character that keeps ligatures apart.
         let mut part: Vec<GlyphInfo> = Vec::new();
         for (at, c) in text.char_indices() {
-            if is_default_ignorable(c) {
+            let glyph_id = face.glyph_index(c).unwrap_or(0);
+            if is_default_ignorable(c) || (glyph_id == 0 && is_private(c)) {
                 ignorables.push(at as u32);
                 if splits_ligatures(c) && !part.is_empty() {
                     starfish_otl::substitute(gsub, &mut part);
                     glyphs.append(&mut part);
                 }
             } else {
-                part.push(GlyphInfo { glyph_id: face.glyph_index(c).unwrap_or(0), cluster: at as u32 });
+                part.push(GlyphInfo { glyph_id, cluster: at as u32 });
             }
         }
         starfish_otl::substitute(gsub, &mut part);
@@ -100,11 +155,15 @@ impl FontDb {
         if let Some(gpos) = face.table(*b"GPOS") {
             starfish_otl::position(gpos, &glyphs, &mut positions);
         }
-        let scale = sane_size(size) / face.units_per_em() as f32;
+        let scale = sane_size(font.size) / face.units_per_em() as f32;
+        let space_after = |glyph_id: u16| {
+            let has_width = spacing != 0.0 && face.glyph_hor_advance(glyph_id).unwrap_or(0) != 0;
+            if has_width { spacing } else { 0.0 }
+        };
         let shaped = glyphs.iter().zip(&positions).map(|(g, p)| ShapedGlyph {
             face: id,
             glyph_id: g.glyph_id,
-            x_advance: p.x_advance as f32 * scale,
+            x_advance: p.x_advance as f32 * scale + space_after(g.glyph_id),
             x_offset: p.x_offset as f32 * scale,
             y_offset: p.y_offset as f32 * scale,
             cluster: g.cluster as usize,
@@ -125,17 +184,17 @@ impl FontDb {
     }
 
     /// The sum of the shaped advances, so that it is where the painter's pen ends.
-    pub fn advance_width(&self, text: &str, weight: u16, size: f32) -> f32 {
+    pub fn advance_width(&self, text: &str, font: &FontSpec) -> f32 {
         let mut width = 0.0;
-        for g in self.shape(text, weight, size) {
+        for g in self.shape(text, font) {
             width += g.x_advance;
         }
         width
     }
 
-    pub fn line_metrics(&self, weight: u16, size: f32) -> FontMetrics {
-        let face = self.face(self.face_for(weight));
-        let scale = sane_size(size) / face.units_per_em() as f32;
+    pub fn line_metrics(&self, font: &FontSpec) -> FontMetrics {
+        let face = self.face(self.face_for(font));
+        let scale = sane_size(font.size) / face.units_per_em() as f32;
         FontMetrics {
             ascent: (face.ascender() as f32 * scale).round(),
             descent: (-(face.descender() as f32) * scale).round(),
@@ -143,17 +202,23 @@ impl FontDb {
         }
     }
 
+    /// The height of an `x` in px, or 0 if the face has none.
+    pub fn x_height(&self, font: &FontSpec) -> f32 {
+        let id = self.face_for(font);
+        let x = self.face(id).glyph_index('x');
+        x.and_then(|x| self.glyph_box(id, false, x, font.size)).map_or(0.0, |[_, _, _, top]| top)
+    }
+
     /// The left, bottom, right and top of a box around the outline, in px from the pen with y up.
     /// The control points of curves are in it too. `None` for a glyph without an outline.
-    pub fn glyph_box(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
-        let face = self.face(face);
-        let scale = sane_size(size) / face.units_per_em() as f32;
+    pub fn glyph_box(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
+        let (outline, scale) = self.glyph_outline(face, italic, glyph_id, size)?;
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let mut add = |x: f32, y: f32| {
             let (x, y) = (x * scale, y * scale);
             b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         };
-        for segment in face.outline_glyph(glyph_id)? {
+        for segment in outline {
             match segment {
                 PathSeg::MoveTo { x, y } | PathSeg::LineTo { x, y } => add(x, y),
                 PathSeg::QuadTo { x1, y1, x, y } => {
@@ -167,15 +232,36 @@ impl FontDb {
     }
 
     /// The outline in font units with y up, and the px per unit. `None` for a glyph without an outline.
-    pub fn glyph_outline(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<(Vec<PathSeg>, f32)> {
+    /// `italic` slants it, as browsers do for a font without an italic face.
+    pub fn glyph_outline(
+        &self,
+        face: FaceId,
+        italic: bool,
+        glyph_id: u16,
+        size: f32,
+    ) -> Option<(Vec<PathSeg>, f32)> {
         let face = self.face(face);
-        Some((face.outline_glyph(glyph_id)?, sane_size(size) / face.units_per_em() as f32))
+        let mut outline = face.outline_glyph(glyph_id)?;
+        if italic {
+            for segment in &mut outline {
+                match segment {
+                    PathSeg::MoveTo { x, y } | PathSeg::LineTo { x, y } => *x += *y / 4.0,
+                    PathSeg::QuadTo { x1, y1, x, y } => {
+                        *x1 += *y1 / 4.0;
+                        *x += *y / 4.0;
+                    }
+                    PathSeg::Close => {}
+                }
+            }
+        }
+        Some((outline, sane_size(size) / face.units_per_em() as f32))
     }
 
-    pub fn rasterize_indexed_glyph(&self, face: FaceId, glyph_id: u16, size: f32) -> GlyphBitmap {
+    pub fn rasterize_indexed_glyph(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> GlyphBitmap {
+        let segments = self.glyph_outline(face, italic, glyph_id, size).map(|(segments, _)| segments);
         let face = self.face(face);
         let mut outline = Outline::new(face.units_per_em());
-        for segment in face.outline_glyph(glyph_id).unwrap_or_default() {
+        for segment in segments.unwrap_or_default() {
             match segment {
                 PathSeg::MoveTo { x, y } => outline.move_to(x, y),
                 PathSeg::LineTo { x, y } => outline.line_to(x, y),
@@ -185,6 +271,17 @@ impl FontDb {
         }
         starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0))
     }
+}
+
+fn parse(data: Option<Vec<u8>>) -> Result<Option<Face>, FaceError> {
+    match data {
+        Some(data) => Ok(Some(Face::parse(data)?)),
+        None => Ok(None),
+    }
+}
+
+fn is_private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}')
 }
 
 /// Characters that are not drawn. Follows rustybuzz 0.20.1 src/hb/unicode.rs (MIT, Copyright (c)
@@ -217,16 +314,30 @@ mod tests {
         FontDb::from_bytes(read(DEFAULT_REGULAR_PATH), Some(read(DEFAULT_BOLD_PATH))).expect("two sound faces")
     }
 
+    /// With the monospace faces.
+    fn all() -> FontDb {
+        let read = |path: &str| std::fs::read(path).expect("the DejaVu fonts are installed");
+        db().with_mono(read(DEFAULT_MONO_PATH), Some(read(DEFAULT_MONO_BOLD_PATH))).expect("two sound faces")
+    }
+
+    fn mono(weight: u16) -> FontSpec {
+        FontSpec { mono: true, ..font(weight, 16.0) }
+    }
+
+    fn font(weight: u16, size: f32) -> FontSpec {
+        FontSpec { mono: false, weight, italic: false, size, letter_spacing: 0.0 }
+    }
+
     fn glyph(f: &FontDb, c: char) -> u16 {
-        f.shape(c.encode_utf8(&mut [0; 4]), 400, 16.0)[0].glyph_id
+        f.shape(c.encode_utf8(&mut [0; 4]), &font(400, 16.0))[0].glyph_id
     }
 
     #[test]
     fn advance_monotonic_and_empty_zero() {
         let f = db();
-        assert_eq!(f.advance_width("", 400, 16.0), 0.0);
-        let short = f.advance_width("Hi", 400, 16.0);
-        let long = f.advance_width("Hello world", 400, 16.0);
+        assert_eq!(f.advance_width("", &font(400, 16.0)), 0.0);
+        let short = f.advance_width("Hi", &font(400, 16.0));
+        let long = f.advance_width("Hello world", &font(400, 16.0));
         assert!(long > short);
         assert!(short > 0.0);
     }
@@ -234,32 +345,129 @@ mod tests {
     #[test]
     fn advance_scales_with_size() {
         let f = db();
-        assert!(f.advance_width("Mmm", 400, 20.0) > f.advance_width("Mmm", 400, 10.0));
+        assert!(f.advance_width("Mmm", &font(400, 20.0)) > f.advance_width("Mmm", &font(400, 10.0)));
     }
 
     #[test]
     fn bold_differs_from_regular() {
         let f = db();
-        let bold = f.advance_width("Mmm", 700, 16.0);
+        let bold = f.advance_width("Mmm", &font(700, 16.0));
         assert!(bold > 0.0);
-        assert_ne!(f.advance_width("Mmm", 400, 16.0), bold);
+        assert_ne!(f.advance_width("Mmm", &font(400, 16.0)), bold);
     }
 
     #[test]
     fn face_selection_boundary() {
         let f = db();
-        assert_eq!((f.face_for(599), f.face_for(600)), (FaceId::Regular, FaceId::Bold));
-        assert_eq!(f.advance_width("g", 600, 16.0), f.advance_width("g", 700, 16.0));
-        assert_eq!(f.advance_width("g", 599, 16.0), f.advance_width("g", 400, 16.0));
+        assert_eq!((f.face_for(&font(599, 16.0)), f.face_for(&font(600, 16.0))), (FaceId::Regular, FaceId::Bold));
+        assert_eq!(f.advance_width("g", &font(600, 16.0)), f.advance_width("g", &font(700, 16.0)));
+        assert_eq!(f.advance_width("g", &font(599, 16.0)), f.advance_width("g", &font(400, 16.0)));
     }
 
     #[test]
     fn without_a_bold_face_every_weight_is_regular() {
         let f = FontDb::from_bytes(std::fs::read(DEFAULT_REGULAR_PATH).unwrap(), None).unwrap();
-        assert_eq!(f.face_for(700), FaceId::Regular);
-        assert_eq!(f.shape("To", 700, 16.0), f.shape("To", 400, 16.0));
+        assert_eq!(f.face_for(&font(700, 16.0)), FaceId::Regular);
+        assert_eq!(f.shape("To", &font(700, 16.0)), f.shape("To", &font(400, 16.0)));
         let g = glyph(&f, 'x');
-        assert_eq!(f.rasterize_indexed_glyph(FaceId::Bold, g, 16.0), f.rasterize_indexed_glyph(FaceId::Regular, g, 16.0));
+        let mask = |face| f.rasterize_indexed_glyph(face, false, g, 16.0);
+        assert_eq!(mask(FaceId::Bold), mask(FaceId::Regular));
+    }
+
+    #[test]
+    fn four_faces_and_their_metrics() {
+        let f = all();
+        for (font, face) in [
+            (font(400, 16.0), FaceId::Regular),
+            (font(700, 16.0), FaceId::Bold),
+            (mono(599), FaceId::Mono),
+            (mono(600), FaceId::MonoBold),
+        ] {
+            assert_eq!(f.face_for(&font), face);
+            assert_eq!(f.line_metrics(&font), FontMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0 }, "{face:?}");
+            assert_eq!(f.x_height(&font), 8.75, "{face:?}");
+        }
+        // As wide in both weights, and slanted.
+        for font in [mono(400), mono(700), FontSpec { italic: true, ..mono(400) }] {
+            assert_eq!(f.advance_width("office AV", &font), 9.0 * 1233.0 / 128.0);
+        }
+    }
+
+    #[test]
+    fn a_missing_monospace_face_is_replaced() {
+        let (f, read) = (db(), |path: &str| std::fs::read(path).unwrap());
+        assert_eq!([400, 700].map(|w| f.face_for(&mono(w))), [FaceId::Regular, FaceId::Bold]);
+        assert_eq!(f.shape("To", &mono(400)), f.shape("To", &font(400, 16.0)));
+        let without_bold = f.with_mono(read(DEFAULT_MONO_PATH), None).unwrap();
+        assert_eq!(without_bold.face_for(&mono(700)), FaceId::Mono);
+        assert!(without_bold.with_mono(vec![0; 9], None).is_err());
+    }
+
+    #[test]
+    fn the_first_known_family_counts() {
+        let is_mono = |names: &str| is_mono(&names.split(',').map(str::to_string).collect::<Vec<_>>());
+        for names in ["monospace", "MonoSpace", "Foo,Consolas,sans-serif", "SFMono-Regular,Menlo", "Courier New"] {
+            assert!(is_mono(names), "{names}");
+        }
+        for names in ["", "Foo", "DejaVu Sans,monospace", "Foo,serif,monospace", "Arial,Courier", "monospaced"] {
+            assert!(!is_mono(names), "{names}");
+        }
+        assert!(!is_mono(&format!("{}monospace", "x,".repeat(100_000))));
+    }
+
+    #[test]
+    fn letter_spacing_is_after_each_letter() {
+        let f = all();
+        let spaced = |text: &str, letter_spacing: f32| {
+            f.advance_width(text, &FontSpec { letter_spacing, ..font(400, 16.0) })
+        };
+        // In font units: no ligature, but kerning.
+        assert_eq!(spaced("fi", 3.0), (721.0 + 569.0) / 128.0 + 6.0);
+        assert_eq!(spaced("ffi", 0.0), f.advance_width("\u{fb03}", &font(400, 16.0)));
+        assert_eq!(spaced("To", -2.0), (903.0 + 1253.0) / 128.0 - 4.0);
+        assert_eq!(spaced("a b", 1.0), spaced("a b", 0.0) + 3.0);
+        // What has no width has no space either.
+        assert_eq!(spaced("a\u{ad}\u{200b}b", 3.0), spaced("ab", 3.0));
+        assert_eq!(spaced("e\u{301}", 3.0), spaced("e", 3.0));
+        assert_eq!(spaced("\u{200d}", 3.0), 0.0);
+        // As measured in Chrome: just above 6083/64, from which this would be with all of 0.3.
+        assert_eq!((spaced("aaaaaaaaaa", -0.3) * 64.0).ceil(), 6084.0);
+        assert!(spaced(&"a".repeat(1000), 1e9).is_finite());
+    }
+
+    #[test]
+    fn unknown_private_characters_are_nothing() {
+        let f = db();
+        let width = |text: &str| f.advance_width(text, &font(400, 16.0));
+        assert_eq!((width("\u{e000}\u{f015}"), width("a\u{f015}b")), (0.0, width("ab")));
+        let g = f.shape("\u{f015}", &font(400, 16.0))[0];
+        assert_eq!(f.glyph_outline(g.face, false, g.glyph_id, 16.0), None);
+        // This one is in the font. The next is not private.
+        assert!(width("\u{f6c5}") > 0.0 && width("\u{f900}") > 0.0);
+    }
+
+    #[test]
+    fn italic_outlines_lean_to_the_right() {
+        let f = all();
+        let l = glyph(&f, 'l');
+        for face in [FaceId::Regular, FaceId::Bold, FaceId::Mono, FaceId::MonoBold] {
+            let [left, bottom, right, top] = f.glyph_box(face, false, l, 32.0).unwrap();
+            // The foot stays where it is.
+            if bottom == 0.0 {
+                let slanted = f.glyph_box(face, true, l, 32.0).unwrap();
+                assert!(slanted[2] > right && slanted[2] <= right + top / 4.0, "{face:?}: {slanted:?}");
+                assert_eq!([slanted[1], slanted[3]], [bottom, top]);
+                assert!(slanted[0] >= left);
+            }
+        }
+        let [left, _, right, top] = f.glyph_box(FaceId::Regular, false, l, 32.0).unwrap();
+        assert_eq!(f.glyph_box(FaceId::Regular, true, l, 32.0), Some([left, 0.0, right + top / 4.0, top]));
+        // The curves are slanted, too.
+        let g = glyph(&f, 'g');
+        let upright = f.rasterize_indexed_glyph(FaceId::Regular, false, g, 32.0);
+        let slanted = f.rasterize_indexed_glyph(FaceId::Regular, true, g, 32.0);
+        assert!(slanted.width > upright.width + 2, "{} {}", slanted.width, upright.width);
+        assert_eq!((slanted.top, slanted.height, slanted.advance), (upright.top, upright.height, upright.advance));
     }
 
     #[test]
@@ -267,33 +475,33 @@ mod tests {
         let f = db();
         let g = glyph(&f, 'l');
         for face in [FaceId::Regular, FaceId::Bold] {
-            let (outline, scale) = f.glyph_outline(face, g, 32.0).unwrap();
+            let (outline, scale) = f.glyph_outline(face, false, g, 32.0).unwrap();
             let Some(PathSeg::MoveTo { x, .. }) = outline.first() else { panic!("{outline:?}") };
             // The stem is a box.
-            let [left, _, right, _] = f.glyph_box(face, g, 32.0).unwrap();
+            let [left, _, right, _] = f.glyph_box(face, false, g, 32.0).unwrap();
             assert_eq!(scale, 32.0 / 2048.0);
             assert!([left, right].contains(&(x * scale)), "{x}");
         }
-        assert_eq!(f.glyph_outline(FaceId::Regular, glyph(&f, ' '), 32.0), None);
-        assert_eq!(f.glyph_outline(FaceId::Regular, g, f32::NAN).unwrap().1, 0.0);
+        assert_eq!(f.glyph_outline(FaceId::Regular, false, glyph(&f, ' '), 32.0), None);
+        assert_eq!(f.glyph_outline(FaceId::Regular, false, g, f32::NAN).unwrap().1, 0.0);
     }
 
     #[test]
     fn line_metrics_are_whole_pixels() {
         let f = db();
         for weight in [400, 700] {
-            assert_eq!(f.line_metrics(weight, 16.0), FontMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0 });
-            assert_eq!(f.line_metrics(weight, 28.0), FontMetrics { ascent: 26.0, descent: 7.0, line_gap: 0.0 });
+            assert_eq!(f.line_metrics(&font(weight, 16.0)), FontMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0 });
+            assert_eq!(f.line_metrics(&font(weight, 28.0)), FontMetrics { ascent: 26.0, descent: 7.0, line_gap: 0.0 });
         }
     }
 
     #[test]
     fn rasterize_glyph_has_coverage() {
         let f = db();
-        let g = f.rasterize_indexed_glyph(FaceId::Regular, glyph(&f, 'x'), 24.0);
+        let g = f.rasterize_indexed_glyph(FaceId::Regular, false, glyph(&f, 'x'), 24.0);
         assert!(g.width > 0 && g.height > 0);
         assert!(g.coverage.iter().any(|&c| c > 0));
-        assert_eq!(g.advance, f.advance_width("x", 400, 24.0));
+        assert_eq!(g.advance, f.advance_width("x", &font(400, 24.0)));
     }
 
     #[test]
@@ -301,9 +509,10 @@ mod tests {
         let f = db();
         let all = (0..f.regular.number_of_glyphs()).map(|id| (id, 16.0));
         // The curves of this one leave the box of the points on them by several px.
-        for (id, size) in all.chain([(glyph(&f, '\u{2d1e}'), 400.0)]) {
-            let g = f.rasterize_indexed_glyph(FaceId::Regular, id, size);
-            let Some([left, bottom, right, top]) = f.glyph_box(FaceId::Regular, id, size) else {
+        let all = all.chain([(glyph(&f, '\u{2d1e}'), 400.0)]);
+        for (id, size, italic) in all.flat_map(|(id, size)| [(id, size, false), (id, size, true)]) {
+            let g = f.rasterize_indexed_glyph(FaceId::Regular, italic, id, size);
+            let Some([left, bottom, right, top]) = f.glyph_box(FaceId::Regular, italic, id, size) else {
                 assert_eq!(g.width, 0, "glyph {id}");
                 continue;
             };
@@ -311,14 +520,14 @@ mod tests {
             assert!(left.floor() <= g.left as f32 && end.0 as f32 <= right.floor() + 1.0, "glyph {id}");
             assert!(bottom.floor() <= end.1 as f32 && g.top as f32 <= top.floor() + 1.0, "glyph {id}");
         }
-        assert_eq!(f.glyph_box(FaceId::Regular, glyph(&f, ' '), 16.0), None);
-        assert_eq!(f.glyph_box(FaceId::Regular, glyph(&f, 'l'), 0.0), Some([0.0; 4]));
+        assert_eq!(f.glyph_box(FaceId::Regular, false, glyph(&f, ' '), 16.0), None);
+        assert_eq!(f.glyph_box(FaceId::Regular, false, glyph(&f, 'l'), 0.0), Some([0.0; 4]));
     }
 
     #[test]
     fn rasterize_space_is_empty_but_advances() {
         let f = db();
-        let g = f.rasterize_indexed_glyph(FaceId::Regular, glyph(&f, ' '), 24.0);
+        let g = f.rasterize_indexed_glyph(FaceId::Regular, false, glyph(&f, ' '), 24.0);
         assert_eq!(g.width, 0);
         assert!(g.advance > 0.0);
     }
@@ -328,8 +537,8 @@ mod tests {
         let f = db();
         for size in [10.0, 16.0, 32.0] {
             for text in ["", " ", "Hi", "AVA Wave", "a b c", "Hello, world!"] {
-                let sum: f32 = f.shape(text, 400, size).iter().map(|g| g.x_advance).sum();
-                assert_eq!(f.advance_width(text, 400, size), sum, "{text:?} at {size}");
+                let sum: f32 = f.shape(text, &font(400, size)).iter().map(|g| g.x_advance).sum();
+                assert_eq!(f.advance_width(text, &font(400, size)), sum, "{text:?} at {size}");
             }
         }
     }
@@ -338,18 +547,18 @@ mod tests {
     fn kerning_narrows() {
         let f = db();
         for text in ["AVAW", "To", "Wave", "Vo"] {
-            let naive: f32 = text.chars().map(|c| f.advance_width(c.encode_utf8(&mut [0; 4]), 400, 32.0)).sum();
-            assert!(f.advance_width(text, 400, 32.0) < naive - 1e-3, "{text:?}");
+            let naive: f32 = text.chars().map(|c| f.advance_width(c.encode_utf8(&mut [0; 4]), &font(400, 32.0))).sum();
+            assert!(f.advance_width(text, &font(400, 32.0)) < naive - 1e-3, "{text:?}");
         }
         // Font units as rustybuzz 0.20 gives them.
-        let advances: Vec<f32> = f.shape("To", 400, 32.0).iter().map(|g| g.x_advance).collect();
+        let advances: Vec<f32> = f.shape("To", &font(400, 32.0)).iter().map(|g| g.x_advance).collect();
         assert_eq!(advances, [903.0 * (32.0 / 2048.0), 1253.0 * (32.0 / 2048.0)]);
     }
 
     #[test]
     fn a_ligature_keeps_the_cluster_of_its_first_letter() {
         let f = db();
-        let clusters = |text: &str| f.shape(text, 400, 16.0).iter().map(|g| g.cluster).collect::<Vec<_>>();
+        let clusters = |text: &str| f.shape(text, &font(400, 16.0)).iter().map(|g| g.cluster).collect::<Vec<_>>();
         assert_eq!(clusters("\u{e9}fin"), [0, 2, 4]);
         assert_eq!(clusters("\u{e9}tin"), [0, 2, 3, 4]);
     }
@@ -359,7 +568,7 @@ mod tests {
     fn default_ignorables_are_spaces_without_an_advance() {
         let f = db();
         let shape = |text: &str| -> Vec<(u16, f32)> {
-            f.shape(text, 400, 2048.0).iter().map(|g| (g.glyph_id, g.x_advance)).collect()
+            f.shape(text, &font(400, 2048.0)).iter().map(|g| (g.glyph_id, g.x_advance)).collect()
         };
         let (space, fi) = (glyph(&f, ' '), glyph(&f, '\u{fb01}'));
         for c in ['\u{ad}', '\u{34f}', '\u{61c}', '\u{180e}', '\u{200b}', '\u{200d}', '\u{fe0f}', '\u{feff}', '\u{e0100}'] {
@@ -373,14 +582,15 @@ mod tests {
         }
         // The Hangul fillers are drawn.
         assert_ne!(shape("\u{3164}"), [(space, 0.0)]);
-        assert_eq!(f.advance_width("soft\u{ad}hyphen", 400, 16.0), f.advance_width("softhyphen", 400, 16.0));
-        let clusters: Vec<usize> = f.shape("\u{ad}a\u{ad}\u{200c}b\u{ad}", 400, 16.0).iter().map(|g| g.cluster).collect();
+        let font = font(400, 16.0);
+        assert_eq!(f.advance_width("soft\u{ad}hyphen", &font), f.advance_width("softhyphen", &font));
+        let clusters: Vec<usize> = f.shape("\u{ad}a\u{ad}\u{200c}b\u{ad}", &font).iter().map(|g| g.cluster).collect();
         assert_eq!(clusters, [0, 2, 3, 5, 8, 9]);
     }
 
     #[test]
     fn a_missing_character_is_glyph_0() {
-        let shaped = db().shape("a\u{4e00}", 400, 16.0);
+        let shaped = db().shape("a\u{4e00}", &font(400, 16.0));
         assert_ne!(shaped[0].glyph_id, 0);
         assert_eq!(shaped[1].glyph_id, 0);
     }
@@ -390,25 +600,26 @@ mod tests {
         let f = db();
         let x = glyph(&f, 'x');
         for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -1.0, 0.0, 1e9] {
-            let advance = f.advance_width("Hello", 400, size);
+            let advance = f.advance_width("Hello", &font(400, size));
             assert!(advance.is_finite() && advance >= 0.0, "{size}");
-            let m = f.line_metrics(400, size);
+            let m = f.line_metrics(&font(400, size));
             assert!(m.ascent.is_finite() && m.ascent >= 0.0, "{size}");
             assert!(m.descent.is_finite() && m.descent >= 0.0, "{size}");
-            let g = f.rasterize_indexed_glyph(FaceId::Regular, x, size);
+            let g = f.rasterize_indexed_glyph(FaceId::Regular, false, x, size);
             assert_eq!(g.width * g.height, g.coverage.len(), "{size}");
         }
-        assert_eq!(f.advance_width("Hello", 400, 1e9), f.advance_width("Hello", 400, MAX_FONT_PX));
+        assert_eq!(f.advance_width("Hello", &font(400, 1e9)), f.advance_width("Hello", &font(400, MAX_FONT_PX)));
     }
 
-    /// The FNV-1a hash of every glyph of both faces, from starfish-rs's own `glyph.rs` fed by ttf-parser 0.25.1.
+    /// The FNV-1a hash of every glyph of the regular and bold faces, from starfish-rs's own `glyph.rs` fed by
+    /// ttf-parser 0.25.1. Those of the others and of slanted ones are ours, so that both compilers give the same.
     #[test]
     fn every_mask_is_that_of_starfish_rs() {
-        let f = db();
-        let hash = |face: FaceId, size: f32| {
+        let f = all();
+        let hash_of = |face: FaceId, italic: bool, size: f32| {
             let mut h = 0xcbf29ce484222325u64;
             for id in 0..f.face(face).number_of_glyphs() {
-                let g = f.rasterize_indexed_glyph(face, id, size);
+                let g = f.rasterize_indexed_glyph(face, italic, id, size);
                 let numbers = [g.width as u32, g.height as u32, g.left as u32, g.top as u32, g.advance.to_bits()];
                 for b in numbers.iter().flat_map(|n| n.to_be_bytes()).chain(g.coverage.iter().copied()) {
                     h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -416,11 +627,15 @@ mod tests {
             }
             h
         };
+        let hash = |face: FaceId, size: f32| hash_of(face, false, size);
         assert_eq!(hash(FaceId::Regular, 13.0), 0x0f0943dcff8999bd);
         assert_eq!(hash(FaceId::Regular, 16.0), 0xd8a78561ae6aea95);
         assert_eq!(hash(FaceId::Regular, 28.0), 0x323f3397018d519f);
         assert_eq!(hash(FaceId::Regular, 32.0), 0x24cc770641e66c89);
         assert_eq!(hash(FaceId::Bold, 16.0), 0x116382a1ac28b7e4);
         assert_eq!(hash(FaceId::Bold, 28.0), 0x8541cd077a78703d);
+        assert_eq!([hash(FaceId::Mono, 16.0), hash(FaceId::MonoBold, 16.0)], [0x963dd86702ce016a, 0x1934c24dacd95aff]);
+        assert_eq!(hash_of(FaceId::Regular, true, 16.0), 0x0e32701a1dc95bf5);
+        assert_eq!(hash_of(FaceId::MonoBold, true, 16.0), 0xead9ba9b82716bf1);
     }
 }
