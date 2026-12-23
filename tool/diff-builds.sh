@@ -49,5 +49,5 @@ while read -r html width; do
   done
   compare png "$page" render "$html" --width "$width" -o "$out/@/$page.png"
 done < <(printf '%s 800\n' docs/examples/demo.html tests/fixtures/*.html
-  awk '!/^#/ && $1 != "demo" { print $2, $3 }' tool/m2-pages.txt)
+  awk '!/^#/ && $1 != "demo" { print $2, $3 }' tool/m2-pages.txt tool/m2b-pages.txt)
 exit $failed

@@ -1,15 +1,20 @@
 #!/bin/bash
 # tool/gate-m2.sh [NAME..]
-# Draws pages of m2-pages.txt (default: all) and checks each picture against its golden, by the criterion in that file,
+# Draws pages of m2-pages.txt and m2b-pages.txt (default: all) and checks each picture against its golden, by its criterion there,
 # and each display list against its vector, and for a page with `cut` also whether it is near starfish-rs's. A page
 # passes with all of them, each within $TEST_SECONDS (60).
 # It builds with cargo, or takes the program $STARFISH. What failed is left in out/gate-m2: NAME.png, NAME.ppm (the
 # differing pixels in red) and NAME-display.txt.
-# Exit code: 0 all pass, 1 some fail, 2 bad arguments or no page to draw.
+# A page with wait:PACKAGE is told as WAIT, with what is wrong, and not counted. It fails if the page passes, as the word
+# has to go then, and with an `error:`, which no package makes right: a crash, or a file or criterion that is wrong. Named
+# as an argument, it is judged as any other.
+# Exit code: 0 all pass, 1 some fail, 2 bad arguments, or no list or no page in them.
 set -euo pipefail
 [[ ${1:-} != -* ]] || { sed -n '2s/^# /usage: /p' "$0" >&2; exit 2; }
 [ -z "${STARFISH:-}" ] || STARFISH=$(realpath -e "$STARFISH")
 cd "$(dirname "$(realpath "$0")")/.."
+pages=$(cat tool/m2-pages.txt tool/m2b-pages.txt) || exit 2
+pages=$(grep -v '^#' <<< "$pages") || true
 
 if [ -z "${STARFISH:-}" ]; then
   cargo build --quiet --release -p starfish_cli
@@ -20,32 +25,45 @@ out=out/gate-m2
 rm -rf "$out"
 mkdir -p "$out"
 
-# run ARGUMENT..: the program, with its output in $out/stdout. Prints why it fails.
+# run ARGUMENT..: the program, with its output in $out/stdout. Prints why it fails: exit code 1 is what it does not know yet.
 run() {
   local code=0
   timeout "${TEST_SECONDS:-60}" "$STARFISH" "$@" > "$out/stdout" 2> "$out/log" || code=$?
   case $code in
     0) return 0 ;;
-    124) echo "  $1: it took more than ${TEST_SECONDS:-60} seconds" ;;
-    *) echo "  $1: exit $code: $(tail -n 1 "$out/log")" ;;
+    124) echo "  error: $1: it took more than ${TEST_SECONDS:-60} seconds" ;;
+    1) echo "  $1: exit 1: $(head -n 1 "$out/log")" ;;
+    *) echo "  error: $1: exit $code: $(head -n 1 "$out/log")" ;;
   esac
   return 1
 }
 
 # check NAME HTML WIDTH FROM [CRITERION..]: prints why it fails.
 check() {
-  local name=$1 html=$2 width=$3 from=$4 golden=tests/golden/m2/$1.png vector=tests/vectors/m2/$1-display.txt code=0
+  local name=$1 html=$2 width=$3 from=$4 golden=tests/golden/m2/$1.png vector=tests/vectors/m2/$1-display.txt code=0 more=()
   shift 4
+  [[ ${1:-} != wait:* ]] || shift
+  [[ $html != */m2b/* ]] || golden=tests/golden/m2b/$name.png
   # M1's page has its files where M1 put them.
   [ "$name" != demo ] || golden=tests/golden/demo.png vector=tests/vectors/demo-display.txt
-  [ "$from" != chrome ] || vector=
-  [ -s "$golden" ] || { echo "  there is no $golden"; return 0; }
-  [ -z "$vector" ] || [ -s "$vector" ] || { echo "  there is no $vector"; return 0; }
+  [[ $from != @(chrome|picture) ]] || vector=
+  [ -s "$html" ] || { echo "  error: there is no $html"; return 0; }
+  [ -s "$golden" ] || { echo "  error: there is no $golden"; return 0; }
+  [ -z "$vector" ] || [ -s "$vector" ] || { echo "  error: there is no $vector for a page from $from"; return 0; }
 
-  run render "$html" --width "$width" -o "$out/$name.png" || return 0
+  # Its letters are in no face but the last one, which stands in for a font that not every machine has.
+  local dejavu=/usr/share/fonts/truetype/dejavu
+  [ "$name" != fallback ] || more=(--font "$dejavu/DejaVuSansMono.ttf" --font-fallback "$dejavu/DejaVuSans.ttf")
+
+  run render "$html" --width "$width" -o "$out/$name.png" "${more[@]}" || return 0
+  [ -s "$out/$name.png" ] || { echo "  error: render: it wrote no picture"; return 0; }
   # Another size than the golden's leaves no picture of the difference.
   python3 tool/pngdiff.py "$out/$name.png" "$golden" "$@" --write-diff "$out/$name.ppm" > "$out/log" 2>&1 || code=$?
   [ $code = 0 ] || { echo "  picture, by pngdiff.py:"; sed 's/^/    /' "$out/log"; }
+  # Not a wrong picture but one that cannot be read, or a wrong criterion, which another size hides.
+  if [ $code = 2 ] && ! { grep -q 'sizes differ' "$out/log" && python3 tool/pngdiff.py "$golden" "$golden" "$@" > "$out/log" 2>&1; }; then
+    echo "  error: pngdiff.py: $(tail -n 1 "$out/log")"
+  fi
 
   [ "$vector" ] || return 0
   run dump display "$html" --width "$width" || return 0
@@ -64,14 +82,24 @@ check() {
 }
 
 names=("$@")
-[ $# != 0 ] || mapfile -t names < <(awk '!/^#/ && $5 != "skip" { print $1 }' tool/m2-pages.txt)
-[ ${#names[@]} != 0 ] || { echo "error: no page in tool/m2-pages.txt" >&2; exit 2; }
-passed=0
+[ $# != 0 ] || mapfile -t names < <(awk '$5 != "skip" { print $1 }' <<< "$pages")
+[ "$pages" ] || { echo "error: no page in tool/m2-pages.txt and tool/m2b-pages.txt" >&2; exit 2; }
+passed=0 waiting=0
 for name in "${names[@]}"; do
-  line=$(grep "^$name " tool/m2-pages.txt) || { echo "error: no page $name in tool/m2-pages.txt" >&2; exit 2; }
+  line=$(grep "^$name " <<< "$pages") || { echo "error: no page $name in tool/m2-pages.txt and tool/m2b-pages.txt" >&2; exit 2; }
   read -ra page <<< "$line"
   [ "${page[4]:-}" != skip ] || { echo "error: $name has no criterion; it is only for chrome-diff.sh" >&2; exit 2; }
   why=$(check "${page[@]}")
+  if [[ $# = 0 && ${page[4]:-} = wait:* ]]; then
+    if [ -z "$why" ]; then
+      why="  it passes: take ${page[4]} out of tool/m2b-pages.txt"
+    elif ! grep -q '^  error: ' <<< "$why"; then
+      echo "WAIT $name for ${page[4]#wait:}"
+      echo "$why"
+      waiting=$((waiting + 1))
+      continue
+    fi
+  fi
   if [ -z "$why" ]; then
     echo "PASS $name"
     passed=$((passed + 1))
@@ -82,5 +110,5 @@ for name in "${names[@]}"; do
     echo "$why"
   fi
 done
-echo "$passed of ${#names[@]} pages pass"
-[ $passed = ${#names[@]} ]
+echo "$passed of $((${#names[@]} - waiting)) pages pass, $waiting wait"
+[ $((passed + waiting)) = ${#names[@]} ]
