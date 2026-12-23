@@ -580,6 +580,27 @@ fn a_float_in_the_middle_of_a_word_stays_with_it() {
             "aaaaaaaaaa <i><u class=L style=width:90px></u>b</i>",
             &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@90"],
         ),
+        // That space has to be in the same text as the word before it.
+        (
+            "<b>aaaaaaaaaa</b> <i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "<b><i>aaaaaaaaaa</i> </b><i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "aaaaaaaaaa<b></b> <i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "<b>aaaaaaaaaa</b> <i><u class=R style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: R@105,20 b@0"],
+        ),
+        (
+            "<b>aaaaaaaaaa </b><i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@95 L@0,0", "20 20: b@0"],
+        ),
         // One without a height takes no room.
         (
             "aaaaaaaaaa b<u class=L style=height:0></u>bbbbbbb",

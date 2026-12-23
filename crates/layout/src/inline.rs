@@ -486,9 +486,16 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         while let Some(a) = self.run.asides.get(next).filter(|a| a.word == words.start) {
             if a.after_space || !has_space {
                 if matches!(a.what, What::Open { empty: false, .. }) || self.starts_line(next) {
-                    for _ in next..self.after_tight_float(next, space) {
-                        self.meet(next);
-                        next += 1;
+                    // Only a space in the same text as the word before it can be dropped.
+                    let i = words.start;
+                    let same_text = i > 0
+                        && self.run.asides[aside].after_space
+                        && self.run.words[i].space_before == Some(self.run.words[i - 1].style);
+                    if same_text {
+                        for _ in next..self.after_tight_float(next, space) {
+                            self.meet(next);
+                            next += 1;
+                        }
                     }
                     break;
                 }
@@ -520,7 +527,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             } else {
                 self.line.avail
             };
-            if is_break || self.fits(&words, next, self.line.width + space, avail) {
+            if is_break || self.fits(&words, next, space, avail) {
                 break;
             }
             if !is_empty {
@@ -625,9 +632,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         (above, below)
     }
 
-    /// Whether `words`, with the floats among them from the aside `next` on, have room in a line
-    /// `avail` wide from `x` on.
-    fn fits(&self, words: &Range<usize>, mut next: usize, mut x: f32, mut avail: f32) -> bool {
+    /// Whether `words`, with the floats among them from the aside `next` on, have room after
+    /// `space` at the end of the line, `avail` wide.
+    fn fits(&self, words: &Range<usize>, mut next: usize, space: f32, mut avail: f32) -> bool {
+        let mut x = self.line.width;
         words.clone().all(|i| {
             while let Some(a) = self.run.asides.get(next).filter(|a| a.word == i) {
                 if let What::Out(id) = a.what
@@ -639,6 +647,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                     }
                 }
                 next += 1;
+            }
+            if i == words.start {
+                // A float right after the space does not need that.
+                x += space;
             }
             x += self.run.words[i].width;
             x <= avail + FITS
