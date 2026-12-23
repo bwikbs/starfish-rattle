@@ -6,7 +6,9 @@ use std::path::Path;
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, Rect, Viewport, layout};
 use starfish_paint::{Corners, FontMeasurer, ImageStore, PaintCmd, build_display_list};
-use starfish_style::{ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree};
+use starfish_style::{
+    ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree, VerticalAlign,
+};
 
 use crate::{FontDb, image_size, load_images, style_page};
 
@@ -50,12 +52,17 @@ fn dump_styles(doc: &Document, styled: &StyledTree) -> String {
     out
 }
 
+// `custom` is not here: its text can be long, and that of all ancestors is in each element.
 fn style_fields(s: &ComputedStyle) -> String {
     let families: Vec<String> = s.font_family.iter().map(|f| text(f)).collect();
     let line_height = match s.line_height {
         LineHeight::Normal => "normal".to_string(),
         LineHeight::Number(n) => format!("{}em", bits(n)),
         LineHeight::Px(px) => format!("{}px", bits(px)),
+    };
+    let vertical_align = match s.vertical_align {
+        VerticalAlign::Length(l) => length(l),
+        word => format!("{word:?}"),
     };
     let shadow = s.box_shadow.map(|b| {
         let sizes = [b.offset_x, b.offset_y, b.blur, b.spread].map(bits).join(",");
@@ -82,7 +89,8 @@ fn style_fields(s: &ComputedStyle) -> String {
             "border={}",
             sides([s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width].map(bits))
         ),
-        format!("border-style={:?} border-color={}", s.border_style, color(s.border_color)),
+        format!("border-style={}", sides(s.border_style.map(|line| format!("{line:?}")))),
+        format!("border-color={}", sides(s.border_color.map(color))),
         format!("color={} background-color={}", color(s.color), color(s.background_color)),
         format!("background-image={}", s.background_image.as_deref().map_or("none".to_string(), gradient)),
         format!("border-radius={}", sides(s.border_radius.map(length))),
@@ -92,6 +100,13 @@ fn style_fields(s: &ComputedStyle) -> String {
         format!("text-decoration-line={:?}", s.text_decoration_line),
         format!("decorations={}", decorations.map_or("none".to_string(), |all| all.join(","))),
         format!("list-style-type={:?}", s.list_style_type),
+        format!("italic={} visible={} white-space={:?}", s.italic, s.visible, s.white_space),
+        format!("text-transform={:?} word-break={:?}", s.text_transform, s.word_break),
+        format!("overflow-wrap={:?} letter-spacing={}", s.overflow_wrap, bits(s.letter_spacing)),
+        format!("text-indent={} vertical-align={vertical_align}", length(s.text_indent)),
+        format!("z-index={} overflow={:?}", s.z_index.map_or("auto".to_string(), |z| z.to_string()), s.overflow),
+        format!("table-fixed={} border-collapse={}", s.table_fixed, s.border_collapse),
+        format!("border-spacing={}", s.border_spacing.map(bits).join(",")),
     ]
     .join(" ")
 }
@@ -141,6 +156,7 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
                         None => "-".to_string(),
                         // Here 1 is all of the line.
                         Some(Length::Percent(v)) => length(Length::Percent(v / 100.0)),
+                        Some(Length::Calc { percent, px }) => length(Length::Calc { percent: percent / 100.0, px }),
                         Some(l) => length(l),
                     };
                     line.push_str(&format!(" {} {place}", color(stop.color)));
@@ -180,6 +196,7 @@ fn length(l: Length) -> String {
     match l {
         Length::Px(v) => format!("{}px", bits(v)),
         Length::Percent(v) => format!("{}%", bits(v)),
+        Length::Calc { percent, px } => format!("{}%+{}px", bits(percent), bits(px)),
         Length::Auto => "auto".to_string(),
     }
 }
@@ -268,6 +285,21 @@ mod tests {
         ] {
             assert!(p.contains(field), "{field}: {p}");
         }
+        let mut s = ComputedStyle::initial();
+        (s.italic, s.z_index, s.border_spacing) = (true, Some(-1), [1.0, 2.0]);
+        s.vertical_align = VerticalAlign::Length(Length::Calc { percent: 1.0, px: 2.0 });
+        s.border_color[1] = Rgba { r: 1, g: 2, b: 3, a: 4 };
+        let fields = style_fields(&s);
+        for field in [
+            "border-style=None,None,None,None border-color=000000ff,01020304,000000ff,000000ff",
+            "italic=true visible=true white-space=Normal text-transform=None word-break=Normal",
+            "overflow-wrap=Normal letter-spacing=00000000",
+            "text-indent=00000000px vertical-align=3f800000%+40000000px z-index=-1 overflow=Visible",
+            "table-fixed=false border-collapse=false border-spacing=3f800000,40000000",
+        ] {
+            assert!(fields.contains(field), "{field}: {fields}");
+        }
+        assert!(style_fields(&ComputedStyle::initial()).contains("vertical-align=Baseline z-index=auto"));
         let stop = |pos| starfish_style::GradientStop { color: Rgba { r: 1, g: 2, b: 3, a: 4 }, pos };
         let line = GradientLine::Corner { right: true, bottom: false };
         let g = LinearGradient { line, stops: vec![stop(None), stop(Some(Length::Px(1.0)))] };
@@ -285,11 +317,44 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_has_the_display_list_of_starfish_rs() {
+    fn the_demo_has_the_display_list_of_its_vector() {
         let vectors = std::fs::read_to_string(VECTORS).unwrap();
         let expected: Vec<&str> = vectors.lines().filter(|l| !l.starts_with('#')).collect();
         let actual = dump_page(DumpStage::Display, &std::fs::read_to_string(DEMO).unwrap());
         assert_eq!(actual.lines().collect::<Vec<&str>>(), expected);
+    }
+
+    /// Chrome has it on one line, too: neither the width nor that of the text is as it is written.
+    #[test]
+    fn a_heading_that_just_fits() {
+        let bold = Some(starfish_font::DEFAULT_BOLD_PATH);
+        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, bold).unwrap();
+        for (width, lines) in [("144.667px", 1), ("144.6px", 2)] {
+            let html = format!("<!doctype html><h3 style='width:{width}'>The more city</h3>");
+            let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &fonts);
+            assert_eq!(boxes.matches("LineBox").count(), lines, "{width}: {boxes}");
+        }
+    }
+
+    /// In 1/64 px, for `line-height` of `normal` and 1.2, as measured in Chrome.
+    #[test]
+    fn lines_of_font_sizes_with_a_fraction() {
+        for (size, want) in [
+            ("19.09px", [1472.0, 1466.0]),
+            ("14.4px", [1024.0, 1106.0]),
+            ("18.72px", [1344.0, 1437.0]),
+            ("15.99px", [1216.0, 1227.0]),
+            ("17.129px", [1280.0, 1315.0]),
+        ] {
+            let heights = ["normal", "1.2"].map(|line_height| {
+                let html = format!("<p style='font-size:{size};line-height:{line_height}'>a");
+                let boxes = dump_page(DumpStage::Layout, &html);
+                let line = boxes.lines().find(|l| l.contains("LineBox")).unwrap();
+                let height = line.split(' ').nth(6).unwrap();
+                f32::from_bits(u32::from_str_radix(height, 16).unwrap()) * 64.0
+            });
+            assert_eq!(heights, want, "{size}");
+        }
     }
 
     #[test]

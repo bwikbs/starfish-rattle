@@ -71,7 +71,7 @@ pub(crate) fn apply_wide_keyword(
         return false;
     };
     // Without a style the parent's width is lost, so it counts as `medium`.
-    let keeps_width = from_parent && parent.border_style != BorderStyle::None;
+    let keeps_width = from_parent && parent.border_style[0] != BorderStyle::None;
     let width = |of_parent: f32| if keeps_width { of_parent } else { MEDIUM };
     // Whether `name` is `prefix`, or the longhand of it for this side.
     let side = |prefix: &str, side: &str| {
@@ -131,7 +131,7 @@ pub(crate) fn apply_wide_keyword(
                 style.border_style = from.border_style;
             }
             if matches!(name, "border" | "border-color") {
-                *border_color = from_parent.then_some(from.border_color);
+                *border_color = from_parent.then_some(from.border_color[0]);
             }
         }
         "border-top-width" => style.border_top_width = width(from.border_top_width),
@@ -256,7 +256,7 @@ pub(crate) fn apply_declaration(
         }
         // shortcut: one style and one color for all sides, so a declaration with a value per side is
         // ignored; upgrade when `ComputedStyle` has them per side.
-        "border-style" => set(&mut style.border_style, single(comps, line_style)),
+        "border-style" => set(&mut style.border_style, single(comps, line_style).map(|line| [line; 4])),
         "border-color" => {
             if single(comps, is_current_color).is_some() {
                 *border_color = None;
@@ -278,7 +278,7 @@ pub(crate) fn apply_declaration(
             match size? {
                 Length::Px(px) => Some(px),
                 Length::Percent(pct) => Some(in_range(ctx.parent_font_size * pct / 100.0)),
-                Length::Auto => None,
+                Length::Auto | Length::Calc { .. } => None,
             }
         })),
         "font-weight" => set(&mut style.font_weight, font_weight_of(comps).map(FontWeight)),
@@ -640,7 +640,7 @@ fn line_height_of(c: &Component, em: f32, rem: f32) -> Option<LineHeight> {
         _ => match length_pct(c, em, rem)? {
             Length::Px(px) => Some(LineHeight::Px(px)),
             Length::Percent(pct) => Some(LineHeight::Px(in_range(em * pct / 100.0))),
-            Length::Auto => None,
+            Length::Auto | Length::Calc { .. } => None,
         },
     }
 }
@@ -814,6 +814,6 @@ fn apply_border_shorthand(
     style.border_right_width = width;
     style.border_bottom_width = width;
     style.border_left_width = width;
-    style.border_style = line.unwrap_or(BorderStyle::None);
+    style.border_style = [line.unwrap_or(BorderStyle::None); 4];
     *border_color = color.flatten();
 }

@@ -1,4 +1,5 @@
-//! The demo page against what starfish-rs lays out: `tests/vectors/demo-layout.txt`.
+//! The demo page against `tests/vectors/demo-layout.txt`, and that against what starfish-rs lays out, which
+//! does not cut lengths to 1/64 px.
 
 use starfish_css::parse_stylesheet;
 use starfish_html::parse;
@@ -34,6 +35,7 @@ impl TextMeasurer for Recorded {
             ascent,
             descent,
             line_gap: 0.0,
+            x_height: 0.0,
         }
     }
 }
@@ -44,7 +46,7 @@ fn unhex(s: &str) -> String {
 }
 
 #[test]
-fn demo_boxes_equal_the_reference_to_the_bit() {
+fn demo_boxes_equal_the_vector_to_the_bit() {
     let vector = read("vectors/demo-layout.txt");
     let want: Vec<&str> = vector
         .lines()
@@ -93,4 +95,19 @@ fn demo_boxes_equal_the_reference_to_the_bit() {
         stack.extend(b.children.iter().rev().map(|c| (*c, depth + 1)));
     }
     assert_eq!(got, want);
+}
+
+#[test]
+fn demo_boxes_are_near_the_reference() {
+    let [ours, reference] = ["vectors/demo-layout.txt", "vectors/demo-layout-ref.txt"].map(read);
+    assert_eq!(ours.lines().count(), reference.lines().count());
+    let lines = ours.lines().zip(reference.lines());
+    for (a, b) in lines.filter(|l| l.0.starts_with("B ")) {
+        let [a, b] = [a, b].map(|l: &str| l.split(' ').collect::<Vec<&str>>());
+        for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+            let number = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+            let near = (3..7).contains(&i) && (number(a) - number(b)).abs() <= 1.0 / 16.0;
+            assert!(a == b || near, "{a} {b}");
+        }
+    }
 }

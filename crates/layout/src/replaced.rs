@@ -3,7 +3,12 @@
 
 use starfish_style::ComputedStyle;
 
-use crate::sizes::{edges, height_limits, width_limits};
+use crate::sizes::{cut, edges, height_limits, width_limits};
+
+/// The other side of an image one side of which is `v` long, and `from` by nature.
+pub(crate) fn other_side(v: f32, from: f32, to: f32) -> f32 {
+    cut(v * to / from)
+}
 
 /// The content size of an `<img>` (CSS 2.1 §10.3.2, §10.4, §10.6.2). Limits keep the ratio, if it
 /// has one. A broken image has no `natural` size: no ratio, 0 × 0. Without a `cb_width` its
@@ -20,21 +25,24 @@ pub(crate) fn replaced_size(
     let widths = width_limits(style, cb_width, pb_h);
     let heights = height_limits(style, cb_height, pb_v);
     let (natural_w, natural_h) = natural.unwrap_or((0.0, 0.0));
-    let ratio = Some(natural_w / natural_h).filter(|_| natural_w > 0.0 && natural_h > 0.0);
+    let has_ratio = natural_w > 0.0 && natural_h > 0.0;
+    // The other side for this height, and for this width.
+    let across = |h: f32| other_side(h, natural_h, natural_w);
+    let down = |w: f32| other_side(w, natural_w, natural_h);
 
     let width = widths.size.map(|w| widths.clamp(w));
     let height = heights.size.map(|h| heights.clamp(h));
-    match (width, height, ratio) {
+    match (width, height, has_ratio) {
         (Some(w), Some(h), _) => (w, h),
-        (Some(w), None, Some(r)) => (w, heights.clamp(w / r)),
-        (None, Some(h), Some(r)) => (widths.clamp(h * r), h),
-        (None, None, Some(r)) => {
+        (Some(w), None, true) => (w, heights.clamp(down(w))),
+        (None, Some(h), true) => (widths.clamp(across(h)), h),
+        (None, None, true) => {
             // Both limits at the ratio, as far as they allow.
-            let most = natural_w.min(widths.max).min(heights.max * r);
-            let w = most.max(widths.min).max(heights.min * r);
-            (widths.clamp(w), heights.clamp(w / r))
+            let most = natural_w.min(widths.max).min(across(heights.max));
+            let w = most.max(widths.min).max(across(heights.min));
+            (widths.clamp(w), heights.clamp(down(w)))
         }
-        (_, _, None) => (
+        (_, _, false) => (
             width.unwrap_or(widths.clamp(natural_w)),
             height.unwrap_or(heights.clamp(natural_h)),
         ),
@@ -66,6 +74,18 @@ mod tests {
         [s.width, s.min_width, s.max_width] = w;
         [s.height, s.min_height, s.max_height] = h;
         s
+    }
+
+    #[test]
+    fn the_other_side_is_cut() {
+        // In 1/64 px, as measured in Chrome.
+        for (side, from, to, want) in [
+            (6074.0, 42.0, 19.0, 2747.0),
+            (4280.0, 56.0, 32.0, 2445.0),
+            (1920.0, 3.0, 7.0, 4480.0),
+        ] {
+            assert_eq!(other_side(side / 64.0, from, to), want / 64.0);
+        }
     }
 
     #[test]
