@@ -221,9 +221,14 @@ struct Part<'a> {
 }
 
 /// Reads the scan that starts with `segment` (B.2.3). Gives where it ends.
+/// If it has only components that already had one, it is not read, or a file with many of them would take long.
 /// Follows libjpeg's jdinput.c and, for the restarts, jdhuff.c.
 pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) -> Result<usize, DecodeError> {
+    let unscanned = frame.unscanned();
     let mut parts = read_parts(segment.body, frame, tables).ok_or(DecodeError::BadHeader)?;
+    if frame.unscanned() == unscanned {
+        return Ok(segment.end);
+    }
     for component in &mut frame.components {
         if component.plane.is_empty() {
             // Gray, for what is missing.

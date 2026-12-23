@@ -407,8 +407,8 @@ fn a_component_keeps_its_quantization_table() {
     let halves = segment(0xDB, &[&[0][..], &[4; 64]].concat());
     let head = [adobe(0), dqt(), dht(), frame(8, 8, &RGB)].concat();
     let scan = |id: u8| [sos(&[id]), blocks(&[40])].concat();
-    let jpeg = file(&[head, scan(1), halves, scan(1), scan(2)]);
-    assert_eq!(row(&decode(&jpeg).unwrap(), 0)[0], [168, 148, 128]);
+    let jpeg = file(&[head, scan(1), halves, sos(&[1, 2, 3]), blocks(&[40; 3])]);
+    assert_eq!(row(&decode(&jpeg).unwrap(), 0)[0], [168, 148, 148]);
 }
 
 #[test]
@@ -551,14 +551,29 @@ fn broken_scans() {
 }
 
 #[test]
-fn a_hundred_scans_are_read() {
+fn only_scans_with_a_new_component_are_read() {
     let head = [adobe(0), dqt(), dht(), frame(8, 8, &RGB)].concat();
-    let scan = |id: u8| [sos(&[id]), blocks(&[1])].concat();
-    let green = |scans: usize| {
-        let jpeg = file(&[head.clone(), scan(1).repeat(scans - 1), scan(2)]);
-        row(&decode(&jpeg).unwrap(), 0)[0][1]
+    let show = |scans: &[(&[u8], i32)]| {
+        let scans = scans.iter().map(|(ids, value)| [sos(ids), blocks(&vec![*value; ids.len()])].concat());
+        let jpeg = file(&[&[head.clone()], &scans.collect::<Vec<_>>()[..]].concat());
+        row(&decode(&jpeg).unwrap(), 0)[0].map(|v| v - 128)
     };
-    assert_eq!((green(100), green(101)), (129, 128));
+    assert_eq!(show(&[(&[3], 3), (&[1], 1), (&[2], 2)]), [1, 2, 3]);
+    // Again before, between and after the others.
+    assert_eq!(show(&[(&[1], 1), (&[1], 9), (&[2], 2), (&[1], 9), (&[3], 3), (&[1], 9)]), [1, 2, 3]);
+    assert_eq!(show(&[(&[1, 2], 1), (&[2, 1], 9), (&[3], 3)]), [1, 1, 3]);
+    assert_eq!(show(&[(&[1], 1), (&[1], 9), (&[2], 2)]), [1, 2, 0]);
+    // With a new one, all of a scan counts.
+    assert_eq!(show(&[(&[1], 1), (&[1, 2, 3], 9)]), [9, 9, 9]);
+}
+
+#[test]
+fn repeated_scans_take_no_time() {
+    // Reading all of them would take minutes: each has 65,536 blocks to go through.
+    let head = [adobe(0), dqt(), dht(), segment(0xDD, &[0, 1]), frame(2048, 2048, &RGB)].concat();
+    let jpeg = file(&[head, [sos(&[1]), blocks(&[1])].concat().repeat(20_000), sos(&[2]), blocks(&[2])]);
+    let image = decode_rgba8(&jpeg, 2048 * 2048).unwrap();
+    assert_eq!(row(&image, 0)[0], [129, 130, 128]);
 }
 
 #[test]

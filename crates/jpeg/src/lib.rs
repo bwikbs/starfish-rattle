@@ -33,9 +33,6 @@ pub enum DecodeError {
     NoPixels,
 }
 
-/// The most scans of a file that are read, so that a small file cannot take long.
-const MAX_SCANS: usize = 100;
-
 /// The most blocks in an MCU of several components (B.2.3).
 const MAX_MCU_BLOCKS: usize = 10;
 
@@ -78,6 +75,13 @@ struct Frame {
     components: Vec<Component>,
 }
 
+impl Frame {
+    /// How many components had no scan yet.
+    fn unscanned(&self) -> usize {
+        self.components.iter().filter(|c| c.quant.is_none()).count()
+    }
+}
+
 #[derive(Default)]
 struct Tables {
     /// In the order of a block, not of the file.
@@ -114,7 +118,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
 /// Decodes 1, 3 and 4 components as gray, YCbCr or RGB, and YCCK or CMYK, which are taken as inverted, like Chrome does.
 /// Profiles (`ICC_PROFILE`) and the EXIF orientation are ignored.
 /// If the data ends or breaks in the middle, what comes before that is there and the rest is gray.
-/// When the scans end follows libjpeg's jdinput.c.
+/// A component that has more than one scan shows the first one, where Chrome shows the last.
 pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> {
     if !data.starts_with(&[0xFF, 0xD8]) {
         return Err(DecodeError::NotJpeg);
@@ -122,7 +126,6 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
     let mut tables = Tables::default();
     let mut frame: Option<Frame> = None;
     let mut at = 2;
-    let mut scans = 0;
     let mut drawn = false;
     while let Some(segment) = Segment::read(data, at) {
         at = segment.end;
@@ -130,12 +133,10 @@ pub fn decode_rgba8(data: &[u8], max_pixels: u64) -> Result<Image, DecodeError> 
             (0xD9, _) => break,
             (0xDA, Some(frame)) => {
                 let result = scan(data, &segment, frame, &tables);
-                scans += 1;
                 if let Ok(end) = result {
                     drawn |= end > at;
                     at = end;
-                    // Nothing can follow a scan of everything.
-                    if scans == MAX_SCANS || segment.body[0] as usize == frame.components.len() {
+                    if frame.unscanned() == 0 {
                         break;
                     }
                 }
