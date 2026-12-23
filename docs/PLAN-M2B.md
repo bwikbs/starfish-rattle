@@ -171,6 +171,11 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 숫자로 적은 `line-height`는 1/64px 다를 수 있다(45px의 1.3배): 숫자를 `f32`로 읽는다. Chrome은 `p = n * 100`을 `f64`로 셈해 `cut(nearest(font_size) * p / 100)`이다.
 - `<summary>`가 없는 `<details>`에 기본 제목이 없다. `tab-size`는 읽지 않고 언제나 8칸이다.
 - 사용자 영역(U+E000–F8FF)의 글자는 글꼴에 없으면 폭 0으로 그리지 않는다. 아이콘 글꼴을 쓰는 페이지(16쪽)에서 빈 네모보다 낫다.
+- `overflow: clip`은 `hidden`과 같다.
+- 둥글게 자르는 상자가 9겹 이상이면 바깥 것은 네모로 자른다(가까운 8겹만 둥글다).
+- 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
+- 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
+- 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
 
 ## 3. 인터페이스

@@ -162,6 +162,16 @@ impl Mask {
         }
     }
 
+    /// Fills the pixels that are also in `other`, so that the product of both is that of `other` there.
+    fn leave_to(&mut self, other: &Mask) {
+        let (Some(a), Some(b)) = (self.area(), other.area()) else { return };
+        for y in a[1].max(b[1])..a[3].min(b[3]) {
+            for x in a[0].max(b[0])..a[2].min(b[2]) {
+                self.coverage[(y - a[1]) as usize * self.width + (x - a[0]) as usize] = 255;
+            }
+        }
+    }
+
     /// The mask's left, top, right and bottom on the page. `None` if it is empty or `coverage` does
     /// not have its size, as anyone can write the fields.
     pub(crate) fn area(&self) -> Option<[i64; 4]> {
@@ -222,6 +232,40 @@ fn blur_columns(src: &[u8], dst: &mut [u8], width: usize, radius: usize) {
 }
 
 impl RoundRect {
+    /// The pixels of `clip` that each round corner is in: outside of them, `Mask::inside` has all of a
+    /// pixel of a box on whole pixels. Two of them can share pixels.
+    pub fn corners(&self, clip: [i32; 4]) -> Vec<[i32; 4]> {
+        let (left, top) = (self.x as f64, self.y as f64);
+        let (right, bottom) = (left + self.width as f64, top + self.height as f64);
+        let corner = |((rx, ry), (is_left, is_top)): ((f64, f64), (bool, bool))| {
+            let (from, to) = if is_left { (left, (left + rx).min(right)) } else { ((right - rx).max(left), right) };
+            let (over, under) = if is_top { (top, (top + ry).min(bottom)) } else { ((bottom - ry).max(top), bottom) };
+            // The casts keep what is far away in range.
+            let area = [
+                (from.floor() as i32).max(clip[0]),
+                (over.floor() as i32).max(clip[1]),
+                (to.ceil() as i32).min(clip[2]),
+                (under.ceil() as i32).min(clip[3]),
+            ];
+            (rx > 0.0 && ry > 0.0 && area[0] < area[2] && area[1] < area[3]).then_some(area)
+        };
+        let places = [(true, true), (false, true), (false, false), (true, false)];
+        self.radii().into_iter().zip(places).filter_map(corner).collect()
+    }
+
+    /// The coverage of `corners`.
+    pub(crate) fn corner_masks(&self, clip: [i32; 4]) -> Vec<Mask> {
+        let mut masks: Vec<Mask> = Vec::new();
+        for corner in self.corners(clip) {
+            let Some(mut mask) = Mask::inside(self, corner) else { continue };
+            for other in &masks {
+                mask.leave_to(other);
+            }
+            masks.push(mask);
+        }
+        masks
+    }
+
     fn is_finite(&self) -> bool {
         let sides = [self.x, self.y, self.width, self.height];
         sides.iter().chain(&self.rx).chain(&self.ry).all(|v| v.is_finite())

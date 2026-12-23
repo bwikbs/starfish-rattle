@@ -127,7 +127,8 @@ fn dump_boxes(tree: &BoxTree) -> String {
 }
 
 /// A letter for the command, then its fields in the order of `PaintCmd`, but the color of `F`, `R`, `O` and
-/// `T` near the end: docs/PLAN-M2.md 2.2. A gradient has the number of its stops before them.
+/// `T` near the end: docs/PLAN-M2.md 2.2. A gradient has the number of its stops before them, an image has its
+/// corners only if one is round, and a `Clip` is `C` with `-` for no rect.
 fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
     let mut out = String::new();
     for cmd in cmds {
@@ -169,9 +170,14 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
                 let sizes = [*blur, *spread, offset.0, offset.1].map(bits).join(" ");
                 format!("S {} {} {} {sizes}", rect(r), corners(k), color(*c))
             }
-            PaintCmd::Image { dest, image } => {
+            PaintCmd::Image { dest, corners: k, image } => {
                 let image = images.get(*image);
-                format!("I {} {} {}", rect(dest), image.width(), image.height())
+                let round = if k.is_square() { String::new() } else { format!(" {}", corners(k)) };
+                format!("I {} {} {}{round}", rect(dest), image.width(), image.height())
+            }
+            PaintCmd::Clip { rect: r, round } => {
+                let round: String = round.iter().map(|(r, k)| format!(" {} {}", rect(r), corners(k))).collect();
+                format!("C {}{round}", r.as_ref().map_or("-".to_string(), rect))
             }
             PaintCmd::PushLayer { opacity } => format!("L {}", bits(*opacity)),
             PaintCmd::PopLayer => "P".to_string(),
@@ -413,7 +419,10 @@ mod tests {
                 spread: 2.0,
                 offset: (0.5, -0.5),
             },
-            PaintCmd::Image { dest: rect(1.0), image },
+            PaintCmd::Image { dest: rect(1.0), corners: Corners::default(), image },
+            PaintCmd::Image { dest: rect(1.0), corners: Corners { y: [1.0, 0.0, 0.0, 2.0], ..corners(1.0) }, image },
+            PaintCmd::Clip { rect: Some(rect(0.0)), round: vec![(rect(1.0), corners(1.0)), (rect(0.0), corners(0.5))] },
+            PaintCmd::Clip { rect: None, round: Vec::new() },
             PaintCmd::PopLayer,
         ];
         let (at0, at1) = ("00000000 3f800000 40000000 3f000000", "3f800000 3f800000 40000000 3f000000");
@@ -427,6 +436,9 @@ mod tests {
             format!("G {at0} {c1} corner-bl 1 ff000080 3f000000%"),
             format!("S {at0} {c1} ff000080 3f800000 40000000 3f000000 bf000000"),
             format!("I {at1} 3 1"),
+            format!("I {at1} 3 1 3f800000 00000000 00000000 00000000 3f800000 00000000 00000000 40000000"),
+            format!("C {at0} {at1} {c1} {at0} {c5}"),
+            "C -".to_string(),
             "P".to_string(),
         ];
         assert_eq!(dump_commands(&cmds, &images).lines().collect::<Vec<_>>(), expected);

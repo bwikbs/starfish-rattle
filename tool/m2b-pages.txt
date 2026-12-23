@@ -23,10 +23,10 @@ table3 tests/fixtures/m2b/table3.html 400 chrome wait:TABLE
 table4 tests/fixtures/m2b/table4.html 400 chrome wait:TABLE --region 8,304,27,363 --max-channel-delta 2
 cols tests/fixtures/m2b/cols.html 400 chrome wait:TABLE
 center tests/fixtures/m2b/center.html 400 chrome wait:TABLE
-over tests/fixtures/m2b/over.html 400 chrome wait:ORDER2 --region 8,54,20,66 --region 100,54,112,66 --region 100,86,112,98 --region 8,86,20,98 --region 8,324,24,340 --region 92,348,108,364 --region 13,329,25,341 --region 201,329,213,341 --region 201,357,213,369 --region 13,357,25,369 --max-channel-delta 80
-rimg tests/fixtures/m2b/rimg.html 400 chrome wait:ORDER2 --region 12,12,42,42 --region 42,12,72,42 --region 42,42,72,72 --region 12,42,42,72 --region 80,22,88,30 --region 162,22,170,30 --region 162,64,170,72 --region 80,64,88,72 --region 8,81,20,93 --region 86,81,98,93 --region 86,119,98,131 --region 8,119,20,131 --outside-delta 2 --max-channel-delta 80
-zidx tests/fixtures/m2b/zidx.html 400 chrome wait:ORDER2
-clipsize tests/fixtures/m2b/clipsize.html 400 chrome wait:ORDER2
+over tests/fixtures/m2b/over.html 400 chrome --region 8,54,20,66 --region 100,54,112,66 --region 100,86,112,98 --region 8,86,20,98 --region 8,324,24,340 --region 92,348,108,364 --region 13,329,25,341 --region 201,329,213,341 --region 201,357,213,369 --region 13,357,25,369 --outside-delta 2 --max-channel-delta 80
+rimg tests/fixtures/m2b/rimg.html 400 chrome --region 12,12,42,42 --region 42,12,72,42 --region 42,42,72,72 --region 12,42,42,72 --region 80,22,88,30 --region 162,22,170,30 --region 162,64,170,72 --region 80,64,88,72 --region 8,81,20,93 --region 86,81,98,93 --region 86,119,98,131 --region 8,119,20,131 --outside-delta 2 --max-channel-delta 80
+zidx tests/fixtures/m2b/zidx.html 400 chrome
+clipsize tests/fixtures/m2b/clipsize.html 400 chrome
 calc tests/fixtures/m2b/calc.html 400 chrome wait:VALUES
 media tests/fixtures/m2b/media.html 400 chrome wait:VALUES
 ibox tests/fixtures/m2b/ibox.html 400 chrome wait:INLINEBOX --region 103,13,109,19 --region 128,13,134,19 --region 128,29,134,35 --region 103,29,109,35 --region 68,47,74,53 --region 68,63,74,69 --region 104,67,110,73 --region 104,83,110,89 --outside-delta 1 --max-channel-delta 80
