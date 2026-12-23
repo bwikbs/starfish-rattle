@@ -366,9 +366,15 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                     pen.space(&self.run.words[words.start]);
                     let is_over = has_space && pen.end() > self.line.avail + FITS;
                     if is_over && !self.line.words.is_empty() {
+                        // A positioned box goes to the next line, and all after it.
+                        let is_out = |a: &Aside| match a.what {
+                            What::Out(id) => self.tree.get(id).level == Level::Positioned,
+                            _ => false,
+                        };
                         let rest = self.run.asides[next..].iter();
-                        let rest: Vec<&Aside> =
-                            rest.take_while(|a| a.word == words.start).collect();
+                        let rest: Vec<&Aside> = rest
+                            .take_while(|a| a.word == words.start && !is_out(a))
+                            .collect();
                         let stays = |k: &usize| {
                             matches!(rest[*k].what, What::Close { .. })
                                 || rest[*k].before_space && *k + 1 < rest.len()
@@ -556,7 +562,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     fn fits(&self, words: &Range<usize>, mut next: usize, mut pen: Pen, mut avail: f32) -> bool {
         // A float right after the space does not need that.
         let extra = pen.end() - self.line.pen.end();
-        let mut hang = self.line.hang;
+        let mut hang = 0.0;
         let words_fit = words.clone().all(|i| {
             let word = &self.run.words[i];
             let is_first = i == words.start;
@@ -647,7 +653,12 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 self.include(around);
                 self.line.outs.push((word, id, self.line.pen.end()));
                 if self.tree.get(id).level == Level::Float {
-                    self.meet_float(id);
+                    let ends: f32 = self.run.asides[k + 1..]
+                        .iter()
+                        .take_while(|a| a.word == word && matches!(a.what, What::Close { .. }))
+                        .map(|a| a.what.edge())
+                        .sum();
+                    self.meet_float(id, ends);
                 }
             }
         }
@@ -662,10 +673,12 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     }
 
     /// Place a float beside the line so far, or have it wait for the end of the line, if it does not
-    /// fit there or has to be below an earlier one.
-    fn meet_float(&mut self, id: BoxId) {
-        if self.line.words.is_empty() || self.fits_beside(id, self.line.pen.end(), self.line.avail)
-        {
+    /// fit there or has to be below an earlier one. `ends` is what the inline boxes that end right
+    /// after it take, which has to fit, too (as in Chrome).
+    fn meet_float(&mut self, id: BoxId, ends: f32) {
+        let is_first = self.line.words.is_empty() && !self.line.has_edge && ends == 0.0;
+        let x = self.line.pen.end() + ends.max(0.0);
+        if is_first || self.fits_beside(id, x, self.line.avail) {
             self.line.stays |= self.line.has_edge && self.line.avail >= self.cb.content.width;
             self.place_float(id);
             self.set_band();
@@ -994,6 +1007,32 @@ mod tests {
             ("<i class='e pw'>aaa  </i>b", 19.0, 34.0),
             ("a<i class=e><br></i>bb", 10.0, 10.0),
             ("<i style=margin-right:-9px>aaa</i>bbb", 21.0, 21.0),
+            // After a text they are with the widest word of it, if a line can end after them.
+            ("<i class=e>a bbb c</i>", 16.0, 39.0),
+            ("<i class=e>a bbb c</i> <br>d", 16.0, 39.0),
+            ("<i class=e>a bbb c<br></i> d", 16.0, 39.0),
+            ("<i class=e>a bbb c<br></i><i class=e>d</i>", 16.0, 39.0),
+            ("a bbb c<br><i class=e></i>d", 15.0, 35.0),
+            ("<i class=e>a bbb c</i><b class=k>d</b>", 16.0, 44.0),
+            ("<i class=e>a bbb c </i>d", 16.0, 49.0),
+            ("<i class=e>a bbb c </i><i class=e>d</i>", 16.0, 53.0),
+            ("<i class=e>a bbb c</i>d", 15.0, 44.0),
+            ("<i class=e>a bbb c</i> d", 15.0, 49.0),
+            ("<i class=e>a bbb c</i> <i>d</i>", 15.0, 49.0),
+            ("<i class=e>a bbb<i> c</i></i>", 15.0, 39.0),
+            ("<i class=e>a bbb c<b class=k>d</b></i>", 15.0, 44.0),
+            (
+                "<i class=e>a bbb c<s style=position:absolute>d</s></i>",
+                15.0,
+                39.0,
+            ),
+            // All of them, and not with a word that something is before.
+            (
+                "aaa b<i style=margin-left:-8px></i><i style=margin-right:9px></i>",
+                16.0,
+                26.0,
+            ),
+            ("a<i style=padding-right:20px>bbb c d</i>", 25.0, 60.0),
             ("<i style='padding:0 50%'>aaa</i>", 15.0, 15.0),
             // Of the first line. A percentage counts for nothing.
             (

@@ -10,7 +10,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
-use crate::sizes::{edges, height_limits, width_limits};
+use crate::sizes::{cut_up, edges, height_limits, width_limits};
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
 /// `height` is what percentages of a height are of.
@@ -35,6 +35,9 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     let (mut min, mut max) = (0.0f32, 0.0f32);
     // The white space at the end of `together` that takes no room there.
     let mut hang = 0.0;
+    // The widest word of the text before, and the edges after that. As in Chrome, both are together
+    // where a line can end after the edges, whichever word they are at.
+    let mut widest = f32::NEG_INFINITY;
     let mut last_float = Clear::None;
     let mut asides = run.asides.iter().peekable();
     let mut starts = true;
@@ -47,6 +50,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
         // Whether the line before the word is still to end, and its space to come.
         let mut ends = i > 0 && word.as_ref().is_none_or(|w| w.can_break);
         let glued = !ends;
+        // Whether it ends after the edges, too: any space is before them, in the text they are at.
+        let after_edges = word
+            .as_ref()
+            .is_none_or(|w| w.can_break && (w.space_before.is_none() || w.space_goes_on));
         let mut space = word.as_ref().is_some_and(|w| w.space_before.is_some());
         while let Some(aside) = asides.next_if(|a| a.word == i) {
             if let Some(word) = word.as_ref().filter(|_| space && aside.after_space) {
@@ -54,6 +61,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
                 space = false;
             }
             if after_break && !matches!(aside.what, What::Close { .. }) {
+                (min, widest) = (min.max(widest), f32::NEG_INFINITY);
                 (together, line, after_break) = (Pen::default(), Pen::default(), false);
             }
             match aside.what {
@@ -75,20 +83,28 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
                         _ => Clear::Left,
                     };
                 }
-                What::Out(_) => {}
+                What::Out(_) => widest = f32::NEG_INFINITY,
                 What::Open { edge, .. } | What::Close { edge, .. } => {
                     let has_content = matches!(aside.what, What::Open { empty: false, .. });
                     if ends && has_content && !space {
                         (together, hang, ends) = (Pen::default(), 0.0, false);
+                        if after_edges {
+                            min = min.max(widest);
+                        }
+                        widest = f32::NEG_INFINITY;
                     }
                     if edge != 0.0 {
                         together.edge(edge);
                         line.edge(edge);
+                        widest += edge;
                         min = min.max(together.end() - hang);
                     }
                 }
             }
             max = max.max(line.end() + beside);
+        }
+        if after_edges || after_break {
+            min = min.max(widest);
         }
         let Some(word) = word else {
             break;
@@ -117,6 +133,13 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             _ => (word.width, word.width),
         };
         together.put(word, narrow);
+        if !word.goes_on || word.space_before.is_some() && !word.space_goes_on {
+            widest = f32::NEG_INFINITY;
+        }
+        // One that is not the first on its line only counts with what is before it.
+        if matches!(word.piece, Piece::Text(_)) && (!glued || together.start == 0.0) {
+            widest = widest.max(cut_up(narrow - word.hang));
+        }
         hang = word.hang_after(hang, narrow, glued);
         min = min.max(together.end() - hang);
         line.put(word, wide);
