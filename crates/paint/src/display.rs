@@ -65,6 +65,7 @@ pub fn build_display_list(
     walk(tree, doc, styled, |step| match step {
         Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
         Step::Close => out.push(PaintCmd::PopLayer),
+        Step::Picture(id) => emit_image(tree.get(id), images, &mut out),
         Step::Paint(id, opacity) => {
             let b = tree.get(id);
             // Here, as the opacity of the root is that of the canvas, too.
@@ -82,9 +83,6 @@ pub fn build_display_list(
             }
             if let Some(style) = own_style(b, styled) {
                 emit_box(b, style, source != Some(b.style.node()), &mut out);
-                if b.kind == BoxKind::Image {
-                    emit_image(b, images, &mut out);
-                }
             } else if let Some(style) = styled.get(b.style.node()) {
                 match b.kind {
                     BoxKind::TextRun => {
@@ -404,13 +402,13 @@ mod tests {
         let gray = Rgba { r: 128, g: 128, b: 128, a: 255 };
         let expected = [
             fill(0.0, 0.0, 22.0, 12.0, RED),
-            PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), image },
             fill(0.0, 12.0, 22.0, 12.0, RED),
+            fill(0.0, 24.0, 2.0, 12.0, RED),
+            PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), image },
             fill(1.0, 13.0, 20.0, 1.0, gray),
             fill(1.0, 22.0, 20.0, 1.0, gray),
             fill(1.0, 13.0, 1.0, 10.0, gray),
             fill(20.0, 13.0, 1.0, 10.0, gray),
-            fill(0.0, 24.0, 2.0, 12.0, RED),
         ];
         assert_eq!(cmds, expected);
     }

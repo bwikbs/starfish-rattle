@@ -14,6 +14,8 @@ pub(crate) enum Step {
     /// The box itself, without its children. The opacity is that of the inline elements around a
     /// word or a marker; it is 1 for all other boxes.
     Paint(BoxId, f32),
+    /// The picture of an `Image`, whose `Paint` is only its background and border.
+    Picture(BoxId),
 }
 
 /// A box that is painted as a whole, with what is in it but for what the stacking context around
@@ -59,6 +61,7 @@ enum Item {
     Group(usize),
     /// A word or a marker, and the opacity of the inline elements around it.
     Word(BoxId, f32),
+    Picture(BoxId),
 }
 
 /// Calls `f` with each step, from the root on.
@@ -75,6 +78,7 @@ pub(crate) fn walk(tree: &BoxTree, doc: &Document, styled: &StyledTree, mut f: i
         match item {
             None => f(Step::Close),
             Some(Item::Word(id, opacity)) => f(Step::Paint(id, opacity)),
+            Some(Item::Picture(id)) => f(Step::Picture(id)),
             Some(Item::Group(n)) => {
                 let group = &mut groups[n];
                 group.begin(&mut f);
@@ -127,7 +131,7 @@ fn sort(
             let opacity = s.opacity * inline.opacity;
             let is_context = opacity < 1.0 || s.position == Position::Fixed;
             let is_raised = is_context || inline.is_raised || s.position != Position::Static;
-            if b.kind == BoxKind::BlockContainer && b.level == Level::Block && !is_raised && !is_item {
+            if b.kind != BoxKind::InlineBlock && b.level == Level::Block && !is_raised && !is_item {
                 match group {
                     0 => f(Step::Paint(id, 1.0)),
                     _ => groups[group].blocks.push(id),
@@ -147,6 +151,9 @@ fn sort(
                 if is_context {
                     context = new;
                 }
+            }
+            if b.kind == BoxKind::Image {
+                groups[group].inlines.push(Item::Picture(id));
             }
         }
         push_children(&mut stack, b, style, group, context);
@@ -237,6 +244,9 @@ mod tests {
         walk(&tree, &doc, &styled, |step| match step {
             Step::Open(opacity) => out.push(format!("({opacity}")),
             Step::Close => out.push(")".to_string()),
+            Step::Picture(id) => {
+                out.push(format!("img{}", doc.get_attribute(tree.get(id).style.node(), "id").unwrap()));
+            }
             Step::Paint(id, opacity) => {
                 let b = tree.get(id);
                 let node = b.style.node();
@@ -274,6 +284,15 @@ mod tests {
         assert_eq!(order(html, "#f{display:inline-flex}"), "#d #f #a #b one #c two three four");
         // What is in an item is not one.
         assert_eq!(order(html, ""), "#f #a #b #c #d one two three four");
+    }
+
+    #[test]
+    fn the_box_of_an_image_is_painted_with_its_kind() {
+        // That of a block is among the blocks, and its picture in the line.
+        let html = "<img id=a src=x style='display:block'><img id=b src=x style='float:left'>one\
+                    <img id=c src=x><img id=d src=x class=r><div id=e></div>";
+        assert_eq!(order(html, ""), "#a #e #b imgb imga one #c imgc #d imgd");
+        assert_eq!(order("<div id=f><img id=a src=x></div><p id=p></p>", "#f{display:flex}"), "#f #p #a imga");
     }
 
     #[test]
