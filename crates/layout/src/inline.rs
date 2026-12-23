@@ -1022,10 +1022,14 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
         if b.kind == BoxKind::Image {
             let natural = cx.images.get(b.style.node());
             let (width, _) = replaced_size(&style, natural, None, None);
-            // It gives way to a percentage (CSS Sizing 3 §5.2.2).
+            // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
             let of_the_box = |l: Length| matches!(l, Length::Percent(_));
             let gives_way = of_the_box(style.width) || of_the_box(style.max_width);
-            let min = if gives_way { 0.0 } else { width };
+            let min = if gives_way {
+                width_limits(&style, None, pb).min
+            } else {
+                width
+            };
             return (min + outside, width + outside);
         }
         (width_limits(&style, None, pb), outside)

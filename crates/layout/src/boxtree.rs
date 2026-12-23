@@ -121,7 +121,6 @@ impl LayoutBox {
 /// What layout keeps about a box that `build_box_tree` made, to find it once.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memo {
-    #[allow(dead_code)] // Until the package FIT.
     pub widths: Option<ContentWidths>,
     /// What `measure` was last asked, and its answer.
     pub measured: Option<(MeasureKey, Measured)>,

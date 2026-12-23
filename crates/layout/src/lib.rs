@@ -79,7 +79,6 @@ impl ImageSizes {
 
 /// What layout reads and does not change.
 pub(crate) struct Cx<'a, M: TextMeasurer> {
-    #[allow(dead_code)] // Until the package INLINE.
     pub doc: &'a Document,
     pub styled: &'a StyledTree,
     pub images: &'a ImageSizes,

@@ -35,7 +35,6 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
 - **starfish-rs의 M2에도 없는 것:** 인라인 요소의 배경·테두리·패딩, `z-index`, `overflow`, `min-content` 같은 크기 낱말, `vertical-align`, `white-space`, `align-content`, `order`, `flex-wrap: wrap-reverse`, `list-style-position: inside`, `text-decoration-color`·`-style`·`-thickness`, 그림자 여러 개와 `inset`, `border-radius`의 `/`, radial·conic·repeating 그라디언트, `background-image: url()`, `object-fit`, 이미지의 둥근 모서리, `srcset`, SVG·GIF·WebP, `alt` 글자, 속성·구조 셀렉터. 1.1절에 없는 값은 무효로 보고 그 선언을 버린다.
 - **알면서 두는 차이**(한 줄에 하나씩):
   - 배경이 없는 둥근 상자의 그림자는 모서리의 일부만 덮인 픽셀에서도 온전히 진하다(Chrome은 덮이지 않은 만큼만 칠한다. 불투명한 배경이 있으면 보이지 않는다).
-  - 내용 폭을 구할 때 아이템의 `flex-basis`를 보지 않는다(리뷰의 예에서 Chrome 50, starfish-rs 39, 여기서는 87).
   - 높이가 정해졌거나 한도가 있는 flex 컨테이너의 아이템은 첫 기준선이 자기 높이에 달려 있으면(안에서 가운데나 끝에 맞춘 flex) 늘어나거나 줄기 전의 기준선으로 잰다. 그래서 그 컨테이너가 든 줄과 `baseline`으로 맞춘 아이템의 자리가 다를 수 있다.
   - 내용 폭을 구할 때 줄바꿈하는 column을 한 줄로 본다: 높이가 정해져 두 줄이 되면 컨테이너가 Chrome보다 좁다(starfish-rs와 같다).
   - 줄바꿈하는 column에서 늘리지 않는 아이템의 폭은 컨테이너의 폭에 맞춘다(명세와 starfish-rs). Chrome은 자기 줄이 컨테이너보다 넓으면 그 줄의 폭에 맞춘다.
@@ -597,9 +596,16 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb_width: f32, cb_height: O
    | 컨테이너 | `measure`(많아야 한 번) | `Place`(한 번) |
    |---|---|---|
    | row | `Pass::Measure`로, 한도까지 적용한 최종 폭과 컨테이너의 정해진 높이에서. 아이템의 자기 높이와 한도가 기준선을 옮기기 때문이다. **`Place` 중이고** `nowrap`이고 교차 크기가 정해져 있고 늘리는 아이템일 때만 재지 않는다(기준선은 놓은 결과에서) | 같은 폭. 늘리는 아이템은 줄 높이를 `height`로, 아니면 `None` |
-   | column | `Pass::MeasureContent`로. 폭은 자기 `width`가 있으면 그것, 늘리고 `nowrap`이면 컨테이너 폭, 아니면 `fit`. 셋 다 한도를 적용한 뒤. 기준 크기와 자동 최소 크기가 이 값 하나를 같이 쓴다 | 같은 폭. `wrap`이고 늘리는 아이템만 줄의 폭으로. 높이는 아래 |
+   | column | 늘거나 줄 것이 있으면 `Pass::MeasureContent`로, 없으면 `Pass::Measure`로(아래). 폭은 자기 `width`가 있으면 그것, 늘리고 `nowrap`이면 컨테이너 폭, 아니면 `fit`. 셋 다 한도를 적용한 뒤. 기준 크기와 자동 최소 크기가 이 값 하나를 같이 쓴다 | 같은 폭. `wrap`이고 늘리는 아이템만 줄의 폭으로. 높이는 아래 |
 
-   - column의 최종 높이를 `height`로 넘기는 때는 컨테이너의 높이가 정해졌거나, 그 값이 **아이템을 혼자 놓았을 때의 높이**(자기 `height`, 없으면 잰 높이를 자기 한도로 자른 것)와 다를 때다. 잰 높이나 기준 크기와 비교하지 않는다: `height: 120px`인 아이템이 내용 높이까지 줄면 잰 값과 같아서 놓치게 된다.
+   - column이 `Pass::Measure`로 재는 때는 컨테이너의 높이가 정해지지 않았고 한도도 없으며(`limits`가 `{ None, 0, 무한대 }`) 아이템의 기준 크기가 자기 `height`(없으면 내용)일 때다. 늘거나 줄 것이 없어 최종 높이가 아이템을 혼자 놓았을 때의 높이와 같으므로, 자기 높이와 한도까지 적용해 재면 기준선도 맞다. `cb_height`는 두 `pass`에서 모두 `None`이다.
+   - column이 최종 높이를 `height`로 넘기는 때는 다음 가운데 하나일 때다. 안의 백분율은 넘긴 높이를 정해진 것으로 본다(CSS Flexbox §9.8).
+     - 컨테이너의 높이가 정해졌다.
+     - 아이템의 기준 크기가 정해졌다: px `flex-basis`이거나, `flex-basis: auto`와 정해진 `height`.
+     - 아이템이 이미지다.
+     - 아이템이 flex 컨테이너이고, 최종 높이가 **아이템을 혼자 놓았을 때의 높이**(자기 `height`, 없으면 잰 높이를 자기 한도로 자른 것)와 다르다. 잰 높이와 비교하지 않는다: 자기 `height`가 있는 아이템이 내용 높이로 놓이면 잰 값과 같아서 놓치게 된다.
+
+     그 밖에는 `None`으로 놓고, 놓은 뒤 `dimensions.content.height`에 최종 높이를 적는다. 안의 백분율 높이는 auto로 남는다.
    - `Measure` 중에는 정해진 교차 크기로 늘리는 아이템도 잰다. 재지 않으면 첫 기준선이 없어서 `inline-flex`가 든 줄의 높이가 잰 것과 놓은 것이 달라진다.
    - 줄바꿈하는 column에서 두 폭이 달라도 다시 재지 않는다. `fit` 폭은 내용이 한 줄에 다 들어가는 폭이거나 쓸 수 있는 폭 전부이므로, 더 넓혀도 줄 수가 줄지 않는다.
    - 컨테이너의 `min-height`와 `max-height`는 `layout_block`이 풀어 `limits`로 넘긴다(`min-height: 100%`와 가운데 맞춤, 줄이 늘어날 공간, 줄어들 공간이 모두 이것을 본다).
