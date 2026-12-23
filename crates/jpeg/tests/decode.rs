@@ -477,6 +477,11 @@ fn a_bit_that_is_there_is_not_added_again() {
     let head = [progressive(8, &[(1, 0x11)]), dc_table(), ac_table(), band(&[1], 1, 63, 0, &ac("01:1 00"))].concat();
     let again = band(&[1], 1, 63, 0x10, &ac("00:1"));
     assert!(decode(&file(&[head.clone(), again])) == decode(&file(&[head])));
+    // Nor that of a DC value whose scan is there twice.
+    let head = [progressive(8, &[(1, 0x11)]), dc_table(), band(&[1], 0, 0, 0x01, "001010")].concat();
+    let rest = band(&[1], 0, 0, 0x10, "1");
+    let show = |rests: usize| decode(&file(&[vec![head.clone()], vec![rest.clone(); rests]].concat())).unwrap();
+    assert!(show(2) == show(1) && show(1) != show(0));
 }
 
 #[test]
