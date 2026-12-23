@@ -1387,6 +1387,19 @@ mod tests {
     }
 
     #[test]
+    fn text_in_a_clip_far_from_the_corner_of_the_page_is_painted() {
+        let fonts = fonts();
+        let mut run = run("ab", 200.0);
+        if let PaintCmd::GlyphRun { origin, .. } = &mut run {
+            origin.1 = 100.0;
+        }
+        let all = rasterize(&[run.clone()], 260, 140, &fonts, &ImageStore::new());
+        let cmds = [clip(rect(200.0, 100.0, 40.0, 30.0), &[]), run];
+        assert!(all.data().iter().any(|v| *v != 255));
+        assert_eq!(rasterize(&cmds, 260, 140, &fonts, &ImageStore::new()).data(), all.data());
+    }
+
+    #[test]
     fn a_clip_holds_until_the_next_one() {
         let all = fill(rect(0.0, 0.0, 40.0, 40.0), RED);
         let (left, right) = (clip(rect(0.0, 0.0, 10.0, 40.0), &[]), clip(rect(30.0, 0.0, 10.0, 40.0), &[]));

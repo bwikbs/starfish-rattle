@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use starfish_dom::{Document, NodeId};
-use starfish_layout::{BoxId, BoxKind, BoxTree, Level, Rect};
+use starfish_layout::{BoxId, BoxKind, BoxTree, Rect};
 use starfish_style::{Overflow, Position, StyledTree};
 
 use crate::display::{Corners, PaintCmd};
@@ -39,6 +39,8 @@ struct Spot {
     /// What cuts it in the flow, and as an `absolute` box.
     flow: Option<BoxId>,
     absolute: Option<BoxId>,
+    /// What cuts the content of the nearest `<li>`.
+    item: Option<BoxId>,
 }
 
 impl Clips {
@@ -55,12 +57,14 @@ impl Clips {
         let is_body = |id: &BoxId| doc.tag_name(tree.get(*id).style.node()) == Some("body");
         let body = tree.get(root).children.iter().copied().find(is_body).filter(|_| !hides(root_node));
 
-        let mut stack = vec![Spot { id: root, parent: root_node, flow: None, absolute: None }];
-        while let Some(Spot { id, parent, flow, absolute }) = stack.pop() {
+        let mut stack = vec![Spot { id: root, parent: root_node, flow: None, absolute: None, item: None }];
+        while let Some(Spot { id, parent, flow, absolute, item }) = stack.pop() {
             let b = tree.get(id);
             let style = own_style(b, styled);
             let position = style.map_or(Position::Static, |s| s.position);
             let by = match position {
+                // Layout puts it into the first block of its item, which may cut.
+                _ if b.kind == BoxKind::Marker => item,
                 Position::Fixed => None,
                 Position::Absolute if !is_in_positioned_inline(b.style.node(), parent, doc, styled) => absolute,
                 _ => flow,
@@ -83,10 +87,11 @@ impl Clips {
                 clips.cuts.insert(id.index(), cut);
                 inside = Some(id);
             }
-            let is_block_for_absolute = position != Position::Static || b.level == Level::Positioned;
-            let absolute = if is_block_for_absolute { inside } else { absolute };
+            let absolute = if position != Position::Static { inside } else { absolute };
+            let is_item = style.is_some() && doc.tag_name(b.style.node()) == Some("li");
+            let item = if is_item { inside } else { item };
             let parent = if style.is_some() { b.style.node() } else { parent };
-            stack.extend(b.children.iter().map(|&id| Spot { id, parent, flow: inside, absolute }));
+            stack.extend(b.children.iter().map(|&id| Spot { id, parent, flow: inside, absolute, item }));
         }
         clips
     }
@@ -227,6 +232,20 @@ mod tests {
         assert_eq!(of("html{overflow:hidden;width:20px}"), "F255");
         // That of the body is its own then.
         assert_eq!(of("html{overflow:hidden} body{overflow:hidden;width:20px;height:9px}"), "C 0 0 20 9, F255");
+    }
+
+    #[test]
+    fn a_marker_is_cut_with_the_content_of_its_item() {
+        let list = |style: &str, inside: &str| format!("<ul style='margin:0;padding:0 0 0 30px'><li style='{style}'>{inside}</ul>");
+        let two = div("o", 1, "", &div("o", 2, "height:20px", "a"));
+        assert_eq!(drawn(&list("", &two)), "F1, C 30 0 50 40, F2, C -, F0, C 30 0 50 20, a");
+        // An item that cuts, and what is around it.
+        assert_eq!(drawn(&list("overflow:hidden", &two)), "C 30 0 370 40, F1, C 30 0 50 40, F2, C 30 0 370 40, F0, C 30 0 50 20, a");
+        let html = div("o", 3, "", &list("", &div("o", 1, "", "a")));
+        assert_eq!(drawn(&html), "F3, C 0 0 50 40, F1, F0, C 30 0 20 40, a");
+        // Each goes by its own item.
+        let html = list("overflow:hidden;width:50px", &("a".to_string() + &list("list-style:disc", &div("o", 1, "", "b"))));
+        assert_eq!(drawn(&html), "C 30 0 50 59, F1, F0, a, F0, C 60 19 20 40, b");
     }
 
     #[test]
