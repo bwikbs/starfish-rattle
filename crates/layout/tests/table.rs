@@ -475,11 +475,12 @@ fn large_tables() {
         ("empty groups", "<tbody></tbody>".repeat(50_000)),
         ("captions", "<caption>a</caption>".repeat(10_000)),
     ];
-    for (name, html) in pages {
+    let joined = "table{border-collapse:collapse} td,col{border:1px solid}";
+    for ((name, html), css) in pages.iter().flat_map(|p| [(p, ""), (p, joined)]) {
         let start = Instant::now();
         let p = plain(
             &format!("<table id=t style='height:9000px'>{html}</table>"),
-            "",
+            css,
         );
         assert!(p.at("t").height >= 9000.0);
         // The test takes the build for debugging, which is some 10 times slower than the limit is
@@ -523,7 +524,7 @@ fn expand(html: &str) -> String {
 /// elements with an `@`: x, y, width, height. The one of a table is without its captions.
 fn check(cases: &str) {
     let css = "body{margin:0;font-size:16px;line-height:20px} s{display:inline-block;height:10px}
-               .z{border-spacing:0} .z>*>*>*{padding:0}";
+               .c{border-collapse:collapse} .z{border-spacing:0} .z>*>*>*{padding:0}";
     let mut lines = cases.trim().lines();
     while let (Some(html), Some(want)) = (lines.next(), lines.next()) {
         let p = page(&format!("<!DOCTYPE html>{}", expand(html)), css, 400.0);
@@ -1257,4 +1258,137 @@ fn spans_and_percentages_of_heights_as_in_chrome() {
   0,0,20,86 2,2,7,82 11,2,7,40 11,44,7,40
 "##,
     );
+}
+
+#[test]
+fn joined_borders_as_in_chrome() {
+    // Not those tables where Chrome 159 has the right border from a line inside of the table.
+    check(
+        r##"
+<table class=c @><tr><td @ style="border:1px solid">[20,10]<td @ style="border:1px solid">[20,10]<tr><td @ style="border:1px solid">[20,10]<td @ style="border:1px solid">[20,10]</table>
+  0,0,47,27 0.5,0.5,23,13 23.5,0.5,23,13 0.5,13.5,23,13 23.5,13.5,23,13
+<table class=c @><tr><td @ style="border:3px solid">[20,10]<td @ style="border:1px solid">[20,10]<tr><td @ style="border:1px solid">[20,10]<td @ style="border:5px solid">[20,10]</table>
+  0,0,56,36 1.5,1.5,25,15 26.5,1.5,27,15 1.5,16.5,25,17 26.5,16.5,27,17
+<table class=c @ style="border:5px solid;padding:9px"><tr><td @>[20,10]<td @ style="border:2px solid">[20,10]</table>
+  0,0,56,22 2.5,2.5,25.5,17 28,2.5,25.5,17
+<table class=c @ style="border:5px solid;width:100px"><tr><td @>[20,10]<td @ style="border:2px solid">[20,10]</table>
+  0,0,100,22 2.5,2.5,47.5,17 50,2.5,47.5,17
+<table class=c @><tr><td @ style="border:1px solid">[20,10]<tr><td @ style="border:9px solid">[20,10]<tr><td @ style="border:3px solid">[20,10]</table>
+  0,0,40,58 4.5,0.5,31,17 4.5,17.5,31,21 4.5,38.5,31,18
+<table class=c @><tr><td @ style="border:9px solid">[20,10]<tr><td @ style="border:1px solid">[20,10]<tr><td @ style="border:3px solid">[20,10]</table>
+  0,0,40,60 4.5,4.5,31,21 4.5,25.5,31,18 4.5,43.5,31,15
+<table class=c @><tr style="border-bottom:3px solid"><td @>[20,10]<td @>[20,10]<tr><td @>[20,10]</table>
+  0,0,44,27 0,0,22,13.5 22,0,22,13.5 0,13.5,22,13.5
+<table class=c @><tr style="border:3px solid"><td @>[20,10]<td @>[20,10]<tr style="border:3px solid"><td @>[20,10]</table>
+  0,0,50,33 1.5,1.5,23.5,15 25,1.5,23.5,15 1.5,16.5,23.5,15
+<table class=c @><thead style="border:3px solid"><tr><td @>[20,10]<tbody style="border-top:5px solid"><tr><td @>[20,10]<tr><td @>[20,10]</table>
+  0,0,28,44 1.5,1.5,25,16 1.5,17.5,25,14.5 1.5,32,25,12
+<table class=c @><col style="border:3px solid"><col><tr><td @>[20,10]<td @>[20,10]<tr><td @ colspan=2>[20,10]</table>
+  0,0,50,30 1.5,1.5,25,13.5 26.5,1.5,23.5,13.5 1.5,15,48.5,13.5
+<table class=c @><colgroup style="border:3px solid"><col><col></colgroup><tr><td @>[20,10]<td @>[20,10]</table>
+  0,0,50,18 1.5,1.5,23.5,15 25,1.5,23.5,15
+<table class=c @><tr><td @ style="border:3px solid" colspan=2>[20,10]<tr><td @ style="border:1px solid">[20,10]<td @ style="border:7px solid">[20,10]</table>
+  0,0,60,41 1.5,1.5,55,17 1.5,18.5,26,19 27.5,18.5,29,19
+<table class=c @><tr><td @ rowspan=2 style="border:1px solid">[20,10]<td @ style="border:3px solid">[20,10]<tr><td @ style="border:9px solid">[20,10]</table>
+  0,0,63,45 0.5,1.5,27,39 27.5,1.5,31,18 27.5,19.5,31,21
+<table class=c @><tr><td @ style="border:3px solid">[20,10]<tr><td @ style="border:1px solid">[20,10]<td @ style="border:7px solid">[20,10]</table>
+  0,0,60,39 1.5,1.5,26,15 1.5,16.5,26,19 27.5,16.5,29,19
+<table @ border=1 class=c><tr><td @>[20,10]<td @>[20,10]</table>
+  0,0,47,14 0.5,0.5,23,13 23.5,0.5,23,13
+<table @ border=6 class=c><tr><td @>[20,10]<td @>[20,10]</table>
+  0,0,57,24 3,3,25.5,18 28.5,3,25.5,18
+<table class=c @ style="border:5px solid"><caption @>[20,10]</caption><tr><td @>[20,10]</table>
+  0,10,32,22 0,0,32,10 2.5,12.5,27,17
+<table class=c @ style="border:5px solid"></table>
+  0,0,0,0
+<table class=c @ style="border:5px solid"><tr></table>
+  0,0,0,0
+<table class=c @ style="table-layout:fixed;width:200px"><tr><td @ style="border:3px solid;width:40px">[20,10]<td @ style="border:1px solid">[20,10]<td @ style="border:1px solid">[20,10]</table>
+  0,0,200,18 1.5,1.5,45,15 46.5,1.5,76.5,15 123,1.5,76.5,15
+<table class=c @><tr><td @ style="border:1px solid">[20,10]<tr><td @ style="border-top:0">[20,10]</table>
+  0,0,24,26 0.5,0.5,23,13 0.5,13.5,23,12.5
+<table @ class=c><tr><td @ style="border:8px solid">[10,10]<tr><td @>[10,10]<td @>[10,10]</table>
+  0,0,36,40 4,4,20,20 4,24,20,16 24,24,12,16
+<table @ class=c><tr><td @ colspan=2 style="border:8px solid">[10,10]<tr><td @ colspan=4>[60,10]</table>
+  0,0,70,40 4,4,62,20 4,24,62,16
+<table @ class=c><tr><td @ colspan=4>[60,10]<tr><td @ colspan=2 style="border:8px solid">[10,10]</table>
+  0,0,70,40 4,0,62,16 4,16,62,20
+<table @ class=c><tr><td @ colspan=6>[60,10]<tr><td @ colspan=2 style="border:8px solid">[10,10]<td @ colspan=2>[10,10]</table>
+  0,0,66,40 4,0,62,16 4,16,34.4375,20 38.4375,16,27.5625,20
+<table @ class=c><tr><td @ colspan=6>[60,10]<tr><td @ style="border:8px solid">[10,10]<td @>[10,10]</table>
+  0,0,66,40 4,0,62,16 4,16,34.4375,20 38.4375,16,27.5625,20
+<table @ class=c style="border:6px solid"><tr><td @ colspan=6>[60,10]<tr><td @ style="border:8px solid">[10,10]<td @>[10,10]</table>
+  0,0,75,46 4,3,68,19 4,22,34.8594,20 38.8594,22,33.1406,20
+<table @ class=c><tr><td @ colspan=3 style="border:4px solid">[60,10]<tr><td @ style="border:8px solid">[10,10]</table>
+  0,0,74,44 4,2,66,18 4,20,66,20
+<table @ class=c><col style="border:8px solid"><tr><td @ colspan=3>[60,10]</table>
+  0,0,78,28 4,4,70,20
+<table @ class=c><col><col style="border:8px solid"><tr><td @ colspan=3>[60,10]</table>
+  0,0,62,12 0,0,62,12
+<table @ class=c><col span=2><col style="border:8px solid"><tr><td @>[60,10]</table>
+  0,0,62,12 0,0,62,12
+<table @ class=c><col span=2><col width=20 style="border:8px solid"><tr><td @>[60,10]</table>
+  0,0,86,20 0,4,62,12
+<table @ class=c><colgroup style="border:8px solid"><col><col></colgroup><tr><td @>[60,10]</table>
+  0,0,78,28 4,4,70,20
+<table @ class=c><tr style="border:8px solid"><td @>[60,10]<tr><td @>[60,10]<td @>[60,10]</table>
+  0,0,136,40 4,4,66,20 4,24,66,16 70,24,62,16
+<table @ class=c><tr><td @ colspan=2 rowspan=2 style="border:6px solid">[10,10]<td @ style="border:2px solid">[10,10]<tr><td @ style="border:4px solid">[10,10]</table>
+  0,0,40,37 3,3,18,31 21,3,17,15 21,18,17,16
+<table @ class=c><colgroup style="border:8px solid"></colgroup><colgroup span=2 style="border:4px solid"></colgroup><tr><td @>[10,10]<td @>[10,10]<td @>[10,10]</table>
+  0,0,56,28 4,4,20,20 24,4,16,20 40,4,14,20
+<table @ class=c><tbody style="border:4px solid"><tr><td @>[10,10]<tr><td @>[10,10]<tbody style="border:2px solid"><tr><td @>[10,10]</table>
+  0,0,20,46 2,2,16,14 2,16,16,14 2,30,16,15
+<table @ class=c style="border-spacing:9px;border:3px solid;padding:20px"><tr><td @ style="padding:5px;border:1px solid">[10,10]<td @>[10,10]</table>
+  0,0,39,26 1.5,1.5,22,23 23.5,1.5,14,23
+<table @ class=c style="width:100%;margin:12px 0"><tr><td @ style="border:1px solid;padding:6px 13px">{20,20}<td @ style="border:1px solid;padding:6px 13px">{40,40}<tr><td @ style="border:1px solid;padding:6px 13px">{20,20}<td @ style="border:1px solid;padding:6px 13px">{40,30}</table>
+  0,12,400,67 0.5,12.5,153.625,33 154.125,12.5,245.375,33 0.5,45.5,153.625,33 154.125,45.5,245.375,33
+<div style="display:flex"><table @ class=c style="border:4px solid"><tr><td @ style="border:2px solid">[10,10]</table><div @>[10,40]</div></div>
+  0,0,20,40 2,2,16,36 20,0,10,40
+<div @ style="float:left"><table @ class=c style="border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]</table></div>
+  0,0,52,32 0,0,52,32 5,5,42,22
+<div @ style="position:absolute;padding:1px"><table @ class=c style="border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]</table></div>
+  0,0,54,34 1,1,52,32 6,6,42,22
+<table @ class=c style="position:absolute;right:0;border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]</table>
+  348,0,52,32 353,5,42,22
+<div @ style="display:inline-block"><table @ class=c style="display:inline-table;border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]</table></div>
+  0,0,52,32 0,0,52,32 5,5,42,22
+<table @ class=c style="height:100px;border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]<tr><td @>[30,10]</table>
+  0,0,52,100 5,5,42,49.8906 5,54.8906,42,43.1094
+<table @ class=c style="height:100px;width:150px;box-sizing:content-box;border:4px solid;padding:7px"><tr><td @ style="border:10px solid">[30,10]<tr><td @>[30,10]</table>
+  0,0,160,107 5,5,150,53.6562 5,58.6562,150,46.3438
+<table @ class=c><tr><td @ style="width:50px;box-sizing:border-box;border:10px solid">[3,10]<td @ style="width:50px;border:10px solid">[3,10]</table>
+  0,0,122,32 5,5,50,22 55,5,62,22
+<table @ class=c><tr><td @ style="border:1px solid"><table @><tr><td @ style="border:2px solid">[10,10]</table></table>
+  0,0,24,24 0.5,0.5,23,23 2,2,20,20 4,4,16,16
+<table @ class=c><tr><td @ style="border:4px solid"><table @ class=c><tr><td @ style="border:2px solid">[10,10]</table></table>
+  0,0,26,26 2,2,22,22 5,5,16,16 6,6,14,14
+<table @ class=c style="table-layout:fixed;width:200px"><tr><td @>[10,10]<td @ colspan=3 style="border:4px solid">[10,10]</table>
+  0,0,200,20 0,2,49.5,16 49.5,2,148.5,16
+<table @ class=c style="table-layout:fixed;width:200px"><tr><td @ style="width:40px">[10,10]<td @ colspan=3>[10,10]<tr><td @>[10,10]<td @ style="border:4px solid">[10,10]</table>
+  0,0,200,32 0,0,42,14 42,0,158,14 0,14,42,16 42,14,52.6562,16
+<table @ class=c style="table-layout:fixed;width:200px"><col><col><col style="border:6px solid"><tr><td @>[10,10]</table>
+  0,0,200,18 0,3,65.6562,12
+<table @ class=c><tr><td @>[10,10]<tr><td @>[10,10]<tbody style="border:8px solid"></tbody><tbody><tr><td @>[10,10]</table>
+  0,0,12,36 0,0,12,12 0,12,12,12 0,24,12,12
+"##,
+    );
+}
+
+#[test]
+fn joined_borders_have_a_limit() {
+    // 1,500 rows with 1,000 columns: the second table is over it, and has two borders at each side.
+    let row = "<tr><td>a";
+    let table = |id: &str| {
+        let first = format!("<tr>{}", "<td>".repeat(1000));
+        format!(
+            "<table id={id}><tr><td id=c{id}>a{}{first}</table>",
+            row.repeat(1499)
+        )
+    };
+    let css = "table{border-collapse:collapse;border-spacing:3px} td{border:6px solid}";
+    let p = plain(&(table("a") + &table("b")), css);
+    assert_eq!(p.at("ca").height, 26.0);
+    assert_eq!(p.at("cb").height, 32.0);
+    assert_eq!(p.at("cb").x, 0.0);
 }

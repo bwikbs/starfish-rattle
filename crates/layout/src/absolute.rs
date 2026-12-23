@@ -8,7 +8,7 @@ use crate::block::{Given, layout_fitted};
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, translate};
 use crate::dimensions::{Dimensions, Rect};
 use crate::measure::TextMeasurer;
-use crate::sizes::{cut, edges, height_limits, resolve, resolve_if_known, width_limits};
+use crate::sizes::{cut, height_limits, resolve, resolve_if_known, width_limits};
 
 /// Lay out the `Level::Positioned` boxes, in document order, once the flow is laid out. Until then
 /// the `content` of such a box is `(static x, static y, 0, 0)`. One inside another is met here, too.
@@ -70,7 +70,7 @@ fn layout_absolute<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb: Rect, cx:
     };
 
     // Between two insets, a size of `auto` is what they leave.
-    let d = edges(&style, cb.width);
+    let d = b.edges(&style, cb.width);
     let border = d.border_box();
     let outer = d.margin_box();
     let stretches =

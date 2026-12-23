@@ -20,7 +20,7 @@ use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::{other_side, replaced_size};
 use crate::sizes::{
-    Limits, cut, edges, gap, height_limits, nearest, resolve_if_known, width_limits,
+    Limits, cut, gap, height_limits, nearest, resolve_if_known, width_limits,
 };
 use crate::table::{captions_height, table_widths};
 
@@ -213,7 +213,7 @@ impl Flex {
         let b = tree.get(id);
         let s = style_of(cx.styled, b.style);
         let width = self.size[X];
-        let d = edges(&s, width);
+        let d = b.edges(&s, width);
         let pb = [
             d.padding.left + d.padding.right + d.border.left + d.border.right,
             d.padding.top + d.padding.bottom + d.border.top + d.border.bottom,
