@@ -71,6 +71,9 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
   - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
   - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - 덜 읽힌 progressive JPEG는 계수 그대로라 8×8 블록이 보인다(Chrome은 libjpeg의 block smoothing으로 부드럽게 한다. 다 읽힌 파일은 같다).
+  - 끊긴 JPEG는 마지막으로 온전한 MCU 행까지 보인다. Chrome은 `EOI`가 없으면 끝의 MCU 행 하나를, progressive의 첫 스캔에서는 둘이나 셋을 더 비우고, 성분이 스캔마다 따로 오는 baseline은 아예 비운다.
+  - 뒤쪽 스캔의 머리말이나 표가 깨진 progressive JPEG는 그때까지의 그림을 보인다(Chrome은 파일을 한꺼번에 받으면 비워 둔다).
   - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
   - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
 
@@ -837,7 +840,7 @@ pub enum DecodeError {
     Unsupported,
     /// `width * height > max_pixels`.
     TooLarge,
-    /// 스캔이 하나도 없다.
+    /// 스캔이 하나도 없거나 온전한 행이 하나도 없다.
     NoPixels,
 }
 
@@ -850,7 +853,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
-- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). JPEG-B가 넣고, JPEG-A에서는 회색(128)에 알파 255다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). 모든 성분의 (progressive는 첫 DC 스캔의) MCU 행이 온전한 데까지가 있는 부분이고, 다음 MCU 행이 있어야 거를 수 있는 끝의 행은 뺀다. 한 행도 없으면 `NoPixels`다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
 - PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
 - JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.

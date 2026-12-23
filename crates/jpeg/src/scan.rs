@@ -3,6 +3,7 @@
 //! up to the end of the MCU, and the numbers of the restart markers tell how much is missing.
 
 use crate::idct::idct;
+use crate::progressive::Band;
 use crate::{Component, DecodeError, Frame, MAX_MCU_BLOCKS, Segment, Tables, ZIGZAG, next_marker};
 
 /// Codes up to this length are looked up at once.
@@ -51,7 +52,7 @@ impl Huffman {
     }
 }
 
-struct Bits<'a> {
+pub struct Bits<'a> {
     data: &'a [u8],
     /// The next byte to read. It never goes beyond a marker.
     at: usize,
@@ -124,7 +125,7 @@ impl Bits<'_> {
     /// The value of the next code. `value_bits` can be called after it without another `fill`.
     /// Follows libjpeg's jdhuff.c.
     #[inline(always)]
-    fn decode(&mut self, table: &Huffman) -> u8 {
+    pub fn decode(&mut self, table: &Huffman) -> u8 {
         self.fill();
         let fast = table.fast[self.peek(FAST) as usize];
         if fast != 0 {
@@ -147,14 +148,27 @@ impl Bits<'_> {
         0
     }
 
+    /// `n` bits, 1 to 15. It also can be called after `decode`.
+    #[inline(always)]
+    pub fn take(&mut self, n: u32) -> u32 {
+        let value = self.peek(n);
+        self.skip(n);
+        value
+    }
+
+    #[inline(always)]
+    pub fn bit(&mut self) -> bool {
+        self.fill();
+        self.take(1) != 0
+    }
+
     /// `RECEIVE` and `EXTEND` (F.2.2.1): a value of `n` bits, 0 to 15.
     #[inline(always)]
-    fn value_bits(&mut self, n: u32) -> i32 {
+    pub fn value_bits(&mut self, n: u32) -> i32 {
         if n == 0 {
             return 0;
         }
-        let value = self.peek(n) as i32;
-        self.skip(n);
+        let value = self.take(n) as i32;
         if value < 1 << (n - 1) { value - (1 << n) + 1 } else { value }
     }
 
@@ -211,29 +225,35 @@ impl Bits<'_> {
     }
 }
 
+/// How to read a block, with the tables for it.
+#[derive(Clone, Copy)]
+enum Coding<'a> {
+    Sequential { dc: &'a Huffman, ac: &'a Huffman },
+    Dc(&'a Huffman, Band),
+    RefineDc(Band),
+    Ac(&'a Huffman, Band),
+    RefineAc(&'a Huffman, Band),
+}
+
 /// What a scan says of a component.
 struct Part<'a> {
     component: usize,
-    dc: &'a Huffman,
-    ac: &'a Huffman,
+    coding: Coding<'a>,
     quant: [u16; 64],
     last_dc: i32,
 }
 
 /// Reads the scan that starts with `segment` (B.2.3). Gives where it ends.
-/// If it has only components that already had one, it is not read, or a file with many of them would take long.
+/// If a sequential one has only components that already had one, it is not read, or a file with many would take long.
 /// Follows libjpeg's jdinput.c and, for the restarts, jdhuff.c.
 pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) -> Result<usize, DecodeError> {
     let unscanned = frame.unscanned();
     let mut parts = read_parts(segment.body, frame, tables).ok_or(DecodeError::BadHeader)?;
-    if frame.unscanned() == unscanned {
+    if !frame.progressive && frame.unscanned() == unscanned {
         return Ok(segment.end);
     }
-    for component in &mut frame.components {
-        if component.plane.is_empty() {
-            // Gray, for what is missing.
-            component.plane = vec![128; component.stride * frame.mcus.1 * component.v * 8];
-        }
+    for part in &parts {
+        frame.components[part.component].allocate(frame.progressive);
     }
 
     // The MCU of a single component is one block, whatever its sampling factors are (A.2.2).
@@ -249,6 +269,8 @@ pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) 
 
     let mut bits = Bits { data, at: segment.end, buffer: 0, count: 0, padding: 0 };
     let mut exhausted = false;
+    // The MCUs up to the last whole one.
+    let mut whole = 0;
     for (n, start) in (0..total).step_by(interval).enumerate() {
         if n != 0 && bits.restart(((n - 1) % 8) as u8) {
             exhausted = false;
@@ -260,6 +282,8 @@ pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) 
         for part in &mut parts {
             part.last_dc = 0;
         }
+        // The blocks that have nothing more in the band.
+        let mut run = 0;
         for mcu in start..(start + interval).min(total) {
             let (x, y) = (mcu % columns, mcu / columns);
             for part in &mut parts {
@@ -267,10 +291,27 @@ pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) 
                 let (h, v) = if single { (1, 1) } else { (component.h, component.v) };
                 for row in 0..v {
                     for column in 0..h {
-                        let mut block = [0; 64];
-                        bits.read_block(part.dc, part.ac, &mut part.last_dc, &mut block);
-                        let to = (y * v + row) * 8 * component.stride + (x * h + column) * 8;
-                        idct(&block, &part.quant, &mut component.plane[to..], component.stride);
+                        let (x, y) = (x * h + column, y * v + row);
+                        if let Coding::Sequential { dc, ac } = part.coding {
+                            let mut block = [0; 64];
+                            bits.read_block(dc, ac, &mut part.last_dc, &mut block);
+                            let to = y * 8 * component.stride + x * 8;
+                            idct(&block, &part.quant, &mut component.plane[to..], component.stride);
+                            continue;
+                        }
+                        let block = &mut component.blocks[y * (component.stride / 8) + x];
+                        let before = *block;
+                        match part.coding {
+                            Coding::Dc(table, band) => bits.read_dc(table, band, &mut part.last_dc, block),
+                            Coding::RefineDc(band) => bits.refine_dc(band, block),
+                            Coding::Ac(table, band) => bits.read_ac(table, band, &mut run, block),
+                            Coding::RefineAc(table, band) => bits.refine_ac(table, band, &mut run, block),
+                            Coding::Sequential { .. } => {}
+                        }
+                        // Half a block of zeros is worse than none. Like libjpeg, only the end of the file counts.
+                        if bits.exhausted() && bits.at == data.len() {
+                            *block = before;
+                        }
                     }
                 }
             }
@@ -278,21 +319,34 @@ pub fn scan(data: &[u8], segment: &Segment, frame: &mut Frame, tables: &Tables) 
             if exhausted {
                 break;
             }
+            whole = mcu + 1;
+        }
+    }
+
+    // A marker that comes too early ends the scan, but not the file, so that all of it counts as read.
+    let done = if next_marker(data, bits.at).is_some() { rows } else { whole / columns };
+    for part in &parts {
+        let component = &mut frame.components[part.component];
+        if let Coding::Sequential { .. } | Coding::Dc(..) = part.coding {
+            let mcus = if done == rows { frame.mcus.1 } else if single { done / component.v } else { done };
+            component.rows = component.rows.max(mcus);
         }
     }
     Ok(bits.at)
 }
 
-/// `None` if the header of the scan is broken or a table is missing. The band and the approximation do not matter,
-/// since they always are the same. Follows libjpeg's jdmarker.c and jdinput.c.
+/// `None` if the header of the scan is broken or a table is missing. In sequential files the band and the approximation
+/// do not matter, since they always are the same. Follows libjpeg's jdmarker.c and jdinput.c.
 fn read_parts<'a>(body: &[u8], frame: &mut Frame, tables: &'a Tables) -> Option<Vec<Part<'a>>> {
     let (&count, rest) = body.split_first()?;
     if !(1..=4).contains(&count) || rest.len() != count as usize * 2 + 3 {
         return None;
     }
+    let choices = count as usize * 2;
+    let band = Band::read([rest[choices], rest[choices + 1], rest[choices + 2]], count as usize);
     let mut parts: Vec<Part> = Vec::new();
     let mut blocks = 0;
-    for choice in rest[..count as usize * 2].chunks_exact(2) {
+    for choice in rest[..choices].chunks_exact(2) {
         // Some files give all components the same id.
         let matches = |(i, c): (usize, &Component)| c.id == choice[0] && parts.iter().all(|p| p.component != i);
         let index = (0..frame.components.len()).find(|&i| matches((i, &frame.components[i])))?;
@@ -301,13 +355,21 @@ fn read_parts<'a>(body: &[u8], frame: &mut Frame, tables: &'a Tables) -> Option<
             component.quant = *tables.quant.get(component.table)?;
         }
         blocks += component.h * component.v;
-        parts.push(Part {
-            component: index,
-            dc: tables.dc.get((choice[1] >> 4) as usize)?.as_ref()?,
-            ac: tables.ac.get((choice[1] & 15) as usize)?.as_ref()?,
-            quant: component.quant?,
-            last_dc: 0,
-        });
+        // A progressive scan needs only one table or none.
+        let dc = tables.dc.get((choice[1] >> 4) as usize).and_then(|table| table.as_ref());
+        let ac = tables.ac.get((choice[1] & 15) as usize).and_then(|table| table.as_ref());
+        let coding = if !frame.progressive {
+            Coding::Sequential { dc: dc?, ac: ac? }
+        } else {
+            let band = band?;
+            match (band.is_dc(), band.refines) {
+                (true, false) => Coding::Dc(dc?, band),
+                (true, true) => Coding::RefineDc(band),
+                (false, false) => Coding::Ac(ac?, band),
+                (false, true) => Coding::RefineAc(ac?, band),
+            }
+        };
+        parts.push(Part { component: index, coding, quant: component.quant?, last_dc: 0 });
     }
     if count > 1 && blocks > MAX_MCU_BLOCKS { None } else { Some(parts) }
 }
