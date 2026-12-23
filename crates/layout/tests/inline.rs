@@ -1302,3 +1302,184 @@ fn boxes_on_a_line_are_on_whole_64ths() {
     // The line is 627 + 640 + 1253 + 640 wide, so there is 3240 / 2 before it.
     assert_eq!([b, c], [1620.0 + 627.0, 1620.0 + 627.0 + 640.0 + 1253.0]);
 }
+
+/// The `InlineBox`es of the element `id`.
+fn fragments<'a>(t: &'a BoxTree, doc: &Document, id: &str) -> Vec<&'a LayoutBox> {
+    let boxes = t.preorder().into_iter().map(|b| t.get(b));
+    let is_it = |b: &LayoutBox| doc.get_attribute(b.style.node(), "id") == Some(id);
+    boxes
+        .filter(|b| b.kind == BoxKind::InlineBox && is_it(b))
+        .collect()
+}
+
+// From starfish-rs crates/layout/src/lib.rs @ 1a56606. The words are beside the box and not in it, and
+// the metrics of `Fixed` are 10 + 2.5.
+#[test]
+fn inline_box_fragment_per_line_and_padding_takes_space() {
+    let (doc, t) = build(
+        "<html><body><p id='p'>aa <span id='s'>bb cc dd</span> ee</p></body></html>",
+        "body{margin:0} p{margin:0;font-size:10px} \
+         #s{padding:0 4px;border:1px solid red;background:#ff0}",
+    );
+    let root = layout(&doc, &t, 100.0, &Fixed);
+    let lines = kids(&root, by_id(&root, &doc, "p"));
+    assert_eq!(lines.len(), 2);
+    let names = |line: &LayoutBox| -> Vec<String> {
+        let boxes = kids(&root, line).into_iter();
+        boxes
+            .map(|b| b.text.clone().unwrap_or("[".to_string()))
+            .collect()
+    };
+    assert_eq!(names(lines[0]), ["aa", "[", "bb", "cc"]);
+    assert_eq!(names(lines[1]), ["[", "dd", "ee"]);
+    let rect = |x: f32, y: f32, width: f32, height: f32| starfish_layout::Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let boxes = fragments(&root, &doc, "s");
+    // First fragment: left padding + border only (slice), around bb cc.
+    assert_eq!(boxes[0].dimensions.border_box(), rect(30.0, -1.0, 55.0, 14.5));
+    // Last fragment: right padding + border only, around dd.
+    assert_eq!(boxes[1].dimensions.border_box(), rect(0.0, 11.5, 25.0, 14.5));
+    assert_eq!([boxes[0].ends, boxes[1].ends], [[true, false], [false, true]]);
+    assert!(boxes.iter().all(|b| b.children.is_empty()));
+    // The right padding + border shift the next word; line height unchanged.
+    assert_eq!(kids(&root, lines[1])[2].dimensions.content.x, 35.0);
+    assert_eq!(lines[1].dimensions.content.y, 12.5);
+}
+
+// From starfish-rs crates/layout/src/boxtree.rs @ 1a56606, with a line of an element that only goes through.
+#[test]
+fn split_inline_has_start_edge_first_and_end_edge_last() {
+    let (doc, t) = build(
+        "<body><b id=b><span id=s>aa<div>bb</div>mm<div>dd</div>cc</span>ee</b>",
+        "body{margin:0} #s{padding:0 4px;background:#ff0} #b{background:red}",
+    );
+    let root = layout(&doc, &t, 400.0, &Fixed);
+    let ends = |id: &str| -> Vec<(f32, f32, [bool; 2])> {
+        let boxes = fragments(&root, &doc, id).into_iter();
+        boxes
+            .map(|f| {
+                (
+                    f.dimensions.border_box().width,
+                    f.dimensions.content.x,
+                    f.ends,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        ends("s"),
+        [
+            (24.0, 4.0, [true, false]),
+            (20.0, 0.0, [false, false]),
+            (24.0, 0.0, [false, true]),
+        ]
+    );
+    assert_eq!(
+        ends("b"),
+        [
+            (24.0, 0.0, [true, false]),
+            (20.0, 0.0, [false, false]),
+            (44.0, 0.0, [false, true]),
+        ]
+    );
+}
+
+/// Where the parts of `#s` are, as `[left right]` of the border box in each line, without the brackets of
+/// the ends that are not there.
+#[test]
+fn parts_of_an_inline_box_go_from_its_start_to_its_end() {
+    let css = "body,p{margin:0} p{width:100px;font-size:10px} .e{padding:0 4px} .f{float:left;width:30px;height:5px}
+        b{background:red} .r{text-align:right} .c{text-align:center} .i{text-indent:20px} .w{white-space:pre-wrap}
+        .k{display:inline-block;width:20px} .n{margin:0 -5px 0 7px} .g{background:none;border-left:3px solid}";
+    for (html, want) in [
+        ("a <b id=s>bb</b> c", "[20 40]"),
+        // With the spaces in it, but not those at the end of a line.
+        ("a<b id=s> bb </b>c", "[10 50]"),
+        ("a <b id=s>bb </b>", "[20 40]"),
+        ("aaaaaa <b id=s>bb ccc</b>", "[70 90, 0 30]"),
+        ("aaaaaa <b id=s>bb </b>ccc", "[70 90]"),
+        ("aaaaaaaa <b id=s>bb</b>", "[0 20]"),
+        ("aaa <b id=s class=e>bbb ccc ddd</b>", "[40 74, 0 74]"),
+        // Between the lines of a `<br>`, and around one.
+        ("<b id=s>a<br>bb<br><br>c</b>", "[0 10, 0 20, 0 0, 0 10]"),
+        ("<b id=s class=e><br></b>a", "[0 8]"),
+        // Without anything in it.
+        ("a<b id=s class=e></b>b", "[10 18]"),
+        ("a<b id=s></b>b", "[10 10]"),
+        ("<b id=s></b>", ""),
+        ("<b id=s class=e></b>", "[0 8]"),
+        // One in another, and atomic boxes in it.
+        ("<b id=s class=e>a<b class=e>b</b></b>", "[0 36]"),
+        ("<b class=e>a<b id=s class=e>b</b></b>", "[14 32]"),
+        ("<b id=s class=e><i class=k></i></b>", "[0 28]"),
+        // The rest of the line has room before it.
+        ("<p class=r>a <b id=s>bb cc dddd</b></p>", "[50 100, 60 100]"),
+        ("<p class=c><b id=s class=e>bb</b></p>", "[36 64]"),
+        ("<p class=i><b id=s>bb cccccc</b></p>", "[20 40, 0 60]"),
+        // White space that stays, over the end of the line.
+        ("<p class=w><b id=s>aaaa   </b></p>", "[0 70]"),
+        ("<p class=w><b id=s>aaaaaaaaa   b</b></p>", "[0 120, 0 10]"),
+        // Margins are outside of it.
+        ("a<b id=s class='e n'>b</b>c", "[17 35]"),
+        ("a<b id=s style='margin:0 -9px'></b>", "[1 1]"),
+        ("a<b id=s style='margin:0 0 0 7px'><b style='margin-right:-9px'></b></b>", "[17 17]"),
+        ("a<b id=s style='position:relative;left:5px'>b</b>", "[15 25]"),
+        ("a<b id=s class=e><b style='margin-right:-6px'></b></b>", "[10 12]"),
+        // Beside floats, met before it and in it.
+        ("<i class=f></i><b id=s>bb</b>", "[30 50]"),
+        ("<b id=s>a<i class=f></i>b</b>", "[30 50]"),
+        // Only a border.
+        ("<b id=s class=g>a</b>", "[0 13]"),
+        ("<b id=s class=g style=border-color:transparent>a</b>", ""),
+        ("<b id=s class=g style=border-left-width:0>a</b>", ""),
+        ("<b id=s class=g style='border:0;box-shadow:1px 1px red'>a</b>", "[0 10]"),
+        ("<b id=s style='background:linear-gradient(red,red)'>a</b>", "[0 10]"),
+        ("<b id=s style='background:none;padding:9px'>a</b>", ""),
+    ] {
+        let html = if html.starts_with("<p") { html.to_string() } else { format!("<p>{html}</p>") };
+        let (doc, t) = build(&html, css);
+        let root = layout(&doc, &t, 400.0, &Fixed);
+        let part = |b: &LayoutBox| {
+            let r = b.dimensions.border_box();
+            let [left, right] = [["", "["], ["", "]"]];
+            let [start, end] = b.ends.map(usize::from);
+            format!("{}{} {}{}", left[start], r.x, r.x + r.width, right[end])
+        };
+        let got: Vec<String> = fragments(&root, &doc, "s").into_iter().map(part).collect();
+        assert_eq!(got.join(", "), want, "{html}");
+    }
+}
+
+/// The font of a part gives it its height, and not its line, nor what is in it.
+#[test]
+fn parts_of_an_inline_box_are_as_high_as_their_font() {
+    let tops = |html: &str| -> Vec<(f32, f32)> {
+        let css = "body{margin:0;font-size:20px;line-height:35px} b{background:red}";
+        let (doc, t) = build(html, css);
+        let root = layout(&doc, &t, 400.0, &Fixed);
+        let boxes = fragments(&root, &doc, "s").into_iter();
+        boxes
+            .map(|b| b.dimensions.content)
+            .map(|r| (r.y, r.height))
+            .collect()
+    };
+    // 20 + 5 px, and 5 px above.
+    assert_eq!(tops("<b id=s>a</b>"), [(5.0, 25.0)]);
+    assert_eq!(tops("<b id=s style=line-height:9px>a</b>"), [(5.0, 25.0)]);
+    assert_eq!(
+        tops("<b id=s>a<i style=font-size:40px;line-height:70px>b</i></b>"),
+        [(30.0, 25.0)]
+    );
+    assert_eq!(tops("a<b id=s style=font-size:12px>b</b>"), [(13.0, 15.0)]);
+    // It moves with what is in it, and with what it is in.
+    let moved = "<i style=position:relative;top:3px><b id=s style=position:relative;top:1px>a</b></i>";
+    assert_eq!(tops(moved), [(9.0, 25.0)]);
+    assert_eq!(
+        tops("<b id=s>a<i style=position:relative;top:3px>b</i></b>"),
+        [(5.0, 25.0)]
+    );
+}

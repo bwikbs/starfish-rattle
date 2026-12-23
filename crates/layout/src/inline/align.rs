@@ -39,6 +39,9 @@ pub(super) fn fallback_extent<M: TextMeasurer>(word: &Word, cx: &Cx<M>) -> Optio
 
 /// What an inline box, or the container of the lines, gives the words in it.
 pub(super) struct Inline {
+    pub(super) node: NodeId,
+    /// Whether it has a background, border or shadow.
+    pub(super) is_painted: bool,
     /// What a line with it takes above its baseline and below it (CSS 2.1 §10.8.1). This and
     /// `offset` include the boxes around it.
     pub(super) above: f32,
@@ -62,6 +65,8 @@ impl Inline {
         let metrics = cx.m.line_metrics(&font);
         let (above, below) = extent(&style, &metrics);
         let mut inline = Inline {
+            node,
+            is_painted: is_painted(&style),
             above,
             below,
             ascent: metrics.ascent,
@@ -77,6 +82,20 @@ impl Inline {
         }
         inline
     }
+}
+
+fn is_painted(s: &ComputedStyle) -> bool {
+    let borders = [
+        s.border_top_width,
+        s.border_right_width,
+        s.border_bottom_width,
+        s.border_left_width,
+    ];
+    let mut borders = borders.iter().zip(&s.border_color);
+    s.background_color.a > 0
+        || s.background_image.is_some()
+        || s.box_shadow.is_some_and(|shadow| shadow.color.a > 0)
+        || borders.any(|(width, color)| *width > 0.0 && color.a > 0)
 }
 
 /// The width of the containing block, and its height if it is known.

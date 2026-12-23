@@ -85,8 +85,6 @@ pub(super) enum What {
         edge: f32,
     },
     /// The end of one, with those on the right.
-    // `node` is for the pieces that are painted, which the package INLINEBOX makes.
-    #[allow(dead_code)]
     Close { node: NodeId, edge: f32 },
     /// A `Float` or `Positioned` box.
     Out(BoxId),
