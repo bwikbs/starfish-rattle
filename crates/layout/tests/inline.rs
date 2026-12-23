@@ -446,28 +446,535 @@ fn anonymous_block_inherits_text_align() {
     assert_eq!(kids(&tree, line)[0].dimensions.content.x, 70.0);
 }
 
+/// The box tree of `html` in a paragraph this wide, with words of 10 px per char, 20 px lines at 16 px,
+/// and the classes `L` and `R` (floats of 30 x 15), `I` (an inline-block of 20 x 20) and `A` (absolute).
+fn lines_of(html: &str, css: &str, width: f32) -> (Document, BoxTree) {
+    let all = ".L{float:left;width:30px;height:15px} .R{float:right;width:30px;height:15px}
+        .I{display:inline-block;width:20px;height:20px} .A{position:absolute;width:5px;height:5px}
+        body,p{margin:0} i,b{font-weight:normal}";
+    let (doc, t) = build(&format!("<div id=p>{html}</div>"), &format!("{all} {css}"));
+    let tree = layout(&doc, &t, width, &Fixed);
+    (doc, tree)
+}
+
+/// What is in each line, as `y height: name@x..`. A name is that of a class if there is no text.
+fn drawn(html: &str, css: &str, width: f32) -> Vec<String> {
+    let (doc, tree) = lines_of(html, css, width);
+    let name = |b: &LayoutBox| {
+        let class = doc.get_attribute(b.style.node(), "class").unwrap_or("?");
+        b.text.clone().unwrap_or(class.to_string())
+    };
+    let mut out = Vec::new();
+    for line in kids(&tree, by_id(&tree, &doc, "p")) {
+        let r = line.dimensions.content;
+        if line.kind != BoxKind::LineBox {
+            out.push(format!("{}@{},{}", name(line), r.x, r.y));
+            continue;
+        }
+        let on_it = kids(&tree, line);
+        let on_it = on_it.iter().map(|b| (b, b.dimensions.margin_box()));
+        let on_it = on_it.map(|(b, m)| match b.level {
+            Level::Inline => format!(" {}@{}", name(b), m.x),
+            _ => format!(" {}@{},{}", name(b), m.x, m.y),
+        });
+        out.push(format!(
+            "{} {}:{}",
+            r.y,
+            r.height,
+            on_it.collect::<String>()
+        ));
+    }
+    out
+}
+
+/// The expectations are what Chrome 159 does with the same boxes, but for the widths of the words.
+fn check_lines(cases: &[(&str, &[&str])]) {
+    for (html, want) in cases {
+        assert_eq!(drawn(html, "", 200.0), *want, "{html}");
+    }
+}
+
 #[test]
-// For now they come after the lines and are at their top, and no line makes room for them.
-fn what_is_out_of_the_flow_starts_at_the_line_it_is_met_on() {
-    let html = "<u id=a></u>aaaa <u id=b></u><s id=c></s>bbbb <u id=d></u>cccc";
-    let css = "body{margin:0;font-size:10px;line-height:10px} s{position:absolute}
-        u{float:right;width:5px;height:3px}";
-    let (doc, t) = build(
-        &format!("<p id=p>{html}</p>"),
-        &format!("p{{margin:0}} {css}"),
-    );
-    let tree = layout(&doc, &t, 25.0, &DefaultMeasurer);
-    let y = ["a", "b", "c", "d"].map(|id| by_id(&tree, &doc, id).dimensions.content.y);
-    assert_eq!(y, [0.0, 0.0, 0.0, 10.0]);
-    // The lines are as high as without them.
-    let p = by_id(&tree, &doc, "p");
-    let levels: Vec<Level> = kids(&tree, p).iter().map(|b| b.level).collect();
-    use Level::{Float, Inline, Positioned};
+fn a_float_goes_beside_the_line_it_is_met_on_if_it_fits() {
+    check_lines(&[
+        // The line starts beside it, and so do the next ones as far as it reaches.
+        (
+            "aaaaaaaaaa <u class=L></u>bbbbbbbb c",
+            &["0 20: aaaaaaaaaa@30 L@0,0", "20 20: bbbbbbbb@0 c@90"],
+        ),
+        (
+            "aaaaa <u class=R></u>bbbbb",
+            &["0 20: aaaaa@0 R@170,0 bbbbb@60"],
+        ),
+        (
+            "<u class=L style=height:21px></u>a<br>b<br>c",
+            &["0 20: L@0,0 a@30", "20 20: b@30", "40 20: c@0"],
+        ),
+        // The space before it needs no room, and with too little it goes below.
+        (
+            "aaaaaaaaaaaaaaaaa <u class=L></u>b",
+            &["0 20: aaaaaaaaaaaaaaaaa@30 L@0,0", "20 20: b@0"],
+        ),
+        (
+            "aaaaaaaaaaaaaaaaaa <u class=L></u>b",
+            &["0 20: aaaaaaaaaaaaaaaaaa@0 L@0,20 b@190"],
+        ),
+        // None goes above an earlier one, not even with room there.
+        (
+            "aaaaaaaaaaaaaaaaaa <u class=L></u><u class=R style=width:9px></u><br>b",
+            &["0 20: aaaaaaaaaaaaaaaaaa@0 L@0,20 R@191,20", "20 20: b@30"],
+        ),
+        (
+            "a <u class=L></u><u class=L style=clear:left></u>b",
+            &["0 20: a@30 L@0,0 L@0,20 b@50"],
+        ),
+        // At the start of a line it is placed first, however wide.
+        (
+            "a<br><u class=L style=width:150px></u><u class=L style=width:90px></u>b",
+            &["0 20: a@0", "20 20: L@0,20 L@0,35 b@150"],
+        ),
+        (
+            "<u class=L style=width:150px></u><u class=L style=width:90px></u>a <u class=R style=width:5px></u>",
+            &["0 20: L@0,0 L@0,15 a@150 R@195,20"],
+        ),
+        // After the last line.
+        ("a<br><u class=L></u>", &["0 20: a@0", "L@0,20"]),
+    ]);
+}
+
+#[test]
+fn a_float_in_the_middle_of_a_word_stays_with_it() {
+    check_lines(&[
+        (
+            "aaaaaaaaaa bbbb<u class=L></u>cccccc",
+            &["0 20: aaaaaaaaaa@0", "20 20: bbbb@30 L@0,20 cccccc@70"],
+        ),
+        // Even if the word would fit without it.
+        (
+            "aaaaaaaaaa bbbb<u class=L></u>cccc",
+            &["0 20: aaaaaaaaaa@0", "20 20: bbbb@30 L@0,20 cccc@70"],
+        ),
+        (
+            "aaaaaaaaaa bb<u class=L></u>cc",
+            &["0 20: aaaaaaaaaa@30 bb@140 L@0,0 cc@160"],
+        ),
+        // In an inline box that ends before the word, the float is not part of that.
+        (
+            "aaaaaaaaaa <i><u class=L></u></i>bbbbbbb",
+            &["0 20: aaaaaaaaaa@30 L@0,0", "20 20: bbbbbbb@0"],
+        ),
+        (
+            "aaaaaaaaaa <i><u class=L></u>bbbbbbb</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 bbbbbbb@30"],
+        ),
+        // One without a height takes no room.
+        (
+            "aaaaaaaaaa b<u class=L style=height:0></u>bbbbbbb",
+            &["0 20: aaaaaaaaaa@0 b@110 L@0,0 bbbbbbb@120"],
+        ),
+    ]);
+}
+
+#[test]
+fn a_line_without_room_beside_a_float_goes_below_it() {
+    check_lines(&[
+        (
+            "<u class=L style=width:150px></u>aaaaaa bb",
+            &["15 20: L@0,0 aaaaaa@0 bb@70"],
+        ),
+        // With the float inside the inline box, too.
+        (
+            "<i><u class=L style=width:150px></u>aaaaaa</i>",
+            &["15 20: L@0,0 aaaaaa@0"],
+        ),
+        // A step at a time.
+        (
+            "<u class=L style=width:150px></u><u class=R style=width:40px;height:30px></u>aaaaaa",
+            &["15 20: L@0,0 R@160,0 aaaaaa@0"],
+        ),
+        // Without a float in the way a word that is too long stays.
+        (
+            "<u class=L style=width:0></u>aaaaaaaaaaaaaaaaaaaaaa b",
+            &["0 20: L@0,0 aaaaaaaaaaaaaaaaaaaaaa@0", "20 20: b@0"],
+        ),
+        // What a line keeps clear of is all that is at its own height, not at that of a small one.
+        (
+            "<u class=L style=width:9px;height:22px></u><u class=L style=clear:left;width:150px;height:50px></u>\
+             <i style=line-height:30px>aa</i> b",
+            &["0 30: L@0,0 L@0,22 aa@150 b@180"],
+        ),
+        (
+            "<u class=L style=width:9px;height:22px></u><u class=L style=clear:left;width:190px;height:50px></u>\
+             <i style=line-height:30px>aa</i>",
+            &["72 30: L@0,0 L@0,22 aa@0"],
+        ),
+    ]);
+}
+
+#[test]
+fn a_br_ends_its_line() {
+    check_lines(&[
+        ("a<br>b", &["0 20: a@0", "20 20: b@0"]),
+        ("a <br> b <br> ", &["0 20: a@0", "20 20: b@0"]),
+        ("<br>", &["0 20:"]),
+        ("<br><br>a", &["0 20:", "20 20:", "40 20: a@0"]),
+        // It needs no room, has the line height of the box around it, and no font of its own.
+        ("<u class=L style=width:200px></u><br>", &["0 20: L@0,0"]),
+        (
+            "a<i style=line-height:50px><br></i>b",
+            &["0 50: a@0", "50 20: b@0"],
+        ),
+        ("<br style=line-height:50px>", &["0 20:"]),
+        // The next line can go below floats; those that waited for the end of the line come first.
+        (
+            "<u class=L style=height:50px></u>a<br style=clear:left>b",
+            &["0 20: L@0,0 a@30", "50 20: b@0"],
+        ),
+        (
+            "<u class=L style=height:50px></u>a<br style=clear:right>b",
+            &["0 20: L@0,0 a@30", "20 20: b@30"],
+        ),
+    ]);
+    // Beside a float that is wider than the block nothing is left.
+    let html = "<u class=L style=width:100px></u><p id=q style=width:50px><br>a</p>";
+    let (doc, tree) = lines_of(html, "", 200.0);
+    let lines = kids(&tree, by_id(&tree, &doc, "q"));
+    let r = |i: usize| lines[i].dimensions.content;
+    assert_eq!((r(0).y, r(0).width, r(1).y, r(1).x), (0.0, 0.0, 20.0, 0.0));
+    let height = |html: &str| {
+        let (doc, tree) = lines_of(html, "", 200.0);
+        by_id(&tree, &doc, "p").dimensions.content.height
+    };
+    assert_eq!(height("a<br>b<br>"), 40.0);
     assert_eq!(
-        levels,
-        [Inline, Inline, Inline, Float, Float, Positioned, Float]
+        height("<u class=L style=height:50px></u>a<br style=clear:left>"),
+        50.0
     );
-    assert_eq!(p.dimensions.content.height, 30.0);
+}
+
+#[test]
+fn a_static_position_is_where_the_box_was_met() {
+    check_lines(&[
+        ("a <s class=A></s>b", &["0 20: a@0 A@20,0 b@20"]),
+        ("a<s class=A></s> b", &["0 20: a@0 A@10,0 b@20"]),
+        // The space before it goes at the end of a line.
+        ("a <s class=A></s>", &["0 20: a@0 A@10,0"]),
+        ("a <s class=A></s><br>", &["0 20: a@0 A@10,0"]),
+        (
+            "aaaaaaaaaaaa <s class=A></s>bbbbbbbbbbbb",
+            &["0 20: aaaaaaaaaaaa@0 A@120,0", "20 20: bbbbbbbbbbbb@0"],
+        ),
+        (
+            "aaaaaaaaaaaa <i><s class=A></s>bbbbbbbbbbbb</i>",
+            &["0 20: aaaaaaaaaaaa@0", "20 20: A@0,20 bbbbbbbbbbbb@0"],
+        ),
+        (
+            "aaaaaaaaaaaaaaaaaaaaaaa <s class=A></s>",
+            &["0 20: aaaaaaaaaaaaaaaaaaaaaaa@0", "A@0,20"],
+        ),
+        ("a<br><s class=A></s>", &["0 20: a@0", "A@0,20"]),
+        // A block is on a line of its own.
+        ("a <div class=A></div>b", &["0 20: a@0 A@0,20 b@20"]),
+        ("<div class=A></div>b", &["0 20: A@0,0 b@0"]),
+        ("a<br><div class=A></div>", &["0 20: a@0", "A@0,20"]),
+    ]);
+    // `text-align` moves it as the words.
+    let css = "div{text-align:right}";
+    assert_eq!(
+        drawn("a <s class=A></s>b", css, 200.0),
+        ["0 20: a@170 A@190,0 b@190"]
+    );
+    assert_eq!(
+        drawn("<u class=R></u>a <s class=A></s>", css, 200.0),
+        ["0 20: R@170,0 a@160 A@170,0"]
+    );
+}
+
+/// An inline box is on a line from its start on, be it only with a space at the end of the line.
+#[test]
+fn the_start_of_an_inline_box_counts_for_the_height_of_its_line() {
+    let css = "i{line-height:50px} b{line-height:80px}";
+    for (html, want) in [
+        // `x<span> word</span>`: the space inside is on the first line.
+        ("aaaaaaaaaa<i> bbbbbbbbbb</i>", [50.0, 50.0]),
+        ("aaaaaaaaaa<i><b> bbbbbbbbbb</b></i>", [80.0, 80.0]),
+        ("aaaaaaaaaa<i> <b>bbbbbbbbbb</b></i>", [50.0, 80.0]),
+        ("aaaaaaaaaa <i>bbbbbbbbbb</i>", [20.0, 50.0]),
+        // An empty one stays with what is before it.
+        ("aaaaaaaaaa<i></i> bbbbbbbbbb", [50.0, 20.0]),
+        ("aaaaaaaaaa <i></i>bbbbbbbbbb", [50.0, 20.0]),
+        ("aaaaaaaaaa <i><b></b>bbbbbbbbbb</i>", [20.0, 80.0]),
+        (
+            "aaaaaaaaaa <u class=L style=width:1px></u>bbbbbbbb<i></i>b",
+            [20.0, 50.0],
+        ),
+    ] {
+        let (doc, tree) = lines_of(html, css, 200.0);
+        let lines = kids(&tree, by_id(&tree, &doc, "p"));
+        let heights: Vec<f32> = lines.iter().map(|l| l.dimensions.content.height).collect();
+        assert_eq!(heights, want, "{html}");
+    }
+    // On its own it makes no line, nor after a `<br>`.
+    assert_eq!(drawn("<i></i>", css, 200.0), [""; 0]);
+    assert_eq!(drawn("a<br><i></i>", css, 200.0), ["0 20: a@0"]);
+}
+
+#[test]
+fn all_inline_boxes_around_a_word_count_for_its_line() {
+    let css = "i{line-height:50px} b{font-size:32px;line-height:10px} p{line-height:20px}";
+    // 32 - 15 px above the baseline, and none below; the line has 16 and 4 of its own.
+    assert_eq!(drawn("<b>a</b>", css, 200.0), ["0 21: a@0"]);
+    assert_eq!(drawn("<i><b>a</b></i>", css, 200.0), ["0 50: a@0"]);
+    // Also in the parts of one that a block splits, and in the block, which inherits it.
+    let (doc, tree) = lines_of("<i>a<p>b</p><b>c</b></i>d", css, 200.0);
+    let blocks = kids(&tree, by_id(&tree, &doc, "p"));
+    let heights: Vec<f32> = blocks.iter().map(|b| b.dimensions.content.height).collect();
+    assert_eq!(heights, [50.0, 20.0, 50.0]);
+    // And around an atomic box.
+    assert_eq!(drawn("<i><q class=I></q></i>", css, 200.0), ["0 50: I@0"]);
+}
+
+#[test]
+fn a_relative_inline_box_takes_what_is_in_it_along() {
+    let css = "i{position:relative;left:3px;top:7px} b{position:relative;right:10%}";
+    let html = "a<i>b<b>c<q class=I></q></b><u class=L></u><s class=A></s></i>d";
+    let (doc, tree) = lines_of(html, css, 200.0);
+    let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+    let at = |b: &&LayoutBox| (b.dimensions.content.x, b.dimensions.content.y);
+    let got: Vec<(f32, f32)> = kids(&tree, line).iter().map(at).collect();
+    // The float is at 0, and the box on the baseline at 20, 4 px below which the line ends.
+    let want = [
+        (30.0, 4.0),
+        (43.0, 11.0),
+        (33.0, 11.0),
+        (43.0, 7.0),
+        (3.0, 7.0),
+        (83.0, 7.0),
+        (80.0, 4.0),
+    ];
+    assert_eq!(got, want);
+    // It moves nothing outside, and the line is as high as without.
+    assert_eq!(line.dimensions.content.height, 24.0);
+    // The offsets of an atomic box and of a float add to those.
+    let css = format!("{css} q,u{{position:relative;top:1px}}");
+    let (doc, tree) = lines_of(html, &css, 200.0);
+    let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+    let got: Vec<(f32, f32)> = kids(&tree, line).iter().map(at).collect();
+    assert_eq!([got[3], got[4]], [(43.0, 8.0), (3.0, 8.0)]);
+}
+
+#[test]
+fn the_baseline_of_an_atomic_box() {
+    // Text is 16 px above the baseline and 4 below.
+    let css =
+        "q{display:inline-block;width:20px;margin:3px 0 5px;padding-top:2px} div{line-height:20px}
+        .f{display:inline-flex} .h{height:9px}";
+    for (html, y, line) in [
+        // On the baseline with its last line, whatever its height.
+        ("a<q>b</q>", 5.0, (21.0, 30.0)),
+        ("a<q>b<br>c</q>", 25.0, (41.0, 50.0)),
+        ("a<q class=h>b<br>c</q>", 25.0, (41.0, 45.0)),
+        // A flex container has the first one.
+        ("a<q class=f>b<br>c</q>", 5.0, (21.0, 50.0)),
+        // And without a line it is the bottom edge.
+        ("a<q></q>", 0.0, (16.0, 20.0)),
+        ("a<q class=h></q>", 3.0, (19.0, 23.0)),
+    ] {
+        let (doc, tree) = lines_of(html, css, 200.0);
+        let l = kids(&tree, by_id(&tree, &doc, "p"))[0];
+        assert_eq!((l.baseline, l.dimensions.content.height), line, "{html}");
+        assert_eq!(kids(&tree, l)[0].dimensions.content.y, y, "{html}");
+    }
+}
+
+/// `trail` and `trail_decorations` of each text.
+#[test]
+fn the_space_after_a_word_belongs_to_the_decorations_around_it() {
+    let css = "i{text-decoration:underline} b{text-decoration:line-through} .I{height:5px}";
+    for (html, want) in [
+        ("a b", vec![(10.0, 0), (0.0, 0)]),
+        ("<i>a b</i> c", vec![(10.0, 1), (10.0, 0), (0.0, 0)]),
+        ("<i>a </i>b", vec![(10.0, 1), (0.0, 0)]),
+        (
+            "<i>a <b>b c</b> d</i>",
+            vec![(10.0, 1), (10.0, 2), (10.0, 1), (0.0, 0)],
+        ),
+        ("<i>a<b> b</b></i>", vec![(10.0, 1), (0.0, 0)]),
+        // Up to an atomic box, too, but not up to the end of the line, nor without a space.
+        ("<i>a <q class=I></q></i>", vec![(10.0, 1)]),
+        ("<i>a <br>b<u class=L></u>c </i>", vec![(0.0, 0); 3]),
+        ("<i>aaaaaaaaaaaaaaaaa b</i>", vec![(0.0, 0); 2]),
+    ] {
+        let (_, tree) = lines_of(html, css, 180.0);
+        let texts = tree.preorder().into_iter().map(|b| tree.get(b));
+        let texts = texts.filter(|b| b.kind == BoxKind::TextRun);
+        let trails: Vec<(f32, usize)> = texts.map(|b| (b.trail, b.trail_decorations)).collect();
+        assert_eq!(trails, want, "{html}");
+    }
+}
+
+#[test]
+fn inline_block_occupies_its_size_on_a_line() {
+    let css = "#s{display:inline-block;width:100px;height:50px}";
+    let (doc, tree) = lines_of("<span id=s>x</span>", css, 800.0);
+    let r = by_id(&tree, &doc, "s").dimensions.margin_box();
+    assert_eq!((r.width, r.height), (100.0, 50.0));
+    let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
+    assert!(line.dimensions.content.height >= 50.0);
+}
+
+#[test]
+fn two_inline_blocks_side_by_side_then_wrap() {
+    let css = ".i{display:inline-block;width:100px;height:20px}";
+    let html = "<span class=i></span><span class=i></span><span class=i></span>";
+    let (_, tree) = lines_of(html, css, 250.0);
+    let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+    let boxes = boxes.filter(|b| b.kind == BoxKind::InlineBlock);
+    let at: Vec<(f32, f32)> = boxes
+        .map(|b| (b.dimensions.margin_box().x, b.dimensions.margin_box().y))
+        .collect();
+    assert_eq!(at, [(0.0, 0.0), (100.0, 0.0), (0.0, 24.0)]);
+}
+
+#[test]
+fn inline_block_wraps_when_exceeding_container() {
+    let css = ".i{display:inline-block;width:100px;height:20px}";
+    assert_eq!(drawn("<span class=i>x</span>", css, 80.0), ["0 20: i@0"]);
+    assert_eq!(
+        drawn("a<span class=i>x</span>b", css, 80.0),
+        ["0 20: a@0", "20 20: i@0", "40 20: b@0"]
+    );
+}
+
+fn markers(tree: &BoxTree) -> Vec<&LayoutBox> {
+    let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+    boxes.filter(|b| b.kind == BoxKind::Marker).collect()
+}
+
+fn marker_texts(tree: &BoxTree) -> Vec<&str> {
+    markers(tree)
+        .iter()
+        .map(|m| m.text.as_deref().unwrap())
+        .collect()
+}
+
+#[test]
+fn ul_li_produces_disc_markers() {
+    let (_, tree) = lines_of("<ul><li>a</li><li>b</li></ul>", "", 400.0);
+    assert_eq!(marker_texts(&tree), ["\u{2022}"; 2]);
+}
+
+#[test]
+fn marker_positioned_left_of_content() {
+    let css = "ul,ol{margin:0;padding:0 0 0 40px} li{line-height:30px}";
+    let html = "<ul><li id=a>a</li></ul><ol><li id=b>a</li></ol><ul><li id=c></li></ul>\
+        <u class=L style=height:99px></u><ul><li id=d>a</li></ul>";
+    let (doc, tree) = lines_of(html, css, 400.0);
+    let at = |id: &str| {
+        let line = kids(&tree, by_id(&tree, &doc, id))[0];
+        let marker = tree.get(line.children[0]);
+        assert_eq!(marker.kind, BoxKind::Marker);
+        let r = marker.dimensions.content;
+        (
+            line.dimensions.content.x,
+            r.x,
+            r.y - line.dimensions.content.y,
+            r.width,
+            r.height,
+        )
+    };
+    // 16 px above the baseline: 10 + 7 px left of the line. A number has a space after it.
+    assert_eq!(at("a"), (40.0, 23.0, 5.0, 5.0, 20.0));
+    assert_eq!(at("b"), (40.0, 10.0, 5.0, 20.0, 20.0));
+    // An empty item has a line, too, and a float moves the marker with the line.
+    assert_eq!(at("c"), (40.0, 23.0, 5.0, 5.0, 20.0));
+    assert_eq!(at("d").0 - at("d").1, 17.0);
+}
+
+#[test]
+fn ol_produces_decimal_markers() {
+    let (_, tree) = lines_of("<ol><li>x</li><li>y</li><li>z</li></ol>", "", 400.0);
+    assert_eq!(marker_texts(&tree), ["1.", "2.", "3."]);
+}
+
+#[test]
+fn list_style_none_hides_marker() {
+    let (_, tree) = lines_of("<ul><li>a</li></ul>", "ul{list-style-type:none}", 400.0);
+    assert!(markers(&tree).is_empty());
+}
+
+#[test]
+fn nested_ol_numbers_restart_per_list() {
+    let html = "<ol><li>a<ol><li>x</li><li>y</li></ol></li><li>b</li></ol>";
+    let (_, tree) = lines_of(html, "", 400.0);
+    // 1a56606 gave `a` no marker, as there is a block in its item.
+    assert_eq!(marker_texts(&tree), ["1.", "1.", "2.", "2."]);
+}
+
+#[test]
+// The other way round than in 1a56606: such an item has a marker, on the line of the block.
+fn li_with_block_child_has_no_marker() {
+    let css = "ul{margin:0;padding:0}";
+    let (doc, tree) = lines_of("<ul><li id=l><p id=q>x</p></li></ul>", css, 400.0);
+    assert_eq!(markers(&tree).len(), 1);
+    let (l, q) = (by_id(&tree, &doc, "l"), by_id(&tree, &doc, "q"));
+    assert_eq!(q.dimensions.content.y, l.dimensions.content.y);
+    assert_eq!(q.dimensions.content.height, 20.0);
+}
+
+#[test]
+fn text_align_center_shifts_text_and_inline_block_equally() {
+    let css = "div{text-align:center} q{display:inline-block;width:40px;height:20px}";
+    // 60 px of 200 are used.
+    assert_eq!(
+        drawn("aa<q class=s>b</q>", css, 200.0),
+        ["0 20: aa@70 s@90"]
+    );
+}
+
+#[test]
+fn left_float_shortens_following_lines() {
+    let css = "p{font-size:10px;line-height:20px} #f{float:left;width:100px;height:40px}";
+    let html =
+        "<div id=f>x</div><p id=q>aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa</p>";
+    let (doc, tree) = lines_of(html, css, 300.0);
+    let lines = kids(&tree, by_id(&tree, &doc, "q"));
+    let band = |l: &&LayoutBox| (l.dimensions.content.x, l.dimensions.content.width);
+    let bands: Vec<(f32, f32)> = lines.iter().map(band).collect();
+    assert_eq!(bands, [(100.0, 200.0), (100.0, 200.0), (0.0, 300.0)]);
+}
+
+#[test]
+fn right_float_reduces_line_end() {
+    let css = "p{font-size:10px;line-height:20px} #f{float:right;width:80px;height:40px}";
+    let (doc, tree) = lines_of("<div id=f>x</div><p id=q>aa aa aa aa aa aa</p>", css, 300.0);
+    let f = by_id(&tree, &doc, "f").dimensions.margin_box();
+    assert_eq!(f.x + f.width, 300.0);
+    let line = kids(&tree, by_id(&tree, &doc, "q"))[0].dimensions.content;
+    assert_eq!((line.x, line.width), (0.0, 220.0));
+}
+
+/// starfish-rs lays a float beside text out twice, which takes more than 20 s at 24 levels.
+#[test]
+fn deep_floats_and_long_text_take_little_time() {
+    let start = std::time::Instant::now();
+    let deep = |css: &str| {
+        let html = format!("<body>{}x", "<div>x <b>y</b> ".repeat(500));
+        let (doc, t) = build(&html, &format!("body{{margin:0}} div{{{css}}}"));
+        let tree = layout(&doc, &t, 800.0, &Fixed);
+        assert!(tree.page_height() >= 20.0);
+    };
+    deep("float:left");
+    deep("float:left;width:90%");
+    deep("display:inline-block;width:90%");
+    // Many inline boxes, one after the other and in each other, and floats in one long line.
+    let (_, tree) = lines_of(&"<b>x</b> ".repeat(20_000), "", 800.0);
+    assert!(tree.len() > 40_000);
+    let spans = format!("{}{}", "<b>".repeat(500), "x <i></i>".repeat(20_000));
+    assert!(lines_of(&spans, "", 800.0).1.len() > 40_000);
+    let floats = "x<u class=L></u>".repeat(1_000);
+    assert!(lines_of(&floats, "", 800.0).1.len() > 2_000);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]
