@@ -55,6 +55,9 @@ pub(crate) struct Given {
     /// The margins that meet at the top edge. `None` for a box with a formatting context of its
     /// own, which then has its own floats in place of `floats`.
     pub meet: Option<Strut>,
+    /// What percentages of a height inside are of, the height of the content, where it is not that of the
+    /// style. It does not give the box this height.
+    pub basis: Option<f32>,
 }
 
 /// What layout finds that is not in `dimensions`. Baselines are from the top of the border box.
@@ -102,7 +105,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     let cb_height = if anonymous {
         given.cb_height
     } else {
-        limits.size
+        given.basis.or(limits.size)
     };
     let pass = given.pass.inside();
 

@@ -7,12 +7,13 @@ use starfish_style::{ComputedStyle, FontWeight};
 use crate::sizes::cut;
 
 /// Whole-pixel metrics of one line. The `Normal` line height is
-/// `ascent + descent + line_gap`.
+/// `ascent + descent + line_gap`. `x_height` is the height of an `x`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_gap: f32,
+    pub x_height: f32,
 }
 
 impl LineMetrics {
@@ -27,7 +28,9 @@ impl LineMetrics {
 pub struct FontQuery<'a> {
     pub family: &'a [String],
     pub weight: FontWeight,
+    pub italic: bool,
     pub size: f32,
+    pub letter_spacing: f32,
 }
 
 impl<'a> FontQuery<'a> {
@@ -35,7 +38,9 @@ impl<'a> FontQuery<'a> {
         FontQuery {
             family: &style.font_family,
             weight: style.font_weight,
+            italic: style.italic,
             size: text_size(style.font_size),
+            letter_spacing: style.letter_spacing,
         }
     }
 }
@@ -56,6 +61,18 @@ pub trait TextMeasurer {
     /// Advance width in px of `text`: one word without spaces, or `" "`.
     fn measure(&self, text: &str, font: &FontQuery) -> f32;
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics;
+
+    /// The metrics of the face that draws what `font` has no glyphs for, if `text` needs it.
+    fn fallback_metrics(&self, _text: &str, _font: &FontQuery) -> Option<LineMetrics> {
+        None
+    }
+
+    /// The width of each char of `text`, with kerning, a ligature's at its first char.
+    fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32> {
+        text.chars()
+            .map(|c| self.measure(c.encode_utf8(&mut [0; 4]), font))
+            .collect()
+    }
 }
 
 /// For tests: every char (incl. space) advances `0.5 * size`, and the metrics
@@ -72,6 +89,7 @@ impl TextMeasurer for DefaultMeasurer {
             ascent: font.size * 0.8,
             descent: font.size * 0.2,
             line_gap: font.size * 0.2,
+            x_height: font.size * 0.5,
         }
     }
 }
@@ -84,7 +102,9 @@ mod tests {
         FontQuery {
             family: &[],
             weight: FontWeight(weight),
+            italic: false,
             size,
+            letter_spacing: 0.0,
         }
     }
 
@@ -112,6 +132,21 @@ mod tests {
         // space counts as a char.
         assert_eq!(m.measure(" ", &font(20.0, 700)), 10.0);
         assert_eq!(m.measure("", &font(16.0, 400)), 0.0);
+    }
+
+    #[test]
+    fn default_methods() {
+        let font = font(16.0, 400);
+        assert_eq!(DefaultMeasurer.char_widths("a\u{ac00} ", &font), [8.0; 3]);
+        assert_eq!(DefaultMeasurer.fallback_metrics("\u{ac00}", &font), None);
+    }
+
+    #[test]
+    fn a_query_is_of_the_style() {
+        let mut style = ComputedStyle::initial();
+        (style.italic, style.letter_spacing) = (true, 2.0);
+        let q = FontQuery::of(&style);
+        assert_eq!((q.italic, q.size, q.letter_spacing), (true, 16.0, 2.0));
     }
 
     #[test]

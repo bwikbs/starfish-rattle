@@ -17,7 +17,9 @@ use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::{other_side, replaced_size};
-use crate::sizes::{Limits, cut, edges, height_limits, nearest, resolve_if_known, width_limits};
+use crate::sizes::{
+    Limits, cut, edges, gap, height_limits, nearest, resolve_if_known, width_limits,
+};
 
 const X: usize = 0;
 const Y: usize = 1;
@@ -175,8 +177,6 @@ impl Flex {
         let style = style_of(cx.styled, b.style);
         let width = b.dimensions.content.width;
         let main = if style.flex_direction.is_row() { X } else { Y };
-        // A percentage of a height that is not known is 0.
-        let gap = |l: Length, basis: Option<f32>| resolve_if_known(l, basis).unwrap_or(0.0);
         let gaps = [
             gap(style.column_gap, Some(width)),
             gap(style.row_gap, heights.size),

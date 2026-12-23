@@ -23,7 +23,9 @@ use absolute::{layout_absolutes, move_relative};
 use block::{Given, layout_block};
 use float::FloatContext;
 
-pub use boxtree::{BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, marker_symbol};
+pub use boxtree::{
+    BoxId, BoxKind, BoxStyleRef, BoxTree, CellBorders, LayoutBox, Level, TablePart, marker_symbol,
+};
 pub use dimensions::{Dimensions, EdgeSizes, Rect};
 pub use measure::{DefaultMeasurer, FontQuery, LineMetrics, TextMeasurer};
 pub use starfish_dom::NodeId;
@@ -572,6 +574,7 @@ mod tests {
                 ascent,
                 descent,
                 line_gap: 0.0,
+                x_height: 0.0,
             }
         }
     }
@@ -742,6 +745,31 @@ mod tests {
             format!("{:?} {:?} {:?} {:?}", b.kind, b.level, b.text, b.children)
         };
         tree.preorder().into_iter().map(of).collect()
+    }
+
+    /// A cell gives its content a height for percentages without having it itself.
+    #[test]
+    fn a_basis_is_what_percentages_are_of_and_no_height() {
+        let heights = |css: &str, basis: Option<f32>| {
+            let html = "<div id=a><p></p></div>";
+            let css = format!("p{{margin:0;height:50%}} {css}");
+            let (_, tree) = on_a(html, &css, |tree, a, cx| {
+                let mut cb = Dimensions::default();
+                cb.content.width = 100.0;
+                let given = Given { basis, ..Given::default() };
+                layout_block(tree, a, cb, given, &mut FloatContext::default(), cx);
+            });
+            let a = tree.preorder().into_iter().find(|b| tree.get(*b).children.len() == 1 && {
+                let child = tree.get(tree.get(*b).children[0]);
+                child.kind == BoxKind::BlockContainer && child.children.is_empty()
+            });
+            let a = tree.get(a.unwrap());
+            [a, tree.get(a.children[0])].map(|b| b.dimensions.content.height)
+        };
+        assert_eq!(heights("", None), [0.0, 0.0]);
+        assert_eq!(heights("", Some(80.0)), [40.0, 40.0]);
+        assert_eq!(heights("#a{height:60px}", None), [60.0, 30.0]);
+        assert_eq!(heights("#a{height:60px}", Some(80.0)), [60.0, 40.0]);
     }
 
     /// Whatever is measured is what `Place` gives then, and nothing of the measuring is left, neither
