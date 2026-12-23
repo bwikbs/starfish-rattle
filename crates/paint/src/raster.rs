@@ -1151,4 +1151,46 @@ mod tests {
         };
         assert_eq!([draw(cost(&twice[0]) * 2), draw(cost(&twice[0]) * 2 - 1)], [white, blue]);
     }
+
+    #[test]
+    fn a_cheap_ring_has_all_its_sides() {
+        let ring = PaintCmd::FillRing {
+            outer: rect(5.0, 5.0, 30.0, 30.0),
+            outer_corners: round(9.0),
+            inner: rect(7.0, 8.0, 24.0, 22.0),
+            inner_corners: round(4.0),
+            color: BLUE,
+        };
+        let pm = rasterize_within(Limits { open: 0, work: 0 }, &[ring], 40, 40, &fonts(), &ImageStore::new());
+        for y in 0..40 {
+            for x in 0..40 {
+                let inside = (7..31).contains(&x) && (8..30).contains(&y);
+                let on_ring = (5..35).contains(&x) && (5..35).contains(&y) && !inside;
+                assert_eq!(rgb(&pm, x, y), if on_ring { [0, 0, 255] } else { [255; 3] }, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_of_its_own_size_costs_less() {
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(8, 6, vec![255; 8 * 6 * 4]).unwrap());
+        let cost = |width: f32, height: f32| {
+            let dest = rect(5.0, 5.0, width, height);
+            cost(&PaintCmd::Image { dest, image }, [0, 0, 40, 40], &fonts(), &images)
+        };
+        // With one more pixel on each side.
+        assert_eq!([cost(8.0, 6.0), cost(9.0, 6.0), cost(8.0, 7.0)], [10 * 8 * 8, 11 * 8 * 50, 10 * 9 * 50]);
+    }
+
+    #[test]
+    fn a_straight_gradient_with_a_stop_beyond_all_numbers_paints_nothing() {
+        // `f32::MAX` px on a line of half a pixel.
+        let stops = [0.0, f32::MAX].map(|at| GradientStop { color: RED, pos: Some(Length::Px(at)) });
+        let gradient = LinearGradient { line: GradientLine::Angle(90.0), stops: stops.to_vec() };
+        assert!(is_straight(&round(0.0), &gradient));
+        let cmd = PaintCmd::Gradient { rect: rect(1.0, 1.0, 0.5, 2.0), corners: round(0.0), gradient };
+        let pm = rasterize(&[cmd], 4, 4, &fonts(), &ImageStore::new());
+        assert_eq!(pm.data(), [255; 64]);
+    }
 }
