@@ -6,7 +6,7 @@ use super::align::Inlines;
 use super::run::{Piece, Run, What, Word};
 use super::{Pen, tab_width, text_indent};
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox, Level, TablePart, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
@@ -178,27 +178,15 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let b = tree.get(id);
+    if b.kind == BoxKind::Image {
+        return image_widths(b, cb_height, height, cx);
+    }
     let (mut limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
         let d = edges(&style, 0.0);
         let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
         let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
         let outside = d.margin.left + pb + d.margin.right;
-        if b.kind == BoxKind::Image {
-            let natural = cx.images.get(b.style.node());
-            let (width, _) = match height {
-                Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
-                None => replaced_size(&style, natural, None, cb_height),
-            };
-            // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
-            let gives_way = style.width.has_percent() || style.max_width.has_percent();
-            let min = if gives_way {
-                width_limits(&style, None, pb).min
-            } else {
-                width
-            };
-            return (min + outside, width + outside);
-        }
         // Percentages in an anonymous block are of the box around it.
         let height = match b.kind {
             BoxKind::AnonymousBlock => cb_height,
@@ -218,6 +206,34 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
         }
     };
     (limits.clamp(min) + outside, limits.clamp(max) + outside)
+}
+
+/// `outer_widths` of the image `b`.
+// Apart from that, which nests: a style takes a lot of stack.
+fn image_widths<M: TextMeasurer>(
+    b: &LayoutBox,
+    cb_height: Option<f32>,
+    height: Option<f32>,
+    cx: &Cx<M>,
+) -> (f32, f32) {
+    let style = style_of(cx.styled, b.style);
+    let d = edges(&style, 0.0);
+    let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
+    let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    let outside = d.margin.left + pb + d.margin.right;
+    let natural = cx.images.get(b.style.node());
+    let (width, _) = match height {
+        Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
+        None => replaced_size(&style, natural, None, cb_height),
+    };
+    // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
+    let gives_way = style.width.has_percent() || style.max_width.has_percent();
+    let min = if gives_way {
+        width_limits(&style, None, pb).min
+    } else {
+        width
+    };
+    (min + outside, width + outside)
 }
 
 /// The style of an image whose content is `height` high.

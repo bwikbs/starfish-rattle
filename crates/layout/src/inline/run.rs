@@ -6,7 +6,7 @@ use starfish_style::{Clear, OverflowWrap, StyledTree, WhiteSpace, WordBreak};
 
 use crate::Cx;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxStyleRef, BoxTree, Level, inline_edges, style_of, white_space,
+    BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, inline_edges, style_of, white_space,
 };
 use crate::linebreak::{Place, Reader};
 use crate::measure::{FontQuery, TextMeasurer};
@@ -138,6 +138,8 @@ pub(super) struct Run {
     /// The last chars, if the last word is a text, and what its element lets lines do.
     reader: Reader,
     last: Wrapping,
+    /// What `chars_after` says of the texts to come, the next one last.
+    after: Vec<Option<char>>,
     /// Whether `overflow-wrap` lets lines end in some word.
     splits: bool,
 }
@@ -220,6 +222,31 @@ fn parts<'a, M: TextMeasurer>(
     out
 }
 
+/// The char after each text in the lines of `id`, the last text first: the first one of the next text,
+/// if nothing but the edges of inline boxes and what is out of the flow is between them.
+fn chars_after<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Vec<Option<char>> {
+    let mut out = Vec::new();
+    let mut after = None;
+    // From the end on.
+    let mut stack = tree.get(id).children.clone();
+    while let Some(id) = stack.pop() {
+        let b = tree.get(id);
+        let tag = cx.doc.tag_name(b.style.node());
+        match b.kind {
+            _ if matches!(b.level, Level::Float | Level::Positioned) => {}
+            BoxKind::TextRun => {
+                out.push(after);
+                after = b.text.as_deref().and_then(|t| t.chars().next());
+            }
+            BoxKind::InlineBox if !matches!(tag, Some("br" | "wbr")) => {
+                stack.extend_from_slice(&b.children);
+            }
+            _ => after = None,
+        }
+    }
+    out
+}
+
 impl Run {
     /// `width` is that of the containing block.
     pub(super) fn of<M: TextMeasurer>(
@@ -229,6 +256,7 @@ impl Run {
         cx: &Cx<M>,
     ) -> Run {
         let mut run = Run::default();
+        run.after = chars_after(tree, container, cx);
         run.collect(tree, container, width, cx);
         run
     }
@@ -245,26 +273,7 @@ impl Run {
                 continue;
             }
             match b.kind {
-                BoxKind::TextRun => {
-                    let how = Wrapping::of(cx.styled, b.style);
-                    let mut bits = Vec::new();
-                    split(b.text.as_deref().unwrap_or_default(), how.space, &mut bits);
-                    for bit in bits {
-                        match bit {
-                            Bit::Word(text) => self.text(text, b.style, how, cx),
-                            Bit::Newline => self.word(Piece::Break(None), b.style, true),
-                            Bit::Space => {
-                                let at = self.words.len();
-                                if let Some(aside) = self.asides.last_mut().filter(|a| a.word == at)
-                                {
-                                    aside.before_space = true;
-                                }
-                                self.pending_space = self.pending_space.or(Some(b.style));
-                                self.spaced = Some(self.spaced == Some(true) || how.space.wraps());
-                            }
-                        }
-                    }
-                }
+                BoxKind::TextRun => self.text_box(b, cx),
                 BoxKind::InlineBox if cx.doc.tag_name(b.style.node()) == Some("br") => {
                     let clear = style_of(cx.styled, b.style).clear;
                     self.word(Piece::Break(Some(clear)), b.style, true);
@@ -314,8 +323,42 @@ impl Run {
         }
     }
 
-    /// Add a `Bit::Word`.
-    fn text<M: TextMeasurer>(&mut self, text: &str, style: BoxStyleRef, how: Wrapping, cx: &Cx<M>) {
+    /// Add the text `b`.
+    // Apart from `collect`, which nests: it takes a lot of stack.
+    fn text_box<M: TextMeasurer>(&mut self, b: &LayoutBox, cx: &Cx<M>) {
+        let how = Wrapping::of(cx.styled, b.style);
+        let mut bits = Vec::new();
+        split(b.text.as_deref().unwrap_or_default(), how.space, &mut bits);
+        let after = self.after.pop().flatten();
+        let last = bits.len().saturating_sub(1);
+        for (i, bit) in bits.into_iter().enumerate() {
+            match bit {
+                Bit::Word(text) => {
+                    let after = after.filter(|_| i == last);
+                    self.text(text, after, b.style, how, cx);
+                }
+                Bit::Newline => self.word(Piece::Break(None), b.style, true),
+                Bit::Space => {
+                    let at = self.words.len();
+                    if let Some(aside) = self.asides.last_mut().filter(|a| a.word == at) {
+                        aside.before_space = true;
+                    }
+                    self.pending_space = self.pending_space.or(Some(b.style));
+                    self.spaced = Some(self.spaced == Some(true) || how.space.wraps());
+                }
+            }
+        }
+    }
+
+    /// Add a `Bit::Word`, which `next` follows in another text.
+    fn text<M: TextMeasurer>(
+        &mut self,
+        text: &str,
+        next: Option<char>,
+        style: BoxStyleRef,
+        how: Wrapping,
+        cx: &Cx<M>,
+    ) {
         let wraps = how.space.wraps();
         let is_space = |c: char| c == '\t' || how.space.keeps_spaces() && c == ' ';
         let last = self.words.last().map(|w| &w.piece);
@@ -324,7 +367,7 @@ impl Run {
         }
         let mut chars = text.char_indices().peekable();
         let first = chars.next().map_or('\0', |c| c.1);
-        let after = chars.peek().map(|c| c.1);
+        let after = chars.peek().map(|c| c.1).or(next);
         let place = self.reader.next(first, after, self.last.word);
         let mut splits = OverflowWrap::Normal;
         let can_break = if is_space(first) && wraps {
@@ -348,7 +391,7 @@ impl Run {
         };
         let mut cuts = Vec::new();
         while let Some((at, c)) = chars.next() {
-            let after = chars.peek().map(|c| c.1);
+            let after = chars.peek().map(|c| c.1).or(next);
             if self.reader.next(c, after, how.word) == Place::Free && wraps {
                 cuts.push(at);
             }
