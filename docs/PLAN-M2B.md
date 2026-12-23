@@ -202,6 +202,12 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `position: relative`인 인라인 요소 안의 `absolute` 상자는 그 인라인이 아니라 바깥 상자를 기준으로 놓인다(생성된 말풍선과 밑줄에 흔하다).
 - `<col style="min-width:40px" span=2>` 옆에 `%` 폭의 `<col>`이 있으면 auto 표의 폭이 Chrome보다 좁다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
+- 컨트롤에 없는 그림: `<select>`의 화살표(자리는 있다), 체크 표시(체크된 상자는 파란 바탕만), `range`·`color`·`file`의 모양, 목록에서 고른 줄의 배경과 굵은 묶음 이름. `progress`와 `meter`는 보통 인라인이다.
+- `::placeholder`를 읽지 않는다: 언제나 `#757575`다. 날짜와 시각은 `value`에 적힌 그대로 보인다.
+- 입력란의 폭은 Arial, DejaVu Sans, 고정폭 글꼴의 것뿐이고 다른 글꼴은 Arial로 센다. `number`의 `min`과 `max`는 폭을 바꾸지 않는다. 굵은 Arial에서 1px 다를 때가 있다.
+- `<textarea>`는 1,000줄까지다. 한 페이지에서 컨트롤의 글이 4 MiB를 넘으면(줄마다 16바이트) 그 뒤의 것은 비어 있다.
+- `<fieldset>`의 위 테두리는 상자의 위 끝에 있고 `<legend>` 자리에서 끊기지 않는다. Chrome은 `<legend>`의 가운데 높이에 그린다. `<legend>`의 `text-align`과 `auto` 마진은 자리를 바꾸지 않고, flex인 `<fieldset>`에서는 테두리에 걸치지 않는다.
+- 세로 flex와 늘어나는 가로 flex에서도 체크 상자는 13px이다. 글보다 낮은 `<select>`의 기준선, 빈 목록의 높이, `%` 폭의 체크 상자가 든 표의 폭은 Chrome과 몇 px 다르다.
 
 ## 3. 인터페이스
 
@@ -309,6 +315,10 @@ pub enum OverflowWrap { Normal, BreakWord, Anywhere }
 pub enum VerticalAlign { Baseline, Sub, Super, TextTop, TextBottom, Middle, Top, Bottom, Length(Length) }
 /// `visible`이 아닌 것은 모두 `Hidden`. 두 축 가운데 하나라도 그러면 그렇다.
 pub enum Overflow { Visible, Hidden }
+/// 레이아웃이 폼 컨트롤에 대해 알아야 하는 것. `None` 말고는 저마다 자기 서식 문맥을 갖고, `Fieldset` 말고는 블록이어도
+/// 내용만큼만 넓다. `Button`과 `Field`(한 줄 입력란, `<select>`, 체크 상자)는 내용이 높이의 가운데에 있고, `Field`와
+/// `Area`(`<textarea>`, 목록)는 `%` 폭이면 둘레의 최소 폭을 늘리지 않는다. `Legend`는 `Fieldset`의 첫 `<legend>`다.
+pub enum Control { None, Button, Field, Area, Fieldset, Legend }
 
 /// 요소의 `--name` 값들: 자기 것과, `around`를 따라 물려받은 것. 복사하지 않고 부모의 것을 가리킨다.
 #[derive(Debug, PartialEq)]
@@ -327,6 +337,8 @@ pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
 pub overflow: Overflow,                 // Visible
 pub table_fixed: bool,                  // false
+pub native: bool,                       // false. `appearance`가 `none`이 아니다(초기값이 `none`이고, UA가 컨트롤에 `auto`)
+pub control: Control,                   // None. cascade가 아니라 `make_controls`가 정한다
 // 상속함
 pub italic: bool,                       // false (`oblique`도 true)
 pub visible: bool,                      // true (`collapse`는 false)
@@ -383,6 +395,10 @@ pub(crate) fn apply_declaration(..) -> bool;
 pub(crate) struct Generated { pub of: NodeId, pub first: bool, pub text: String, pub style: Rc<ComputedStyle> }
 /// cascade가 끝난 뒤 생성된 상자마다 DOM에 요소를 하나 만들어 넣고 그 스타일을 `styles`에 더한다.
 pub(crate) fn generate(doc: &mut Document, made: Vec<Generated>, styles: &mut Vec<Option<Rc<ComputedStyle>>>);
+
+// ---- controls.rs ----
+/// `generate` 뒤에 컨트롤이 보이는 것을 `::value` 같은 상자로 `doc`에 넣고, 컨트롤의 `control`과 모양을 정한다.
+pub(crate) fn make_controls(doc: &mut Document, styles: &mut Vec<Option<Rc<ComputedStyle>>>);
 ```
 
 - **생성된 상자는 진짜 DOM 노드다.** 이름이 `::before`나 `::after`인 요소와 그 안의 글자 노드를 첫 자식과 마지막 자식으로 넣는다. 셀렉터는 이미 다 맞춘 뒤라 영향이 없고, HTML에서는 그런 이름이 나올 수 없다. 이 노드의 번호는 문서 순서가 아니고(끝에 붙는다), `dump style`에는 줄이 는다. 레이아웃과 페인트는 상자의 스타일을 언제나 `NodeId`로 찾으므로 `BoxStyleRef`에 갈래를 더하지 않아도 되고 고칠 코드가 없다. 폼의 `value`도 같은 길로 글자가 된다.
@@ -789,7 +805,7 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 - 확인: `G table2`
 
 **FORM** (약 600줄) — 폼 컨트롤
-- 소유: `crates/style/src/{generate,ua,hints}.rs`, `crates/style/tests/form.rs`, `crates/layout/src/block.rs`
+- 소유: `crates/style/src/{controls,generate,ua,hints}.rs`(`controls.rs`의 `make_controls`가 이 패키지의 입구다), `crates/{style,layout}/tests/form.rs`, `crates/layout/src/block.rs`
 - 의존: PSEUDO, TABLE(`ua.rs`, `align_content`)
 - 내용: UA 시트(`input`, `button`, `select`, `textarea`, `fieldset`, `legend`: 13.333px, 1px `#767676`, 단추 배경 `#efefef`)와 글: `value`, 없으면 회색 `placeholder`, `password`는 `•`, `submit`·`reset`의 기본 글, `select`는 고른 `option`, 빈 입력란에는 줄 높이를 만들 U+200B. `size`·`cols`·`rows`의 폭과 높이. 체크된 상자는 배경 `#0075ff`. 레이아웃은 한 곳만 고친다: `<button>`과 단추인 `<input>`의 내용이 상자보다 낮으면 `align_content`로 가운데에 둔다(1.2절에서 5 %)
 - 새 테스트: `type`마다 하나, `hidden`, 사용자의 `border: 0`과 `padding`이 이김
