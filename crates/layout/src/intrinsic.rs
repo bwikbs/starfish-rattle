@@ -1,10 +1,10 @@
 // Ported from starfish-rs crates/layout/src/intrinsic.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! The widths of a box's content.
 
-use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, FlexWrap, Float, Length};
+use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, Control, FlexWrap, Float, Length};
 
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, is_flex, own_context, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
 use crate::sizes::{Limits, edges, gap, height_limits, width_limits};
@@ -60,7 +60,7 @@ fn find_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> ContentWidths {
     let is_inline = |c: &BoxId| tree.get(*c).is_inline_level();
-    let (min, max) = if tree.get(id).part == Some(TablePart::Table) {
+    let (mut min, mut max) = if tree.get(id).part == Some(TablePart::Table) {
         let ignores_percent = tree.in_sized;
         return table_widths(tree, id, ignores_percent, cx);
     } else if is_flex(tree, id, cx.styled) {
@@ -70,6 +70,18 @@ fn find_widths<M: TextMeasurer>(
     } else {
         block_widths(tree, id, height, cx)
     };
+    let control = control_of(tree, id, cx.styled);
+    if control == Control::Field {
+        max = max.ceil();
+    }
+    if matches!(control, Control::Field | Control::Area) {
+        // It gives way to a percentage, as an image does (CSS Sizing 3 §5.2.2).
+        let gives_way = cx
+            .styled
+            .get(tree.get(id).style.node())
+            .is_some_and(|s| s.width.has_percent() || s.max_width.has_percent());
+        min = if gives_way { 0.0 } else { max };
+    }
     ContentWidths {
         min,
         max: max.max(min),
