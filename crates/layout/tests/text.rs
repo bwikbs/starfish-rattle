@@ -636,3 +636,36 @@ fn hostile_texts_take_little_time() {
         1
     );
 }
+
+#[test]
+fn what_a_line_ends_before_as_its_white_space_or_edges_do_not_fit() {
+    check(&[
+        // The edge after white space over the end does not count, and that before does.
+        (
+            "a <b class='e w'>aa  </b>b",
+            "",
+            50.0,
+            &["a@0 aa  @27", "b@0"],
+        ),
+        // What has no width does not go over the end with it.
+        (
+            "<b class=w>aa   </b><b class=q style=width:0></b>b",
+            "",
+            30.0,
+            &["aa   @0", "#@0 b@0"],
+        ),
+        // If the word before does not fit either, the start of a box stays with it.
+        ("aaaa<b class=e> b</b>", "", 36.0, &["aaaa@0", "b@0"]),
+        // The tab goes to 80 whether there is a float or not.
+        (
+            "<u class=f></u>aa <b class=p>b\tc</b>",
+            "",
+            95.0,
+            &["#@0 aa@30 b@60 >@70 c@80"],
+        ),
+    ]);
+    // Each text in a flex container is a block, and has the indent.
+    let html = "<p>a</p>b<p>c</p>";
+    let attrs = "style=display:flex;text-indent:20px";
+    assert_eq!(lines(html, attrs, 200.0), ["a@20", "b@50", "c@80"]);
+}

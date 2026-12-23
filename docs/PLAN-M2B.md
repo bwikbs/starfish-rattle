@@ -164,7 +164,11 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
 - 낱말은 자르지 않은 자리에 그린다(자르면 `deco`에서 글리프 하나가 옮겨 간다. INLINEBOX가 자른 자리를 쓸 때 다시 본다). 고르지 않게 나눈 flex의 몫은 남은 1/64px이 Chrome과 다른 아이템에 갈 수 있다.
 - 투명하거나 `z-index`가 있는 인라인은 PLAN-M2.md 3.6절대로 낱말과 조각마다 따로 그린다.
-- 인라인 안의 float가 좁은 칸에서 줄을 옮길 때 자리가 다를 수 있다. 닫히는 인라인 끝의 보존된 공백, 들여쓰기와 float가 함께일 때의 최소 폭도 그렇다.
+- float 바로 앞에서 열리는 인라인에 `edge`가 있고 뒤의 글이 float 옆에 들어가지 않으면, 줄이나 float의 자리가 다를 수 있다(Chrome은 줄을 내리면서 float를 다시 놓는다). 닫히는 인라인 끝의 보존된 공백, 들여쓰기와 float가 함께일 때의 최소 폭도 그렇다.
+- 줄 끝을 넘은 곳에서 만난 `absolute` 상자의 정적 위치는 다를 수 있다: 공백만 넘쳤을 때, 또는 자리를 차지하는 빈 인라인 바로 뒤일 때.
+- 줄 끝의 음수 마진은 최대 폭을 줄이지 않는다(Chrome은 그만큼 좁다).
+- 블록이 쪼갠 인라인은 좌우의 `edge`가 더해서 0이면 끝 상자를 남기지 않는다(`ends_show`. 배경이나 테두리가 있으면 남긴다). 쪼개진 인라인의 왼쪽 `edge` 바로 뒤가 블록이면 줄에 들어가지 않아도 그 줄에 남는다(Chrome에서는 그것만으로 다음 줄이 생긴다).
+- 숫자로 적은 `line-height`는 1/64px 다를 수 있다(45px의 1.3배): 숫자를 `f32`로 읽는다. Chrome은 `p = n * 100`을 `f64`로 셈해 `cut(nearest(font_size) * p / 100)`이다.
 - `<summary>`가 없는 `<details>`에 기본 제목이 없다. `tab-size`는 읽지 않고 언제나 8칸이다.
 - 사용자 영역(U+E000–F8FF)의 글자는 글꼴에 없으면 폭 0으로 그리지 않는다. 아이콘 글꼴을 쓰는 페이지(16쪽)에서 빈 네모보다 낫다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
@@ -494,21 +498,40 @@ pub(crate) fn may_break(before: Option<char>, a: char, b: char, how: WordBreak) 
 // ---- inline/run.rs ----
 /// `Break(None)`은 보존된 줄바꿈, `Break(Some(clear))`는 `<br>`: `clear`는 `<br>`만 듣고, 줄 높이에 드는 인라인도
 /// 앞의 것은 글자의 것, 뒤의 것은 `<br>`의 부모다. 앞뒤는 언제나 `can_break`다.
-pub(crate) enum Piece { Text(String), Atom(BoxId, f32), Break(Option<Clear>) }
-pub(crate) struct Word {
-    pub piece: Piece, pub style: BoxStyleRef, pub space_before: Option<BoxStyleRef>, pub inline: usize,
-    pub space: f32, pub x: f32, pub width: f32,     // M2
-    /// 이 앞에서 줄이 끝날 수 있는가. M2의 `is_glued`를 대신한다. `white-space`와 `may_break`가 정한다.
-    pub can_break: bool,
-    /// `width` 가운데 끝에 있는 보존된 공백. 줄 끝을 넘어도 된다.
-    pub hang: f32,
+/// 탭은 글이 빈 `Text`다.
+pub(super) enum Piece { Text(String), Atom(BoxId, f32), Break(Option<Clear>) }
+pub(super) struct Word {
+    pub(super) piece: Piece, pub(super) style: BoxStyleRef, pub(super) space_before: Option<BoxStyleRef>,
+    /// `Inlines::all`에서 이 낱말을 바로 감싸는 인라인.
+    pub(super) inline: usize,
+    /// `space_before`의 폭.
+    pub(super) space: f32,
+    /// 공백이 앞 낱말과 한 글에 있는가, 낱말이 공백과(없으면 앞 낱말과) 한 글에 있는가. 폭은 글마다 1/64px로 올린다.
+    pub(super) space_goes_on: bool, pub(super) goes_on: bool,
+    /// 이 앞에서 줄이 끝날 수 있는가. `white-space`와 `may_break`가 정한다.
+    pub(super) can_break: bool,
+    /// 줄에 놓이기 전의 탭은 `width`가 공백 하나의 폭이다.
+    pub(super) x: f32, pub(super) width: f32,
+    /// `width` 가운데 끝에 있는 보존된 공백. 줄 끝을 넘어도 된다. 공백뿐인 낱말은 `width` 이상이다(`hang_after`).
+    pub(super) hang: f32,
 }
 // 탭의 폭은 `add_words`와 `inline_widths`가 정한다. 탭 자리는 줄의 시작이 아니라 **블록 내용의 왼쪽 끝**부터 센다: `line.left + x`에서
 // 다음 자리까지이고, 너무 가까우면(Chrome에서 0.9px 남았을 때) 그다음 자리다. 30px float 옆에서 탭 뒤의 글은 70.7이 아니라 40.7에 온다.
 // `TextRun::text`에는 탭도 줄바꿈도 없다(글꼴에 있는
 // 빈 네모가 그려진다). 탭의 `TextRun`은 글이 빈 채로 폭만 갖는다.
+/// 낱말 사이에 있는 것 하나.
 #[derive(Clone, Copy)]
-pub(crate) enum What {
+pub(super) struct Aside {
+    /// 바로 뒤 낱말의 번호.
+    pub(super) word: usize,
+    pub(super) what: What,
+    /// 그 낱말 앞의 공백이 이것보다 앞에 있는가.
+    pub(super) after_space: bool,
+    /// 바로 뒤에 접혀 없어지는 공백이 더 있는가.
+    pub(super) before_space: bool,
+}
+#[derive(Clone, Copy)]
+pub(super) enum What {
     /// 인라인 상자의 시작과 끝. `edge`는 그쪽의 마진 + 테두리 + 패딩이고 줄에서 그만큼 자리를 차지한다.
     Open { node: NodeId, empty: bool, edge: f32 },
     Close { node: NodeId, edge: f32 },
@@ -516,7 +539,14 @@ pub(crate) enum What {
 }
 
 // ---- inline/align.rs ----
-/// 무엇에 맞추는가: 줄의 기준선, 또는 `vertical-align: top`이나 `bottom`인 인라인 상자(그 번호).
+/// 지금의 것(LINES):
+pub(super) struct Inline {
+    /// 바깥 상자들의 것도 들어 있다.
+    pub(super) above: f32, pub(super) below: f32,
+    pub(super) ascent: f32, pub(super) descent: f32,
+    pub(super) space: f32, pub(super) offset: (f32, f32),
+}
+/// VALIGN이 바꿀 모양. 무엇에 맞추는가: 줄의 기준선, 또는 `vertical-align: top`이나 `bottom`인 인라인 상자(그 번호).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Anchor { Root, Top(usize), Bottom(usize) }
 pub(crate) struct Inline {
