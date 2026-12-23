@@ -28,6 +28,11 @@ pub(crate) fn resolve_if_known(len: Length, basis: Option<f32>) -> Option<f32> {
     }
 }
 
+/// The gap between flex items. Without a `basis` a percentage of it is 0.
+pub(crate) fn gap(len: Length, basis: Option<f32>) -> f32 {
+    resolve_or_zero(len, basis.unwrap_or(0.0)).max(0.0)
+}
+
 /// The padding, border and margin of a box in a containing block `cb_width` wide (which vertical
 /// percentages are of, too). `auto` margins are 0, and so is `content`.
 pub(crate) fn edges(style: &ComputedStyle, cb_width: f32) -> Dimensions {
@@ -86,8 +91,8 @@ impl Limits {
     }
 }
 
-/// `pb` is the padding + border of the axis. Without a `basis` percentages do not count: the size
-/// is `None`, the minimum 0 and the maximum infinite.
+/// `pb` is the padding + border of the axis. Without a `basis` a size with a percentage is `None`, such a
+/// maximum is infinite, and in a minimum the percentage is 0.
 pub(crate) fn width_limits(style: &ComputedStyle, basis: Option<f32>, pb: f32) -> Limits {
     limits(
         style,
@@ -115,7 +120,7 @@ fn limits(style: &ComputedStyle, lengths: [Length; 3], basis: Option<f32>, pb: f
         lengths.map(|l| resolve_if_known(l, basis).map(|v| (v - outside).max(0.0)));
     Limits {
         size,
-        min: min.unwrap_or(0.0),
+        min: min.unwrap_or_else(|| (resolve_or_zero(lengths[1], 0.0) - outside).max(0.0)),
         max: max.unwrap_or(f32::INFINITY),
     }
 }
@@ -174,6 +179,18 @@ mod tests {
                 (None, 0.0, inf),
             ),
             (
+                ContentBox,
+                [Auto, Calc { percent: 10.0, px: 50.0 }, Auto],
+                (None, 70.0, inf),
+                (None, 50.0, inf),
+            ),
+            (
+                BorderBox,
+                [Auto, Calc { percent: 10.0, px: 50.0 }, Auto],
+                (None, 40.0, inf),
+                (None, 20.0, inf),
+            ),
+            (
                 BorderBox,
                 [Percent(50.0), Px(40.0), Auto],
                 (Some(70.0), 10.0, inf),
@@ -197,6 +214,19 @@ mod tests {
                     "{sizing:?} {lengths:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn gaps() {
+        let calc = |px: f32| Length::Calc { percent: 10.0, px };
+        for (len, known, unknown) in [
+            (calc(5.0), 25.0, 5.0),
+            (calc(-50.0), 0.0, 0.0),
+            (Length::Percent(10.0), 20.0, 0.0),
+            (Length::Px(3.0), 3.0, 3.0),
+        ] {
+            assert_eq!((gap(len, Some(200.0)), gap(len, None)), (known, unknown), "{len:?}");
         }
     }
 

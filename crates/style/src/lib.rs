@@ -9,6 +9,7 @@ mod hints;
 mod matching;
 mod properties;
 mod ua;
+mod vars;
 
 use std::rc::Rc;
 
@@ -16,14 +17,15 @@ use starfish_css::Stylesheet;
 use starfish_dom::Document;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, CustomProps, Decoration,
-    Display, FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
+    AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Decoration, Display,
+    FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
+pub use vars::CustomProps;
 
 use cascade::{Origin, cascade, place_rules};
 use matching::{Matcher, Subject};
