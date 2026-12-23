@@ -4,27 +4,26 @@
 //! Left). As in starfish-rs 8866dd1, and in Chrome where that is wrong: what goes to which line
 //! with floats, positioned boxes and empty inline boxes around it was measured there.
 
-use std::collections::BTreeMap;
+mod align;
+mod place;
+mod run;
+mod widths;
+
 use std::ops::Range;
 
-use starfish_dom::{Document, NodeId};
-use starfish_style::{
-    BoxSizing, Clear, ComputedStyle, Display, Float, Length, LineHeight, StyledTree, TextAlign,
-};
+use starfish_dom::NodeId;
+use starfish_style::{Clear, ComputedStyle, LineHeight, TextAlign};
 
 use crate::Cx;
-use crate::absolute::{move_relative, relative_offset, set_static_position};
-use crate::block::{Content, Given, Laid, Pass, layout_fitted};
-use crate::boxtree::{
-    BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, is_flex, marker_symbol, style_of,
-    translate,
-};
-use crate::dimensions::{Dimensions, Rect};
+use crate::block::{Content, Given, Pass, layout_fitted};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, white_space};
+use crate::dimensions::Dimensions;
 use crate::float::{FloatContext, place_float};
-use crate::intrinsic::content_widths;
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
-use crate::replaced::replaced_size;
-use crate::sizes::{cut, cut_up, edges, height_limits, nearest, width_limits};
+use crate::sizes::{cut, cut_up, nearest, resolve_or_zero};
+use align::{Inlines, atom_baseline, extent};
+use run::{Aside, Piece, Run, What, Word};
+pub(crate) use widths::{inline_widths, outer_widths};
 
 /// How far over the end of a line counts as rounding.
 const FITS: f32 = 1.0 / 64.0;
@@ -39,284 +38,11 @@ pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     }
 }
 
-/// What a line of this style takes above its baseline, and below it. Above is the
-/// ascent and half the leading, in whole pixels as browsers do.
-fn extent(style: &ComputedStyle, lm: &LineMetrics) -> (f32, f32) {
-    let line_height = used_line_height(style, lm);
-    let above = lm.ascent + ((line_height - lm.ascent - lm.descent) / 2.0).floor();
-    (above, line_height - above)
-}
-
 /// How far the marker of the list item `li` goes above its baseline.
 // Apart from what nests: a style takes a lot of stack.
 pub(crate) fn marker_above<M: TextMeasurer>(tree: &BoxTree, li: BoxId, cx: &Cx<M>) -> f32 {
     let style = style_of(cx.styled, tree.get(li).style);
     extent(&style, &cx.m.line_metrics(&FontQuery::of(&style))).0
-}
-
-/// What a line is filled with.
-enum Piece {
-    Text(String),
-    /// An `InlineBlock` or `Image`, and its baseline from the top of its margin box.
-    Atom(BoxId, f32),
-    /// `<br>`. It ends its line.
-    Break,
-}
-
-/// A word, atomic box or line break of the flattened inline content.
-struct Word {
-    piece: Piece,
-    style: BoxStyleRef,
-    /// The run whose collapsed whitespace is right before this word.
-    space_before: Option<BoxStyleRef>,
-    /// The innermost inline box around it, in `Inlines::all`.
-    inline: usize,
-    /// How wide `space_before` is.
-    space: f32,
-    /// Whether the space is in one text with the word before it, and the word with the space or,
-    /// without one, with the word before it.
-    space_goes_on: bool,
-    goes_on: bool,
-    /// From the start of the line.
-    x: f32,
-    width: f32,
-}
-
-/// What takes no room between the words.
-#[derive(Clone, Copy)]
-struct Aside {
-    /// The index of the word after it.
-    word: usize,
-    what: What,
-    /// Whether the space before that word, if there is one, is before this, too.
-    after_space: bool,
-}
-
-#[derive(Clone, Copy)]
-enum What {
-    /// The start of an inline box, which counts for the height of its line even if it is `empty`: if
-    /// it has nothing in it but floats.
-    Open { node: NodeId, empty: bool },
-    /// A `Float` or `Positioned` box.
-    Out(BoxId),
-}
-
-/// The inline children of a block, flattened, in document order.
-#[derive(Default)]
-struct Run {
-    words: Vec<Word>,
-    asides: Vec<Aside>,
-    marker: Option<BoxId>,
-    /// Threads collapsed whitespace across the text boxes: a leading or trailing space sets it so
-    /// that the next word records the space, even though that word may live in a different box. Of
-    /// spaces that meet, the first one stays (CSS Text 3 §4.1.1).
-    pending_space: Option<BoxStyleRef>,
-    /// The number of `Positioned` boxes.
-    positioned: usize,
-}
-
-impl Run {
-    fn of(tree: &BoxTree, container: BoxId, doc: &Document) -> Run {
-        let mut run = Run::default();
-        run.collect(tree, container, doc);
-        run
-    }
-
-    /// Flatten the inline subtree of `id`. Inline boxes only pass on their content (they have no box
-    /// model of their own).
-    fn collect(&mut self, tree: &BoxTree, id: BoxId, doc: &Document) {
-        for child in &tree.get(id).children {
-            let b = tree.get(*child);
-            if matches!(b.level, Level::Float | Level::Positioned) {
-                self.positioned += usize::from(b.level == Level::Positioned);
-                self.aside(What::Out(*child));
-                continue;
-            }
-            match b.kind {
-                BoxKind::TextRun => {
-                    let text = b.text.as_deref().unwrap_or_default();
-                    if text.starts_with(' ') && self.pending_space.is_none() {
-                        self.pending_space = Some(b.style);
-                    }
-                    for word in text.split(' ').filter(|w: &&str| !w.is_empty()) {
-                        self.word(Piece::Text(word.to_string()), b.style);
-                        // Words inside a text box are single-space separated.
-                        self.pending_space = Some(b.style);
-                    }
-                    if !text.ends_with(' ') {
-                        // The next box's first word abuts directly.
-                        self.pending_space = None;
-                    }
-                }
-                BoxKind::InlineBox if doc.tag_name(b.style.node()) == Some("br") => {
-                    self.word(Piece::Break, b.style);
-                }
-                BoxKind::InlineBox => {
-                    let (at, before) = (self.asides.len(), (self.words.len(), self.positioned));
-                    let node = b.style.node();
-                    self.aside(What::Open { node, empty: false });
-                    self.collect(tree, *child, doc);
-                    let empty = before == (self.words.len(), self.positioned);
-                    self.asides[at].what = What::Open { node, empty };
-                }
-                BoxKind::InlineBlock | BoxKind::Image => {
-                    self.word(Piece::Atom(*child, 0.0), b.style);
-                }
-                BoxKind::Marker => self.marker = Some(*child),
-                // `build_children` leaves no block in an inline box.
-                _ => {}
-            }
-        }
-    }
-
-    fn word(&mut self, piece: Piece, style: BoxStyleRef) {
-        let at = self.words.len();
-        let last = self.words.last();
-        let last = last.filter(|w| matches!(w.piece, Piece::Text(_)));
-        let last = last.map(|w| w.style);
-        // An aside ends a text.
-        let (mut before, mut after) = (false, false);
-        for aside in self.asides.iter().rev().take_while(|a| a.word == at) {
-            (before, after) = (before || !aside.after_space, after || aside.after_space);
-        }
-        let space_before = self.pending_space.take();
-        let is_text = matches!(piece, Piece::Text(_));
-        self.words.push(Word {
-            space_goes_on: space_before.is_some() && last == space_before && !before,
-            goes_on: is_text
-                && match space_before {
-                    Some(space) => space == style && !after,
-                    None => last == Some(style) && !before && !after,
-                },
-            piece,
-            style,
-            space_before,
-            inline: 0,
-            space: 0.0,
-            x: 0.0,
-            width: 0.0,
-        });
-    }
-
-    fn aside(&mut self, what: What) {
-        self.asides.push(Aside {
-            word: self.words.len(),
-            what,
-            after_space: self.pending_space.is_some(),
-        });
-    }
-
-    /// Whether no line ends between the word `i` and the one before it: one does so only at a space
-    /// or an atomic box.
-    fn is_glued(&self, i: usize) -> bool {
-        let text = |i: usize| matches!(self.words[i].piece, Piece::Text(_));
-        i > 0 && self.words[i].space_before.is_none() && text(i) && text(i - 1)
-    }
-}
-
-/// What an inline box, or the container of the lines, gives the words in it.
-struct Inline {
-    /// What a line with it takes above its baseline and below it (CSS 2.1 §10.8.1). This and
-    /// `offset` include the boxes around it.
-    above: f32,
-    below: f32,
-    ascent: f32,
-    descent: f32,
-    space: f32,
-    /// How far `position: relative` moves what is in it.
-    offset: (f32, f32),
-}
-
-impl Inline {
-    fn of<M: TextMeasurer>(node: NodeId, around: Option<&Inline>, cb: Cb, cx: &Cx<M>) -> Inline {
-        let style = style_of(cx.styled, BoxStyleRef::Node(node));
-        let font = FontQuery::of(&style);
-        let metrics = cx.m.line_metrics(&font);
-        let (above, below) = extent(&style, &metrics);
-        let mut inline = Inline {
-            above,
-            below,
-            ascent: metrics.ascent,
-            descent: metrics.descent,
-            space: cx.m.measure(" ", &font),
-            offset: (0.0, 0.0),
-        };
-        if let Some(o) = around {
-            inline.above = above.max(o.above);
-            inline.below = below.max(o.below);
-            let (dx, dy) = relative_offset(&style, cb.0, cb.1);
-            inline.offset = (o.offset.0 + dx, o.offset.1 + dy);
-        }
-        inline
-    }
-}
-
-/// The width of the containing block, and its height if it is known.
-type Cb = (f32, Option<f32>);
-
-/// The container of the lines and the inline boxes in it that were met so far. They are found in the
-/// document, as a box split around a block is not in the tree.
-struct Inlines {
-    /// The container first.
-    all: Vec<Inline>,
-    /// Where each is in `all`, by the index of its node.
-    known: BTreeMap<usize, usize>,
-    cb: Cb,
-}
-
-impl Inlines {
-    fn new<M: TextMeasurer>(container: NodeId, cb: Cb, cx: &Cx<M>) -> Inlines {
-        // What is read of it is inherited, so an anonymous block has its element's.
-        Inlines {
-            all: vec![Inline::of(container, None, cb, cx)],
-            known: BTreeMap::from([(container.index(), 0)]),
-            cb,
-        }
-    }
-
-    fn find<M: TextMeasurer>(&mut self, node: NodeId, cx: &Cx<M>) -> usize {
-        let mut new: Vec<NodeId> = Vec::new();
-        let mut next = Some(node);
-        let mut at = 0;
-        while let Some(node) = next {
-            if let Some(i) = self.known.get(&node.index()) {
-                at = *i;
-                break;
-            }
-            new.push(node);
-            next = cx.doc.parent(node);
-        }
-        for node in new.into_iter().rev() {
-            let inline = Inline::of(node, Some(&self.all[at]), self.cb, cx);
-            at = self.all.len();
-            self.all.push(inline);
-            self.known.insert(node.index(), at);
-        }
-        at
-    }
-
-    /// The one around the box styled by `r`, an element.
-    fn around<M: TextMeasurer>(&mut self, r: BoxStyleRef, cx: &Cx<M>) -> usize {
-        let parent = cx.doc.parent(r.node());
-        parent.map_or(0, |p| self.find(p, cx))
-    }
-
-    /// Fill in `inline`, `space` and the `width` of a text.
-    fn size<M: TextMeasurer>(&mut self, word: &mut Word, cx: &Cx<M>) {
-        if let Some(run) = word.space_before {
-            let run = self.find(run.node(), cx);
-            word.space = self.all[run].space;
-        }
-        word.inline = match &word.piece {
-            // The font of a `<br>` does not count, as in Chrome.
-            Piece::Atom(..) | Piece::Break => self.around(word.style, cx),
-            Piece::Text(_) => self.find(word.style.node(), cx),
-        };
-        if let Piece::Text(text) = &word.piece {
-            let style = style_of(cx.styled, word.style);
-            word.width = cx.m.measure(text, &FontQuery::of(&style));
-        }
-    }
 }
 
 /// Puts words after each other on a line. Each text takes whole 1/64 px, which counts for the width of
@@ -333,14 +59,31 @@ struct Pen {
 impl Pen {
     /// How far the words go.
     fn end(self) -> f32 {
-        self.start + cut_up(self.text)
+        self.start + cut_up(self.text.max(0.0))
+    }
+
+    /// Starts after `indent`.
+    fn at(indent: f32) -> Pen {
+        Pen {
+            start: indent,
+            text: 0.0,
+            drawn: indent,
+        }
+    }
+
+    /// The left or right edge of an inline box, or an atomic box.
+    fn edge(&mut self, width: f32) {
+        self.end_text();
+        self.start += width;
+        self.drawn += width;
     }
 
     fn end_text(&mut self) {
         *self = Pen {
             start: self.end(),
             text: 0.0,
-            drawn: self.drawn,
+            // A negative `letter-spacing` does not take what follows to the left of the text.
+            drawn: self.drawn - self.text.min(0.0),
         };
     }
 
@@ -361,13 +104,16 @@ impl Pen {
         // shortcut: a word is where the plain widths put it, less than 1/64 px for each text off from
         // Chrome, so that no glyph of the pages of M2 moves; use `start + text` for all when boxes
         // are drawn around words.
-        let x = match word.piece {
-            Piece::Text(_) => self.drawn,
-            _ => self.start + self.text,
-        };
-        self.text += width;
-        self.drawn += width;
-        x
+        if let Piece::Text(_) = word.piece {
+            let x = self.drawn;
+            self.text += width;
+            self.drawn += width;
+            x
+        } else {
+            let x = self.start;
+            self.edge(width);
+            x
+        }
     }
 }
 
@@ -384,6 +130,15 @@ struct Line {
     left: f32,
     avail: f32,
     pen: Pen,
+    /// Where its last word ends.
+    text_end: f32,
+    /// The white space at its end that can go over the end of the band.
+    hang: f32,
+    /// Whether an inline box in it takes room, which makes a line without words, too.
+    has_edge: bool,
+    /// Whether it stays beside its floats if no word fits there: the first of them came after an
+    /// inline box that takes room (as in Chrome).
+    stays: bool,
     /// What it takes above and below its baseline.
     above: f32,
     below: f32,
@@ -396,7 +151,7 @@ impl Line {
 
     /// How far to the right `text-align` moves what is on it.
     fn shift(&self, align: TextAlign) -> f32 {
-        let slack = (self.avail - self.pen.end()).max(0.0);
+        let slack = (self.avail - (self.pen.end() - self.hang)).max(0.0);
         match align {
             TextAlign::Right | TextAlign::RightBlocks => slack,
             TextAlign::Center | TextAlign::CenterBlocks => cut(slack / 2.0),
@@ -432,7 +187,7 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
         ..Given::default()
     };
     // No size of a box in the lines depends on where it is, so each is laid out once, before them.
-    let mut run = Run::of(tree, container, cx.doc);
+    let mut run = Run::of(tree, container, cb.content.width, cx);
     for word in &mut run.words {
         if let Piece::Atom(id, baseline) = &mut word.piece {
             let laid = layout_fitted(tree, *id, cb, cb.content.width, given, cx);
@@ -448,7 +203,9 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
         }
     }
     let style = tree.get(container).style;
+    let indent = text_indent(tree, container, cb.content.width, cx);
     let mut breaker = Breaker::new(tree, run, style.node(), cb, cb_height, floats, cx);
+    breaker.line.pen = Pen::at(indent);
     breaker.break_lines();
     let content = breaker.content();
     if pass == Pass::Place {
@@ -458,16 +215,26 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     content
 }
 
-/// The baseline of an atomic box from the top of its margin box: that of its last line (CSS 2.1
-/// §10.8.1), in a flex container the first one, and else the bottom.
-fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &StyledTree) -> f32 {
-    let baseline = if is_flex(tree, id, styled) {
-        laid.first
+/// The `text-indent` of the first line in the box `id`, which is `width` wide.
+fn text_indent<M: TextMeasurer>(tree: &BoxTree, id: BoxId, width: f32, cx: &Cx<M>) -> f32 {
+    let style = cx.styled.get(tree.get(id).style.node());
+    let style = style.filter(|_| !tree.memo[id.index()].after_block);
+    style.map_or(0.0, |s| resolve_or_zero(s.text_indent, width))
+}
+
+/// How wide a tab is `x` px from the left of the block, where a space is `space` wide: up to the next
+/// 8 spaces, but at least half a space (as in Chrome).
+fn tab_width(x: f32, space: f32) -> f32 {
+    let stop = 8.0 * space;
+    if stop <= 0.0 {
+        return 0.0;
+    }
+    let left = stop - x.rem_euclid(stop);
+    if left < space / 2.0 {
+        left + stop
     } else {
-        laid.last
-    };
-    let d = tree.get(id).dimensions;
-    baseline.map_or(d.margin_box().height, |b| d.margin.top + b)
+        left
+    }
 }
 
 /// Fills lines with the words of a `Run`, whose boxes are laid out.
@@ -488,6 +255,9 @@ struct Breaker<'a, 'c, M: TextMeasurer> {
     band_height: f32,
     /// The floats that go below it.
     waiting: Vec<BoxId>,
+    /// Whether `white-space` of the container lets lines end. If not, they do not go below floats for
+    /// more room, whatever it is of the boxes in it (as in Chrome).
+    wraps: bool,
     /// The left edge of the first line, in page coordinates, before there were floats in the lines.
     first_left: f32,
 }
@@ -518,6 +288,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             at: cb.content.y,
             band_height: 0.0,
             waiting: Vec::new(),
+            wraps: white_space(cx.styled, element).wraps(),
             first_left: 0.0,
         };
         new.start_line(0, 0.0);
@@ -531,13 +302,19 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         let mut i = 0;
         while i < self.run.words.len() {
             let mut end = i + 1;
-            while end < self.run.words.len() && self.run.is_glued(end) {
+            while end < self.run.words.len() && !self.run.words[end].can_break {
                 end += 1;
             }
             asides = self.add_words(i..end, asides);
-            if matches!(self.run.words[i].piece, Piece::Break) {
-                let style = style_of(self.cx.styled, self.run.words[i].style);
-                self.end_line(style.clear);
+            if let Piece::Break(clear) = self.run.words[i].piece {
+                // Here the white space at the end counts for `text-align`, as far as there is room.
+                self.line.hang = 0.0;
+                // What ends right after it does so on this line.
+                while self.run.closes_after(i, asides) {
+                    self.meet(asides);
+                    asides += 1;
+                }
+                self.end_line(clear.unwrap_or(Clear::None));
             }
             i = end;
         }
@@ -548,7 +325,9 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             self.meet(k);
         }
         // A marker makes a line, too.
-        if !self.line.words.is_empty() || self.lines.is_empty() && self.run.marker.is_some() {
+        let has_marker = self.lines.is_empty() && self.run.marker.is_some();
+        if !self.line.words.is_empty() || self.line.has_edge || has_marker {
+            self.line.hang = 0.0;
             self.end_line(Clear::None);
         }
     }
@@ -558,7 +337,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     fn add_words(&mut self, words: Range<usize>, aside: usize) -> usize {
         let first = &self.run.words[words.start];
         let (is_break, has_space) = (
-            matches!(first.piece, Piece::Break),
+            matches!(first.piece, Piece::Break(_)),
             first.space_before.is_some(),
         );
         let mut space = has_space && !is_break;
@@ -581,12 +360,44 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                             next += 1;
                         }
                     }
+                    // After a space over the end of the line, what is before the end of an inline box,
+                    // or before more white space and another inline box, stays on it (as in Chrome).
+                    let mut pen = self.line.pen;
+                    pen.space(&self.run.words[words.start]);
+                    let is_over = has_space && pen.end() > self.line.avail + FITS;
+                    if is_over && !self.line.words.is_empty() {
+                        let rest = self.run.asides[next..].iter();
+                        let rest: Vec<&Aside> =
+                            rest.take_while(|a| a.word == words.start).collect();
+                        let stays = |k: &usize| {
+                            matches!(rest[*k].what, What::Close { .. })
+                                || rest[*k].before_space && *k + 1 < rest.len()
+                        };
+                        let staying = (0..rest.len()).rev().find(stays).map_or(0, |k| k + 1);
+                        for _ in 0..staying {
+                            self.meet(next);
+                            next += 1;
+                        }
+                    }
                     break;
                 }
-                after_space = after_space.or(Some(self.line.outs.len()));
+                after_space = after_space.or(Some((next, self.line.outs.len(), self.line.pen)));
+            } else if self.opens_too_wide(next) {
+                self.end_line(Clear::None);
             }
             self.meet(next);
             next += 1;
+        }
+        // Where the words begin after the space, which is before what was met after it.
+        let mut spaced = self.line.pen;
+        if let Some((from, _, pen)) = after_space {
+            spaced = pen;
+            spaced.space(&self.run.words[words.start]);
+            for a in &self.run.asides[from..next] {
+                spaced.edge(a.what.edge());
+            }
+        } else if space {
+            spaced.space(&self.run.words[words.start]);
         }
 
         let (above, below) = self.extent(&words, next);
@@ -611,39 +422,60 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             } else {
                 self.line.avail
             };
-            if is_break || self.fits(&words, next, space, avail) {
+            let start = if space { spaced } else { self.line.pen };
+            if is_break || self.fits(&words, next, start, avail) {
                 break;
             }
             if !is_empty {
                 // shortcut: Chrome keeps the line in the narrower band of a higher word that then
                 // does not fit; break the line again in that band when a page needs it.
+                if has_space {
+                    // The white space that stays is not at the end then.
+                    self.line.hang = 0.0;
+                }
                 self.end_line(Clear::None);
                 same_line = false;
                 continue;
             }
             // Below all floats, or without one beside it, the line overflows.
             let below = self.floats.next_bottom(self.at);
-            match below.filter(|_| avail < self.cb.content.width) {
+            let moves = self.wraps && !self.line.stays;
+            match below.filter(|_| avail < self.cb.content.width && moves) {
                 Some(y) => self.move_line(y),
                 None => break,
             }
         }
 
-        if space {
-            self.line.pen.space(&self.run.words[words.start]);
-        }
-        if same_line && let Some(from) = after_space {
-            for out in &mut self.line.outs[from..] {
-                out.2 = self.line.pen.end();
+        if space && same_line {
+            let moved = spaced.end() - self.line.pen.end();
+            if let Some((_, from, _)) = after_space {
+                for out in &mut self.line.outs[from..] {
+                    out.2 += moved;
+                }
             }
+            self.line.pen = spaced;
         }
-        for i in words {
-            while self.run.asides.get(next).is_some_and(|a| a.word == i) {
+        for i in words.clone() {
+            // The space before the first one is done.
+            let mut space = i > words.start && self.run.words[i].space_before.is_some();
+            while let Some(a) = self.run.asides.get(next).filter(|a| a.word == i) {
+                if space && a.after_space {
+                    self.line.pen.space(&self.run.words[i]);
+                    space = false;
+                }
                 self.meet(next);
                 next += 1;
             }
             let word = &mut self.run.words[i];
+            if space {
+                self.line.pen.space(word);
+            }
+            if word.is_tab() {
+                word.width = tab_width(self.line.left + self.line.pen.end(), word.width);
+            }
             word.x = self.line.pen.put(word, word.width);
+            self.line.hang = word.hang_after(self.line.hang, word.width, i > words.start);
+            self.line.text_end = self.line.pen.end();
             self.line.words.end = i + 1;
         }
         self.line.above = self.line.above.max(above);
@@ -719,40 +551,96 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         (above, below)
     }
 
-    /// Whether `words`, with the floats among them from the aside `next` on, have room after
-    /// `space` at the end of the line, `avail` wide.
-    fn fits(&self, words: &Range<usize>, mut next: usize, space: bool, mut avail: f32) -> bool {
-        let mut pen = self.line.pen;
-        words.clone().all(|i| {
+    /// Whether `words`, with what is among them from the aside `next` on, have room from `pen`, after
+    /// the space, in a line `avail` wide.
+    fn fits(&self, words: &Range<usize>, mut next: usize, mut pen: Pen, mut avail: f32) -> bool {
+        // A float right after the space does not need that.
+        let extra = pen.end() - self.line.pen.end();
+        let mut hang = self.line.hang;
+        let words_fit = words.clone().all(|i| {
+            let word = &self.run.words[i];
+            let is_first = i == words.start;
+            let mut space = !is_first && word.space_before.is_some();
             while let Some(a) = self.run.asides.get(next).filter(|a| a.word == i) {
+                if space && a.after_space {
+                    pen.space(word);
+                    space = false;
+                }
+                pen.edge(a.what.edge());
                 if let What::Out(id) = a.what
                     && self.tree.get(id).level == Level::Float
                 {
                     let r = self.tree.get(id).dimensions.margin_box();
-                    if r.height > 0.0 && self.fits_beside(id, pen.end(), avail) {
+                    let x = pen.end() - if is_first { extra } else { 0.0 };
+                    if r.height > 0.0 && self.fits_beside(id, x, avail) {
                         avail -= r.width;
                     }
                 }
                 next += 1;
             }
-            let word = &self.run.words[i];
-            if i == words.start && space {
-                // A float right after the space does not need that.
+            if space {
                 pen.space(word);
             }
-            pen.put(word, word.width);
-            pen.end() <= avail + FITS
-        })
+            let mut width = word.width;
+            if word.is_tab() {
+                width = tab_width(self.line.left + pen.end(), width);
+            }
+            pen.put(word, width);
+            hang = word.hang_after(hang, width, !is_first);
+            pen.end() - hang <= avail + FITS
+        });
+        let edges = self.edges_after(words.end, next);
+        words_fit && (hang > 0.0 || edges <= 0.0 || pen.end() + edges <= avail + FITS)
+    }
+
+    /// The edges that no line ends before after the word `end - 1`. `next` is the first aside after it.
+    /// Measured in Chrome: those after a space only count if no word follows, and those of inline boxes
+    /// that start there only before a space or line break, and not after an atomic box.
+    fn edges_after(&self, end: usize, next: usize) -> f32 {
+        let word = self.run.words.get(end);
+        let ends =
+            word.is_some_and(|w| w.space_before.is_some() || matches!(w.piece, Piece::Break(_)));
+        let opens = ends && matches!(self.run.words[end - 1].piece, Piece::Text(_));
+        let after = self.run.asides[next..].iter();
+        after
+            .take_while(|a| a.word == end && (word.is_none() || !a.after_space))
+            .map(|a| a.what)
+            .take_while(|w| opens || !matches!(w, What::Open { .. }))
+            .map(What::edge)
+            .sum()
+    }
+
+    /// Whether the inline boxes that start with the aside `k`, before a space in them, do not fit on
+    /// the line, while the words before them do. They go to the next line then, as in Chrome.
+    fn opens_too_wide(&self, k: usize) -> bool {
+        let of = self.run.asides[k];
+        let opens = self.run.asides[k..].iter();
+        let edges: f32 = opens
+            .take_while(|a| a.word == of.word && !a.after_space)
+            .take_while(|a| matches!(a.what, What::Open { empty: false, .. }))
+            .map(|a| a.what.edge())
+            .sum();
+        let end = self.line.avail + FITS;
+        !self.line.words.is_empty()
+            && self.run.words[of.word].can_break
+            && edges > 0.0
+            && self.line.text_end - self.line.hang <= end
+            && self.line.pen.end() - self.line.hang + edges > end
     }
 
     /// Take the aside `k` at the end of the line so far.
     fn meet(&mut self, k: usize) {
         let Aside { word, what, .. } = self.run.asides[k];
+        if what.edge() != 0.0 {
+            self.line.pen.edge(what.edge());
+            self.line.has_edge = true;
+        }
         match what {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
                 self.include(inline);
             }
+            What::Close { .. } => {}
             What::Out(id) => {
                 // The inline box it is in is on this line, too, even if none of its words are.
                 let around = self.inlines.around(self.tree.get(id).style, self.cx);
@@ -778,6 +666,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     fn meet_float(&mut self, id: BoxId) {
         if self.line.words.is_empty() || self.fits_beside(id, self.line.pen.end(), self.line.avail)
         {
+            self.line.stays |= self.line.has_edge && self.line.avail >= self.cb.content.width;
             self.place_float(id);
             self.set_band();
         } else {
@@ -867,385 +756,15 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             last: baseline(self.lines.last()),
         }
     }
-
-    /// Make the `LineBox`es with absolute geometry, and move what is in them to its place. Returns
-    /// them, and what is out of the flow after the last one.
-    fn place(mut self, container: BoxStyleRef, cb_height: Option<f32>) -> Vec<BoxId> {
-        let element = container.node();
-        let align = style_of(self.cx.styled, BoxStyleRef::Node(element)).text_align;
-        let mut children: Vec<BoxId> = Vec::with_capacity(self.lines.len());
-        for line in std::mem::take(&mut self.lines) {
-            let mut line_box = LayoutBox::new(BoxKind::LineBox, BoxStyleRef::Anonymous(element));
-            line_box.baseline = line.above;
-            line_box.dimensions.content = Rect {
-                x: self.cb.content.x + line.left,
-                y: self.cb.content.y + line.top,
-                width: line.avail,
-                height: line.height(),
-            };
-            if let Some(id) = self.run.marker.filter(|_| children.is_empty()) {
-                self.place_marker(id, &line_box, container);
-                line_box.children.push(id);
-            }
-            let start = line_box.dimensions.content.x + line.shift(align);
-            let mut outs = line.outs.iter().peekable();
-            for i in line.words.clone() {
-                while let Some(out) = outs.next_if(|o| o.0 <= i) {
-                    self.place_out(out, &line, start, cb_height);
-                    line_box.children.push(out.1);
-                }
-                let next = Some(i + 1).filter(|n| line.words.contains(n));
-                line_box
-                    .children
-                    .extend(self.place_word(i, next, &line, start, cb_height));
-            }
-            for out in outs {
-                self.place_out(out, &line, start, cb_height);
-                line_box.children.push(out.1);
-            }
-            children.push(self.tree.push(line_box));
-        }
-        let rest = std::mem::take(&mut self.line);
-        let start = self.cb.content.x + rest.left + rest.shift(align);
-        for out in &rest.outs {
-            self.place_out(out, &rest, start, cb_height);
-            children.push(out.1);
-        }
-        children
-    }
-
-    /// Hang the marker `id` left of the border box of its list item, on the baseline of `line`. The
-    /// item can be further out than `container`, which has the lines. As in Chrome, floats that were
-    /// there before the item move the marker, but not those in it, nor what the boxes between the
-    /// two do.
-    // shortcut: with a float before `container` in the item, those outside do not move it either; tell
-    // them apart when the box of the item can be found from here.
-    fn place_marker(&mut self, id: BoxId, line: &LayoutBox, container: BoxStyleRef) {
-        let is_box = matches!(container, BoxStyleRef::Node(_));
-        let element = container.node();
-        let marker = self.tree.get(id);
-        let li = marker.style.node();
-        let style = style_of(self.cx.styled, marker.style);
-        let font = FontQuery::of(&style);
-        let m = self.cx.m.line_metrics(&font);
-        let (gap, width) = match marker_symbol(style.list_style_type, m.ascent) {
-            Some((offset, size)) => (offset + 7.0 - size, size),
-            // A number has a space after it.
-            None => {
-                let text = marker.text.as_deref().unwrap_or_default();
-                let measure = |t: &str| self.cx.m.measure(t, &font);
-                (measure(" "), measure(text))
-            }
-        };
-
-        // The content box of the item, from the boxes in it.
-        let mut content = self.cb.content;
-        let (mut dx, mut dy) = (0.0, 0.0);
-        let mut node = element;
-        if element != li && is_box {
-            let style = style_of(self.cx.styled, BoxStyleRef::Node(element));
-            content = self.cb.margin_box();
-            (dx, dy) = relative_offset(&style, content.width, None);
-            node = self.cx.doc.parent(element).unwrap_or(li);
-        }
-        while node != li {
-            let style = style_of(self.cx.styled, BoxStyleRef::Node(node));
-            let (mut d, cb_width) = edges_around(&style, content.width);
-            d.content = content;
-            content = d.margin_box();
-            let (x, y) = relative_offset(&style, cb_width, None);
-            (dx, dy) = (dx + x, dy + y);
-            node = self.cx.doc.parent(node).unwrap_or(li);
-        }
-        let d = if element == li && is_box {
-            self.cb
-        } else {
-            edges_around(&style, content.width).0
-        };
-
-        let baseline = line.dimensions.content.y + line.baseline;
-        let top = baseline - extent(&style, &m).0;
-        let right = content.x + content.width;
-        let (left, _) = self.floats.band(top, 0.0, content.x, right);
-        let moved = if has_float_before(li, element, self.cx) {
-            0.0
-        } else {
-            (left.min(self.first_left) - content.x).max(0.0)
-        };
-        let edge = content.x - d.padding.left - d.border.left + moved;
-        self.tree.get_mut(id).dimensions.content = Rect {
-            x: edge - width - gap - dx,
-            y: baseline - m.ascent - dy,
-            width,
-            height: m.ascent + m.descent,
-        };
-    }
-
-    /// Place the word `i` of `line`, whose words start at `start`, before the word `next`. Returns
-    /// its box.
-    fn place_word(
-        &mut self,
-        i: usize,
-        next: Option<usize>,
-        line: &Line,
-        start: f32,
-        cb_height: Option<f32>,
-    ) -> Option<BoxId> {
-        let word = &mut self.run.words[i];
-        let inline = &self.inlines.all[word.inline];
-        let baseline = self.cb.content.y + line.top;
-        let x = start + word.x + inline.offset.0;
-        match std::mem::replace(&mut word.piece, Piece::Break) {
-            Piece::Break => None,
-            Piece::Text(text) => {
-                let mut run = LayoutBox::new(BoxKind::TextRun, word.style);
-                run.text = Some(text);
-                run.dimensions.content = Rect {
-                    x,
-                    y: baseline + (line.above - inline.ascent) + inline.offset.1,
-                    width: word.width,
-                    height: inline.ascent + inline.descent,
-                };
-                let next = next.map(|n| &self.run.words[n]);
-                if let Some(next) = next.filter(|n| !matches!(n.piece, Piece::Break))
-                    && let Some(space) = next.space_before
-                {
-                    run.trail = next.space;
-                    run.trail_decorations = shared_decorations(self.cx.styled, run.style, space);
-                }
-                Some(self.tree.push(run))
-            }
-            Piece::Atom(id, ascent) => {
-                let from = self.tree.get(id).dimensions.margin_box();
-                let y = baseline + (line.above - ascent) + inline.offset.1;
-                translate(self.tree, id, x - from.x, y - from.y);
-                let cb_width = self.cb.content.width;
-                move_relative(self.tree, id, cb_width, cb_height, self.cx.styled);
-                Some(id)
-            }
-        }
-    }
-
-    /// Give a float its relative offsets, or a `Positioned` box its static position: an inline-level
-    /// one is where it was met, and a block has a line of its own, if there is something before it.
-    fn place_out(
-        &mut self,
-        &(word, id, x): &(usize, BoxId, f32),
-        line: &Line,
-        start: f32,
-        cb_height: Option<f32>,
-    ) {
-        let b = self.tree.get(id);
-        let around = self.inlines.around(b.style, self.cx);
-        let (dx, dy) = self.inlines.all[around].offset;
-        if b.level == Level::Float {
-            translate(self.tree, id, dx, dy);
-            let cb_width = self.cb.content.width;
-            move_relative(self.tree, id, cb_width, cb_height, self.cx.styled);
-            return;
-        }
-        let is_inline = matches!(
-            style_of(self.cx.styled, b.style).display,
-            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable
-        );
-        let (x, down) = if is_inline {
-            (start + x, 0.0)
-        } else if word > line.words.start {
-            (self.cb.content.x, line.height())
-        } else {
-            (self.cb.content.x, 0.0)
-        };
-        let y = self.cb.content.y + line.top + down;
-        set_static_position(self.tree, id, x + dx, y + dy);
-    }
-}
-
-/// How many of the decorations of the text `run` go on over a space in the text `space`.
-fn shared_decorations(styled: &StyledTree, run: BoxStyleRef, space: BoxStyleRef) -> usize {
-    let of = |r: BoxStyleRef| {
-        let style = styled.get(r.node());
-        style
-            .and_then(|s| s.decorations.as_deref())
-            .map_or(&[][..], |d| &d[..])
-    };
-    let both = of(run).iter().zip(of(space));
-    both.take_while(|(a, b)| a == b).count()
-}
-
-/// Whether there is a left float in the list item `li` before the box of `element`.
-fn has_float_before<M: TextMeasurer>(li: NodeId, element: NodeId, cx: &Cx<M>) -> bool {
-    let mut stack = vec![li];
-    while let Some(node) = stack.pop().filter(|n| *n != element) {
-        let style = style_of(cx.styled, BoxStyleRef::Node(node));
-        if style.display == Display::None {
-            continue;
-        }
-        if node != li && style.float == Float::Left {
-            return true;
-        }
-        stack.extend(cx.doc.children(node).into_iter().rev());
-    }
-    false
-}
-
-/// The edges of a block whose content is `width` wide, and the width of its containing block.
-// shortcut: it fills that block, also with a `width` of its own, and `auto` margins are 0; read the
-// box when it can be found from what is in it.
-fn edges_around(style: &ComputedStyle, width: f32) -> (Dimensions, f32) {
-    let outside = |cb_width: f32| {
-        let d = edges(style, cb_width);
-        d.margin_box().width
-    };
-    // Of a long one, as each edge is cut.
-    let part = (outside(4096.0) - outside(0.0)) / 4096.0;
-    let cb_width = nearest((width + outside(0.0)) / (1.0 - part).max(0.1));
-    (edges(style, cb_width), cb_width)
-}
-
-/// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
-/// `height` is what percentages of a height are of.
-pub(crate) fn inline_widths<M: TextMeasurer>(
-    tree: &mut BoxTree,
-    container: BoxId,
-    height: Option<f32>,
-    cx: &Cx<M>,
-) -> (f32, f32) {
-    let is_block = |c: &BoxId| tree.get(*c).level == Level::Block;
-    if tree.get(container).children.iter().any(is_block) {
-        // Not lines: as wide as there is room.
-        return (0.0, f32::INFINITY);
-    }
-    let mut run = Run::of(tree, container, cx.doc);
-    let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
-    // The words that stay together, the line so far, the floats beside each other since the last
-    // `clear`, and the widest such row on the line.
-    let (mut together, mut line) = (Pen::default(), Pen::default());
-    let (mut row, mut beside) = (0.0f32, 0.0f32);
-    let (mut min, mut max) = (0.0f32, 0.0f32);
-    let mut last_float = Clear::None;
-    let mut asides = run.asides.iter().peekable();
-    let mut starts = true;
-    for i in 0..=run.words.len() {
-        while let Some(aside) = asides.next_if(|a| a.word == i) {
-            let What::Out(id) = aside.what else { continue };
-            if tree.get(id).level != Level::Float {
-                continue;
-            }
-            let (float, clear) = {
-                let style = style_of(cx.styled, tree.get(id).style);
-                (style.float, style.clear)
-            };
-            let (narrow, wide) = outer_widths(tree, id, height, None, cx);
-            min = min.max(narrow);
-            // Below the last one, as Chrome has it. All of the line can be beside either.
-            if last_float != Clear::None && (clear == last_float || clear == Clear::Both) {
-                row = 0.0;
-            }
-            row += wide.max(0.0);
-            beside = beside.max(row);
-            last_float = match float {
-                Float::Right => Clear::Right,
-                _ => Clear::Left,
-            };
-            max = max.max(line.end() + beside);
-        }
-        let glued = i < run.words.len() && run.is_glued(i);
-        let Some(word) = run.words.get_mut(i) else {
-            break;
-        };
-        if matches!(word.piece, Piece::Break) {
-            (line, row, beside) = (Pen::default(), 0.0, 0.0);
-            (last_float, starts) = (Clear::None, true);
-            continue;
-        }
-        inlines.size(word, cx);
-        let (narrow, wide) = match word.piece {
-            Piece::Atom(id, _) => outer_widths(tree, id, height, None, cx),
-            _ => (word.width, word.width),
-        };
-        if !glued {
-            together = Pen::default();
-        }
-        together.put(word, narrow);
-        min = min.max(together.end());
-        if !starts && word.space_before.is_some() {
-            line.space(word);
-        }
-        line.put(word, wide);
-        max = max.max(line.end() + beside);
-        starts = false;
-    }
-    (min, max.max(min))
-}
-
-/// The `(min, max)` widths of the margin box of a box whose width follows its content, for the
-/// widths of the box it is in. Percentages, which are of that one, count as `auto`, and as 0 at the
-/// edges. Those of a height are of `cb_height`, if it is known. `height` is a content height that is
-/// given in place of its own.
-pub(crate) fn outer_widths<M: TextMeasurer>(
-    tree: &mut BoxTree,
-    id: BoxId,
-    cb_height: Option<f32>,
-    height: Option<f32>,
-    cx: &Cx<M>,
-) -> (f32, f32) {
-    let b = tree.get(id);
-    let (limits, outside, height) = {
-        let style = style_of(cx.styled, b.style);
-        let d = edges(&style, 0.0);
-        let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
-        let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
-        let outside = d.margin.left + pb + d.margin.right;
-        if b.kind == BoxKind::Image {
-            let natural = cx.images.get(b.style.node());
-            let (width, _) = match height {
-                Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
-                None => replaced_size(&style, natural, None, cb_height),
-            };
-            // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
-            let gives_way = style.width.has_percent() || style.max_width.has_percent();
-            let min = if gives_way {
-                width_limits(&style, None, pb).min
-            } else {
-                width
-            };
-            return (min + outside, width + outside);
-        }
-        // Percentages in an anonymous block are of the box around it.
-        let height = match b.kind {
-            BoxKind::AnonymousBlock => cb_height,
-            _ => height.or(height_limits(&style, cb_height, pb_v).known()),
-        };
-        (width_limits(&style, None, pb), outside, height)
-    };
-    let (min, max) = match limits.size {
-        Some(size) => (size, size),
-        None => {
-            let widths = content_widths(tree, id, height, cx);
-            (widths.min, widths.max)
-        }
-    };
-    (limits.clamp(min) + outside, limits.clamp(max) + outside)
-}
-
-/// The style of an image whose content is `height` high.
-fn with_height(style: &ComputedStyle, height: f32, pb_v: f32) -> ComputedStyle {
-    let outside = match style.box_sizing {
-        BoxSizing::ContentBox => 0.0,
-        BoxSizing::BorderBox => pb_v,
-    };
-    let mut style = style.clone();
-    style.height = Length::Px(height + outside);
-    (style.min_height, style.max_height) = (Length::Auto, Length::Auto);
-    style
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::absolute::layout_absolutes;
-    use crate::block::layout_block;
+    use crate::block::{Laid, layout_block};
     use crate::boxtree::build_box_tree;
+    use crate::intrinsic::content_widths;
     use crate::{DefaultMeasurer, ImageSizes, Viewport};
 
     /// The results of `f` with the box tree of `<div id=a>{html}</div>` as built, and that box.
@@ -1308,7 +827,9 @@ mod tests {
         .g{float:right;clear:left;width:25%;margin:2px} .h{font-size:20px} .j{line-height:31px}
         .k{display:inline-block;margin:3px 1px} .l{display:inline-block;width:70px}
         .m{position:relative;top:10%} .n{position:absolute} .o{clear:both} .p{height:50%}
-        img{max-width:90%}";
+        img{max-width:90%} .p0{white-space:pre} .p1{white-space:pre-wrap} .p2{white-space:pre-line}
+        .p3{white-space:nowrap} .p4{white-space:normal} .r0{padding:0 7px 0 3%} .r1{margin:0 -4px 0 9px}
+        .r2{border-right:5px solid;text-transform:uppercase} .r3{text-indent:15%} .r4{text-indent:-9px;overflow:hidden}";
 
     fn pick<'a>(n: &mut u32, of: &[&'a str]) -> &'a str {
         *n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -1326,6 +847,9 @@ mod tests {
             "<br>",
             "<br class=o>",
             " <img src=x>",
+            "a\tb",
+            "  \n ",
+            "e  \n\n  \u{df}",
         ];
         for _ in 0..pick(n, &["2", "3", "5", "7"]).parse::<u32>().unwrap() {
             out += pick(n, &words);
@@ -1336,7 +860,13 @@ mod tests {
             let class = match tag {
                 "u" => pick(n, &["f", "g", "f p", "g m", "n"]),
                 "b" => pick(n, &["k", "l", "k h", "l p", "k m"]),
-                _ => pick(n, &["", "h", "j", "m", "h j"]),
+                _ => pick(
+                    n,
+                    &[
+                        "", "h", "j", "m", "h j", "p0", "p1", "p2 r0", "p3 r1", "p4", "r0", "r1 h",
+                        "r2",
+                    ],
+                ),
             };
             let inside = random_run(n, depth - 1);
             out += &format!("<{tag} class='{class}'>{inside}</{tag}>");
@@ -1347,8 +877,14 @@ mod tests {
     #[test]
     fn lines_measure_as_they_are_placed() {
         let mut n = 7;
-        for _ in 0..400 {
+        for _ in 0..800 {
+            // `#a` can not have a class, but what is in it can.
+            let classes = ["", "", "p0", "p1 r3", "p2 r4", "p3", "r3", "r4"];
             let html = random_run(&mut n, 3);
+            let html = match pick(&mut n, &classes) {
+                "" => html,
+                class => format!("<div class='{class}'>{html}</div>"),
+            };
             let placed = on_a(&html, CSS, |tree, a, cx| {
                 let (laid, height, _) = lay(tree, a, Pass::Place, 90.0, cx);
                 layout_absolutes(tree, cx);
@@ -1384,7 +920,13 @@ mod tests {
             last: Some(9.0),
             ..Laid::default()
         };
-        for (display, want) in [("inline-flex", 5.0), ("inline-block", 11.0)] {
+        // Its bottom margin edge if it has `overflow`.
+        for (display, want) in [
+            ("inline-flex", 5.0),
+            ("inline-block", 11.0),
+            ("inline-block;overflow:hidden;height:9px", 13.0),
+            ("inline-flex;overflow:hidden", 5.0),
+        ] {
             let css = format!("#a{{display:{display};margin:2px}}");
             on_a("x", &css, |tree, a, cx| {
                 lay(tree, a, Pass::Place, 90.0, cx);
@@ -1399,7 +941,8 @@ mod tests {
         let css = "div{font-size:10px} .f{float:left;width:30px} .g{float:right;width:50px}
             .c{clear:left} .d{clear:both} .k{display:inline-block} .l{display:inline-block;min-width:70px}
             .m{margin:0 3px;padding:0 2px;border:1px solid red} .p{width:50%}
-            .q{max-width:50%} .n{margin-left:-50px}";
+            .q{max-width:50%} .n{margin-left:-50px} .pw{white-space:pre-wrap} .pre{white-space:pre}
+            .no{white-space:nowrap} .e{padding:0 1px 0 3px}";
         for (html, min, max) in [
             ("", 0.0, 0.0),
             ("aaa bb", 15.0, 30.0),
@@ -1434,9 +977,36 @@ mod tests {
             ("<u class='f n'></u>aaa b", 15.0, 25.0),
             ("<b class='k n'>aa</b>bbb", 15.0, 15.0),
             ("<s style=position:absolute>aaaaaaaa</s>a", 5.0, 5.0),
+            // What white space that stays takes at the end counts only for the widest.
+            ("<i class=pw>aaa   bb </i>", 15.0, 45.0),
+            ("<i class=pw>   </i>", 0.0, 15.0),
+            ("<i class=pw>aaa   \nb</i>", 15.0, 30.0),
+            ("<i class=pre>aaa   \nbb b</i>", 30.0, 30.0),
+            ("<i class=pre>aaa\tb</i>", 45.0, 45.0),
+            ("<i class=pw>aaa\tb</i>", 15.0, 45.0),
+            ("<i class=no>a b c</i> dd", 25.0, 40.0),
+            // The edges of inline boxes, where they stay with the words.
+            ("a <i class=e>bb</i> c", 14.0, 34.0),
+            ("a <i class=e></i>bb", 10.0, 24.0),
+            ("a<i class=e> bb</i>", 11.0, 24.0),
+            ("a <i class=e><b>bb</b></i> c", 14.0, 34.0),
+            ("<i class=e></i>", 4.0, 4.0),
+            ("<i class='e pw'>aaa  </i>b", 19.0, 34.0),
+            ("a<i class=e><br></i>bb", 10.0, 10.0),
+            ("<i style=margin-right:-9px>aaa</i>bbb", 21.0, 21.0),
+            ("<i style='padding:0 50%'>aaa</i>", 15.0, 15.0),
+            // Of the first line. A percentage counts for nothing.
+            (
+                "<div style=text-indent:20px>aaa bbb<br>cccccc</div>",
+                35.0,
+                55.0,
+            ),
+            ("<div style=text-indent:-10px>aaa bbb</div>", 15.0, 25.0),
+            ("<div style=text-indent:50%>aaa bbb</div>", 15.0, 35.0),
         ] {
             on_a(html, css, |tree, a, cx| {
-                assert_eq!(inline_widths(tree, a, None, cx), (min, max), "{html}");
+                let widths = content_widths(tree, a, None, cx);
+                assert_eq!((widths.min, widths.max), (min, max), "{html}");
             });
         }
     }
@@ -1445,11 +1015,13 @@ mod tests {
     fn a_line_fits_in_the_width_of_its_content() {
         let mut n = 3;
         for _ in 0..300 {
-            // Without line breaks, percentages and boxes that go below others.
+            // Without line breaks, percentages, boxes that go below others, and tabs, which are as wide
+            // as the floats before them let them be.
             let html = random_run(&mut n, 2)
                 .replace("<br>", "")
-                .replace("<br class=o>", "");
-            let css = ".g{clear:none;width:20px} img{max-width:none} .m{top:0}";
+                .replace("<br class=o>", "")
+                .replace(['\n', '\t'], " ");
+            let css = ".g{clear:none;width:20px} img{max-width:none} .m{top:0} .r0{padding:0 7px}";
             let lines = on_a(&html, &format!("{CSS} {css}"), |tree, a, cx| {
                 let (_, max) = inline_widths(tree, a, None, cx);
                 lay(tree, a, Pass::Place, max, cx).2
