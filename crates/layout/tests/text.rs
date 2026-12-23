@@ -430,7 +430,7 @@ fn newlines_that_stay_end_their_line() {
     ] {
         // The parser drops a newline at the start of a `<pre>` alone.
         let html = if class == "p" {
-            format!("<pre style=margin:0>{html}</pre>")
+            format!("<pre style=margin:0;font-size:16px>{html}</pre>")
         } else {
             html.to_string()
         };
