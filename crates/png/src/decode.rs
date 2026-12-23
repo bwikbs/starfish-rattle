@@ -1,5 +1,6 @@
 //! PNG decoder, written from the PNG specification (third edition) and RFC 1950.
-//! What it does with broken files follows Chrome.
+//! What it does with broken files follows Chrome, except that it shows all rows before the damage. Chrome shows about
+//! 32 KB of data less, so nothing of a small file.
 
 use crate::{SIGNATURE, crc32};
 use starfish_inflate::inflate;
@@ -390,4 +391,18 @@ fn expand(header: &Header, colors: &Colors, row: &[u8], out: &mut [u8]) {
 /// `bytes` has at least 4.
 fn be32(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_more_is_decompressed_than_the_image_needs() {
+        // A stored block of 1000 bytes.
+        let mut zlib = vec![0x78, 0x01, 1, 0xE8, 0x03, 0x17, 0xFC];
+        zlib.resize(7 + 1000, 5);
+        let first = Chunk { kind: *b"IDAT", data: &zlib, intact: true };
+        assert_eq!(decompress(first, &mut Chunks { data: &[], at: 0 }, 20), [5; 20]);
+    }
 }

@@ -116,6 +116,15 @@ fn interlaced_images_smaller_than_the_pattern() {
 }
 
 #[test]
+fn no_row_is_above_the_first_of_a_pass() {
+    // The filter of the second and third pass with pixels is "up".
+    let raw = [0, 5, 2, 7, 2, 1, 2];
+    let png = file(&[ihdr(2, 2, 8, 0, 1), chunk(b"IDAT", &zlib(&raw))]);
+    let gray: Vec<u8> = pixels(&png).iter().map(|p| p[0]).collect();
+    assert_eq!(gray, [5, 7, 1, 2]);
+}
+
+#[test]
 fn a_cut_interlaced_image_has_no_holes() {
     // Four passes of 8 x 8 gray pixels, the last of them with one of its two rows.
     let raw = [0, 10, 0, 20, 0, 30, 40, 0, 50, 60];

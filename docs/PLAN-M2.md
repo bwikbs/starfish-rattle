@@ -54,6 +54,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - 넘친 줄의 끝이나 float 아래로 내려간 줄 앞에 있는 빈 인라인과 absolute의 정적 위치는 Chrome과 다를 수 있다. 글 없이 absolute만 있는 블록의 정적 위치는 `text-align`과 float를 보지 않는다.
   - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
+  - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -1019,7 +1020,7 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **IMAGES** (약 550줄) — 파일에서 화면까지
 - 소유: `crates/engine/**`, `crates/cli/src/main.rs`, `NOTICE`
 - 의존: PNG, JPEG-A, ORDER, FIT
-- 내용: 3.8절
+- 내용: 3.8절. `raster::Image::new`는 절반 크기들을 만들려고 이미지를 다 읽으므로, 40 Mpx라고 적은 작은 파일도 거기서 213 MB와 0.4초가 든다. 그런 이미지도 한 페이지의 한도에 온전히 센다
 - 테스트 12: `decoded_img_emits_imageblit`, `broken_img_emits_placeholder_border`(둘은 `crates/engine`의 덤프로 본다), `decodes_2x2_png`, `missing_file_is_none_and_cached`, `non_image_file_is_none`, `resolve_relative_and_absolute`(바꿈), `intrinsic_size_via_trait`, `img_upscaled_pixels_match_source`, `broken_img_render_does_not_panic`, `img_huge_attr_render_does_not_hang`, `img_inf_attr_falls_back_to_intrinsic`, `img_intrinsic_render_height_grows`. 새로: 같은 `src` 1,000개가 한 번만 디코드됨, `/dev/zero`, `/proc/self/pagemap`, 폴더, FIFO, 한도 넷, 깨진 이미지도 한도에 듦
 - 확인: `G e2m4`, `G images`, `G boximg`, `G opinl`, `G boxedimg`
 
@@ -1186,7 +1187,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 낱말 1만 개가 flex 512겹 안에 있음 | 3초 | 300 MB |
 | `opacity` 512겹, 800 × 20,000 페이지 | 10초 | 700 MB |
 | 100 × 60 상자의 `blur` 100px 그림자 1,000개, 800 × 600 페이지(페이지만 한 상자면 11~16초로 잰 적이 있고 한도에 넣지 않는다) | 10초 | 100 MB |
-| 40 Mpx PNG 하나, 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
+| 40 Mpx PNG 하나(채널당 8비트. 바쁜 기계에서 3~5초, 16비트는 6~9초로 쟀고 한도에 넣지 않는다), 40 Mpx progressive JPEG 하나 | 각 5초 | 700 MB |
 | 100 Mpx 어치 이미지 | 15초 | 1.3 GB |
 
 starfish-rs는 줄바꿈하는 column 20겹과 글자 옆 float 24겹에서 20초를 넘긴다(측정). 여기서는 `Pass`의 규칙이 막으므로 캐시를 더해 통과시키는 것은 고친 것이 아니다.
