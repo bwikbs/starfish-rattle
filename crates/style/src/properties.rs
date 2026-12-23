@@ -153,9 +153,13 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "color" => style.color = from.color,
         "background" => {
             style.background_color = from.background_color;
+            style.background_is_current_color = from.background_is_current_color;
             style.background_image = from.background_image.clone();
         }
-        "background-color" => style.background_color = from.background_color,
+        "background-color" => {
+            style.background_color = from.background_color;
+            style.background_is_current_color = from.background_is_current_color;
+        }
         "background-image" => style.background_image = from.background_image.clone(),
         "border-radius" => style.border_radius = from.border_radius,
         "box-shadow" => {
@@ -629,8 +633,12 @@ fn border_width_of(c: &Component, units: &Units) -> Option<f32> {
     positive_px(c, units)
 }
 
-pub(crate) fn is_current_color(c: &Component) -> Option<()> {
-    is_word(c, "currentcolor").then_some(())
+/// `None` inside is currentColor, which is known only when all declarations are applied.
+pub(crate) fn color_or_current(c: &Component) -> Option<Option<Rgba>> {
+    match c {
+        Component::Color(rgba) => Some(Some(*rgba)),
+        _ => is_word(c, "currentcolor").then_some(None),
+    }
 }
 
 pub(crate) fn as_color(comps: &[Component]) -> Option<Rgba> {
@@ -797,6 +805,8 @@ fn flex_of(comps: &[Component], basis: impl Fn(&Component) -> Option<Length>) ->
         return Some(all);
     }
     let (factors, basis) = match comps {
+        // From a `var()`.
+        [] => return None,
         [b, factors @ ..] if positive_number(b).is_none() => (factors, basis(b)?),
         // After two factors even a 0 is the basis.
         [factors @ .., b] if factors.len() == 2 || positive_number(b).is_none() => (factors, basis(b)?),
@@ -982,6 +992,11 @@ pub(crate) fn font_family_of(raw: &str) -> Option<Families> {
             }
             Token::Ident(word) if !quoted => {
                 if !name.is_empty() {
+                    // Only a comma can follow these. The other generic names of Chrome can start another name.
+                    let generic = ["serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "-webkit-body"];
+                    if generic.iter().any(|g| name.eq_ignore_ascii_case(g)) {
+                        return None;
+                    }
                     name.push(' ');
                 }
                 name.push_str(&word);
@@ -1105,13 +1120,7 @@ fn apply_border(
     let (widths, lines, colors) = match part {
         Some(BorderPart::Width) => (four_sides(comps, |c| border_width_of(c, units)), None, None),
         Some(BorderPart::Style) => (None, four_sides(comps, line_style), None),
-        Some(BorderPart::Color) => {
-            let color = |c: &Component| match c {
-                Component::Color(rgba) => Some(Some(*rgba)),
-                _ => is_current_color(c).map(|()| None),
-            };
-            (None, None, four_sides(comps, color))
-        }
+        Some(BorderPart::Color) => (None, None, four_sides(comps, color_or_current)),
         None => {
             let Some((width, line, color)) = border_shorthand(comps, units) else { return false };
             (Some([width; 4]), Some([line; 4]), Some([color; 4]))

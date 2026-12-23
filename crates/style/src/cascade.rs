@@ -11,7 +11,7 @@ use crate::computed::{
 use crate::effects;
 use crate::properties::{
     Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, fit_font_size,
-    font_family_of, font_of, font_size_of, line_height_of, single, unset,
+    font_family_of, font_of, font_size_of, is_word, line_height_of, single, unset,
 };
 use crate::values::Units;
 use crate::vars::{VarCache, has_var};
@@ -211,7 +211,12 @@ fn unset_declaration(name: &str) -> Declaration {
 
 /// `raw` is the list of families in the declaration `m`.
 fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies, vars: &mut VarCache) -> Option<Families> {
-    let parse = || font_family_of(raw);
+    // As in Chrome, where `initial x` is a name, but not if it comes from a `var()`.
+    let is_wide = |c: &Component| ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|w| is_word(c, w));
+    let parse = || match m.declaration.value.components.first() {
+        Some(c) if m.has_var && is_wide(c) => None,
+        _ => font_family_of(raw),
+    };
     let families = if m.has_var { &mut vars.families } else { families };
     match m.source_order {
         Some(place) => families.entry(place).or_insert_with(parse).clone(),

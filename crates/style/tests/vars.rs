@@ -154,6 +154,7 @@ fn custom_properties_have_keywords_and_cycles() {
         ("--p: \\69nitial; text-indent: var(--p, 2px)", 2.0),
         ("--p: var(--no); text-indent: var(--p, 2px)", 2.0),
         ("--p: var(--no, inherit); text-indent: var(--p, 2px)", 7.0),
+        ("--p: var(--no, revert-layer); text-indent: var(--p, 2px)", 7.0),
         ("--p: var(--no, initial); text-indent: var(--p, 2px)", 2.0),
         ("--p: inherit 1px; text-indent: var(--p, 2px)", 9.0),
         ("--x: inherit; text-indent: var(--x, 2px)", 2.0),
@@ -164,6 +165,8 @@ fn custom_properties_have_keywords_and_cycles() {
         ("--a: var(--b); --b: var(--c); --c: var(--a, 1px); text-indent: var(--b, 2px)", 2.0),
         ("--a: 1px var(--a); --b: var(--a, var(--b)); text-indent: var(--b, 2px)", 2.0),
         ("--a: var(--no, var(--b)); --b: var(--a); text-indent: var(--a, 2px)", 2.0),
+        // `--b` asks for itself last, but is in the cycle with `--a` too.
+        ("--a: var(--b, 3px); --b: var(--a) var(--b); --c: var(--a, 5px); text-indent: var(--c, 2px)", 5.0),
         // One that only asks for a cycle is not in it.
         ("--a: var(--b); --b: var(--a); --c: var(--a, 5px); text-indent: var(--c, 2px)", 5.0),
         ("--a: var(--b, 5px); --b: var(--b); text-indent: var(--a, 2px)", 5.0),
@@ -190,6 +193,8 @@ fn shorthands_and_functions_take_vars() {
 
     let s = p("--w: 50%; width: calc(var(--w) - var(--p)); flex: var(--no, 2) 0 var(--w)");
     assert_eq!((s.width, s.flex_grow, s.flex_basis), (Calc { px: -7.0, percent: 50.0 }, 2.0, Percent(50.0)));
+    let s = p("--e: ; flex: 2 3 1px; flex: var(--e)");
+    assert_eq!((s.flex_grow, s.flex_shrink, s.flex_basis), (0.0, 1.0, Auto));
 }
 
 #[test]
@@ -209,6 +214,9 @@ fn fonts_take_vars() {
     assert_eq!(font("font-size: var(--no)"), of(16.0, "Before", normal, 400));
     assert_eq!(font("font-size: var(--c); --c: red"), of(16.0, "Before", normal, 400));
     assert_eq!(font("font-family: var(--no)"), of(11.0, "", normal, 400));
+    // A name, but not from a `var()`.
+    assert_eq!(font("--f: initial x; font-family: var(--f)"), of(11.0, "", normal, 400));
+    assert_eq!(font("--f: x initial; font-family: var(--f)"), of(11.0, "x initial", normal, 400));
     assert_eq!(font("font-family: var(--p)"), of(11.0, "", normal, 400));
     // The size counts for the lengths in `em` that come from variables too, on the element that uses them.
     let html = "<div id=a><p id=b>x</p></div>";
