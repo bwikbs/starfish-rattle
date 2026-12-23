@@ -42,8 +42,6 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다.
   - 낱말 뒤 공백의 장식 선은 그 낱말의 높이와 투명도를 따른다. Chrome은 공백이 든 글의 것을 쓰므로, 글자 크기가 다르거나 투명한 인라인 뒤의 공백에서 윗줄, 가운뎃줄, 진하기가 다르다.
   - 장식 선의 양 끝은 픽셀에 맞추고, 글자 사이에 남은 1px보다 짧은 조각도 1px로 그린다. Chrome은 덮인 만큼만 옅게 칠한다.
-  - 가운뎃줄은 글자 위쪽이 정수 픽셀이 아니면 Chrome과 1px 다를 수 있다(3.6절은 합을 반올림하고, Chrome은 위쪽과 거리를 따로 반올림한다. 밑줄과 윗줄은 같다).
-  - 밑줄과 윗줄은 `/`, `\`, `_`도 피한다(Chrome은 이 셋 위로 그대로 긋는다).
   - 글자가 장식 선에 살짝만 닿아도 피한다. Chrome은 긋는다(측정: 10~13px에서 `É`와 윗줄, 10~11px에서 `,` `(` `[`와 밑줄). 그 밖의 틈의 끝은 Chrome과 최대 2px 다르다.
   - `position: relative`인 인라인의 밑줄은 글자와 함께 움직인다(명세대로다. Chrome은 윗줄과 가운뎃줄만 옮기고, 바깥 요소의 밑줄은 제자리에 둔다).
   - 장식을 선언한 요소가 33겹 이상이면 바깥의 32개만 그린다.
@@ -699,6 +697,9 @@ impl Pixmap {
 ```rust
 pub use starfish_ttf::PathSeg;
 
+/// 글자 크기의 상한(px). 더 큰 글자는 이 크기로 그린다.
+pub const MAX_FONT_PX: f32 = 4096.0;
+
 impl FontDb {
     /// 글꼴 단위의 윤곽과 `size / units_per_em`. 윤곽이 없으면 `None`. 밑줄이 글자를 피하는 데 쓴다.
     pub fn glyph_outline(&self, face: FaceId, glyph_id: u16, size: f32) -> Option<(Vec<PathSeg>, f32)>;
@@ -772,7 +773,7 @@ pub fn paint(
 
 **상자 하나**: 그림자 → 배경 → 테두리. 배경은 색, 그 위에 그라디언트. 둥근 상자의 테두리는 `FillRing` 하나이고 안쪽 반지름은 가로·세로 테두리 폭을 뺀 것이다. 불투명한 테두리가 있는 둥근 상자의 배경은 안쪽(패딩 상자)에만 칠한다. 각진 상자는 M1 그대로다. 캔버스 배경은 색이나 그라디언트가 있는 첫 요소(루트, 아니면 `body`)에서 온다.
 
-**글자**: 밑줄과 윗줄 → `GlyphRun` → 가운뎃줄. `t = max(1, font_size / 10)`(장식을 만든 상자의 크기), 높이 `max(1, floor(t))`, 위치는 줄 위쪽(content.y)에서 밑줄 `ascent + max(1, ceil(t / 2))`, 윗줄 `-floor(t)`, 가운뎃줄 `2 * ascent / 3 - t / 2`를 더해 `floor(y + 0.5)`. 밑줄·윗줄은 글자 윤곽과 만나는 곳을 좌우 `min(t, 13)`씩 비운다(오늘 `decoration.rs`).
+**글자**: 밑줄과 윗줄 → `GlyphRun` → 가운뎃줄. `t = max(1, font_size / 10)`(장식을 만든 상자의 크기), 높이 `max(1, floor(t))`, 위치는 줄 위쪽(content.y)에서 밑줄 `ascent + max(1, ceil(t / 2))`, 윗줄 `-floor(t)`, 가운뎃줄 `2 * ascent / 3 - t / 2`(`ascent`는 가운뎃줄만 장식을 만든 상자의 크기로 구한 것). 줄 위쪽과 이 거리를 **따로** `floor(v + 0.5)`로 반올림해 더한다(Chrome과 같다. starfish-rs는 합을 반올림해 가운뎃줄이 1px 다를 수 있다). 밑줄·윗줄은 글자 윤곽과 만나는 곳을 좌우 `min(t, 13)`씩 비운다(오늘 `decoration.rs`). `/`, `\`, `_`, 한글과 한자 등 CJK 글자, 일부 기호(`†`, `●`, 그림 문자 등)에서는 비우지 않는다. 밑줄과 윗줄의 규칙이 같다(Chrome 159에서 U+1FFFF까지 모두, 그 뒤는 표본으로 측정. starfish-rs는 CJK만 뺀다).
 
 **마커**: `Disc`는 `FillRound`, `Circle`은 1px `FillRing`, `Square`는 `FillRect`. 위치는 `x = round(content.x)`, `y = round(content.y + floor(3 * (round(ascent) - offset) / 2))`. `Decimal`은 `GlyphRun`이고 오른쪽에 공백 하나를 둔다.
 

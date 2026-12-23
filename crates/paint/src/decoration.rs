@@ -1,5 +1,6 @@
 // Ported from starfish-rs crates/paint/src/decoration.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
-// Translucent lines of nested boxes are all drawn, as in Chrome, also if they are the same.
+// As in Chrome, but not there: translucent lines of nested boxes are all drawn, also if they are the same,
+// the line through the text goes by the pixel on which the text starts, and `is_crossed` has more than ideographs.
 //! The lines of text decorations.
 
 use std::collections::BTreeMap;
@@ -90,7 +91,7 @@ impl<'a> Decorations<'a> {
                     TextDecorationLine::OVERLINE => -height,
                     _ => 2.0 * ascent_at(d.font_size) / 3.0 - t / 2.0,
                 };
-                let y = (content.y + y + 0.5).floor();
+                let y = round_half_up(content.y) + round_half_up(y);
                 if color.a == 0 || y >= self.canvas.1 || y + height < 0.0 {
                     continue;
                 }
@@ -150,9 +151,8 @@ impl<'a> Decorations<'a> {
 fn place(fonts: &FontDb, text: &str, style: &ComputedStyle, mut x: f32) -> Vec<Placed> {
     let mut out = Vec::new();
     for g in fonts.shape(text, style.font_weight.0, style.font_size) {
-        // Ideographs stand on the line.
         let c = text.get(g.cluster..).and_then(|t| t.chars().next());
-        if !c.is_some_and(is_ideograph) {
+        if !c.is_some_and(is_crossed) {
             out.push(Placed { key: (g.face == FaceId::Bold, g.glyph_id), x: x + g.x_offset, up: g.y_offset });
         }
         x += g.x_advance;
@@ -160,10 +160,17 @@ fn place(fonts: &FontDb, text: &str, style: &ComputedStyle, mut x: f32) -> Vec<P
     out
 }
 
-fn is_ideograph(c: char) -> bool {
+/// Whether underlines and overlines go on across the character: CJK, `/`, `\`, `_` and some symbols.
+/// Measured in Chrome 159.
+// shortcut: of the symbols, those that reach a line in DejaVu Sans; measure again for another font.
+fn is_crossed(c: char) -> bool {
     matches!(c,
-        '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}'
-        | '\u{20000}'..='\u{3ffff}')
+        '/' | '\\' | '_' | '\u{1100}'..='\u{11ff}' | '\u{2020}'..='\u{2021}' | '\u{2051}' | '\u{2423}'
+        | '\u{25a0}'..='\u{25a2}' | '\u{25b2}'..='\u{25c7}' | '\u{25c9}' | '\u{25cb}'..='\u{25cc}'
+        | '\u{25ce}'..='\u{25d3}' | '\u{25e2}'..='\u{25e5}' | '\u{25ef}' | '\u{2614}' | '\u{2640}'..='\u{266b}'
+        | '\u{26a7}' | '\u{2b1a}' | '\u{2e80}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}'
+        | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{1f0cf}' | '\u{1f311}'..='\u{1f643}'
+        | '\u{20000}'..='\u{2ffff}')
 }
 
 impl Shape {
@@ -235,9 +242,12 @@ mod tests {
 
     /// The rects and texts of a page: `x..right y+height #blue` and the text. They are of no box, as none has a color.
     fn drawn_on(canvas: (f32, f32), html: &str) -> String {
-        let fonts = fonts();
-        let (doc, styled, tree) = page(html, CSS, 800.0, &fonts);
-        let cmds = build_display_list(&tree, &doc, &styled, &fonts, &ImageStore::new(), canvas);
+        drawn_with(&fonts(), canvas, html)
+    }
+
+    fn drawn_with(fonts: &FontDb, canvas: (f32, f32), html: &str) -> String {
+        let (doc, styled, tree) = page(html, CSS, 800.0, fonts);
+        let cmds = build_display_list(&tree, &doc, &styled, fonts, &ImageStore::new(), canvas);
         let name = |cmd: &PaintCmd| match cmd {
             PaintCmd::FillRect { rect: r, color } => {
                 let Rgba { b, a, .. } = *color;
@@ -270,6 +280,15 @@ mod tests {
     }
 
     #[test]
+    fn the_gaps_of_bold_letters_are_wider() {
+        let read = |path: &str| std::fs::read(path).unwrap();
+        let bold = read(starfish_font::DEFAULT_BOLD_PATH);
+        let fonts = FontDb::from_bytes(read(starfish_font::DEFAULT_REGULAR_PATH), Some(bold)).unwrap();
+        let drawn = drawn_with(&fonts, (800.0, 600.0), "<p><u>|<b>|</b></u>");
+        assert_eq!(drawn, "0.0..0.4 16+1 #0, 5.0..5.4 16+1 #0, |, 5.4..5.8 16+1 #0, 10.8..11.2 16+1 #0, |");
+    }
+
+    #[test]
     fn the_gaps_of_a_letter_and_its_mark_join() {
         // The mark reaches further to the left than the bar, and less far to the right than the "g".
         assert_eq!(drawn("<p><u>a|\u{327}a</u>"), "0.0..7.9 16+1 #0, 14.8..25.0 16+1 #0, a|\u{327}a");
@@ -277,7 +296,9 @@ mod tests {
     }
 
     #[test]
-    fn ideographs_stand_on_the_line() {
+    fn lines_go_on_across_some_characters() {
+        assert_eq!(drawn("<p><u>a/a\\_a</u>").matches('+').count(), 1);
+        assert_eq!(drawn("<p><u>\u{2020}\u{25cf}</u>").matches('+').count(), 1);
         // The font has neither character: both are the same box.
         assert_eq!(drawn("<p><u>a\u{4e2d}a</u>"), "0.0..29.2 16+1 #0, a\u{4e2d}a");
         assert_eq!(drawn("<p><u>a\u{e000}a</u>").matches('+').count(), 2);
@@ -354,6 +375,8 @@ mod tests {
         };
         assert_eq!(at(4.25), "0.0..9.8 20+1 #0, 0.0..9.8 3+1 #0, a, 0.0..9.8 13+1 #0");
         assert_eq!(at(4.5), "0.0..9.8 21+1 #0, 0.0..9.8 4+1 #0, a, 0.0..9.8 14+1 #0");
+        // The two are rounded apart: 4.4 and 9.2, not 13.6.
+        assert_eq!(at(4.4), at(4.25));
     }
 
     #[test]
