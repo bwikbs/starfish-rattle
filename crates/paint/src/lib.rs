@@ -2,13 +2,16 @@
 //! Paints a laid-out page: box tree → display list → pixels.
 
 mod display;
+mod images;
+mod order;
 mod raster;
 
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, FontQuery, LineMetrics, TextMeasurer};
 use starfish_style::StyledTree;
 
-pub use display::{PaintCmd, build_display_list};
+pub use display::{Corners, PaintCmd, build_display_list};
+pub use images::{ImageId, ImageStore};
 pub use raster::rasterize;
 pub use starfish_font::{FontDb, GlyphBitmap};
 pub use starfish_raster::Pixmap;
@@ -28,9 +31,17 @@ impl TextMeasurer for FontMeasurer<'_> {
 }
 
 /// `build_display_list`, then `rasterize`.
-pub fn paint(tree: &BoxTree, doc: &Document, styled: &StyledTree, fonts: &FontDb, width: u32, height: u32) -> Pixmap {
-    let cmds = build_display_list(tree, doc, styled, fonts, (width as f32, height as f32));
-    rasterize(&cmds, width, height, fonts)
+pub fn paint(
+    tree: &BoxTree,
+    doc: &Document,
+    styled: &StyledTree,
+    fonts: &FontDb,
+    images: &ImageStore,
+    width: u32,
+    height: u32,
+) -> Pixmap {
+    let cmds = build_display_list(tree, doc, styled, fonts, images, (width as f32, height as f32));
+    rasterize(&cmds, width, height, fonts, images)
 }
 
 #[cfg(test)]
@@ -54,7 +65,7 @@ mod tests {
     fn painted(html: &str, css: &str) -> Pixmap {
         let fonts = fonts();
         let (doc, styled, tree) = page(html, css, 200.0, &fonts);
-        paint(&tree, &doc, &styled, &fonts, 200, 60)
+        paint(&tree, &doc, &styled, &fonts, &ImageStore::new(), 200, 60)
     }
 
     #[test]
@@ -91,5 +102,59 @@ mod tests {
         }
         assert_eq!(FontMeasurer(&fonts).measure("AVfi", &q), pen);
         assert_eq!(FontMeasurer(&fonts).line_metrics(&q), LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0 });
+    }
+
+    // From starfish-rs crates/paint/src/lib.rs @ 1a56606.
+
+    fn near(pm: &Pixmap, x: u32, y: u32, gray: u8) {
+        let [r, g, b, a] = pm.pixel(x, y).unwrap();
+        assert!([r, g, b].iter().all(|c| c.abs_diff(gray) <= 1) && a == 255, "{:?}, not {gray}", [r, g, b, a]);
+    }
+
+    #[test]
+    fn opacity_half_black_over_white_is_grey() {
+        let pm = painted("<div></div>", "body{margin:0} div{width:50px;height:50px;background:#000000;opacity:0.5}");
+        near(&pm, 10, 10, 128);
+    }
+
+    #[test]
+    fn nested_opacity_multiplies() {
+        let css = "body{margin:0} div{opacity:0.5;width:50px;height:50px} #i{background:#000000}";
+        near(&painted("<div id='o'><div id='i'></div></div>", css), 10, 10, 191);
+    }
+
+    #[test]
+    fn solid_block_no_regression_after_migration() {
+        let pm = painted("<div></div>", "body{margin:0} div{width:100px;height:50px;background:#ff0000}");
+        assert_eq!(pm.pixel(10, 10), Some([255, 0, 0, 255]));
+        assert_eq!(pm.pixel(150, 10), Some([255, 255, 255, 255]));
+    }
+
+    // Not from there.
+
+    #[test]
+    fn what_overlaps_in_a_layer_does_not_show_through() {
+        let css = "body{margin:0} div{opacity:.5} p{margin:0;width:20px;height:20px;background:#000000} #b{margin-top:-10px}";
+        let pm = painted("<div><p></p><p id=b></p></div>", css);
+        near(&pm, 5, 5, 128);
+        near(&pm, 5, 15, 128);
+        near(&pm, 5, 25, 128);
+    }
+
+    #[test]
+    fn a_box_in_translucent_inline_elements_is_translucent() {
+        let css = "body{margin:0} b{opacity:.5} i{display:inline-block;width:20px;height:15px;background:#000000}";
+        near(&painted("<b><i></i></b>", css), 5, 5, 128);
+        near(&painted("<b><b><i></i></b></b>", css), 5, 5, 191);
+    }
+
+    #[test]
+    fn opacity_nests_as_deep_as_a_document() {
+        let html = format!("{}<p></p>", "<div>".repeat(500));
+        let css = "body{margin:0} div{opacity:.9999} p{margin:0;width:50px;height:50px;background:#000000}";
+        let pm = painted(&html, css);
+        // 0.9999 to the 500th is 0.95. Each layer rounds.
+        assert!(pm.pixel(10, 10).unwrap()[0] < 60, "{:?}", pm.pixel(10, 10));
+        assert_eq!(pm.pixel(60, 10), Some([255; 4]));
     }
 }

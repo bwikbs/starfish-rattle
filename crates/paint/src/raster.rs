@@ -1,43 +1,352 @@
 // Ported from starfish-rs crates/paint/src/raster.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 // The pen arithmetic of glyph runs is from the same file @ 8866dd1.
+// The shadows and the places of gradient stops are from raster.rs and gradient.rs @ 8866dd1.
 //! Draws a display list onto a white page.
 
-use starfish_font::FontDb;
-use starfish_raster::Pixmap;
-use starfish_style::Rgba;
+use starfish_font::{FontDb, ShapedGlyph};
+use starfish_layout::Rect;
+use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
+use starfish_style::{FontWeight, GradientLine, GradientStop, Length, LinearGradient, Rgba};
 
-use crate::display::PaintCmd;
+use crate::display::{Corners, PaintCmd};
+use crate::images::ImageStore;
+
+/// The most bytes that the layers of a page take at the same time.
+const MAX_LAYER_BYTES: usize = 256 * 1024 * 1024;
 
 /// Draws `cmds` in order on a white image of `width × height`, or 1×1 if there can be none of that size.
-pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb) -> Pixmap {
-    let mut pixmap = Pixmap::new(width, height).or_else(|| Pixmap::new(1, 1)).expect("1x1 is a valid size");
-    pixmap.fill([255; 4]);
-    for cmd in cmds {
+pub fn rasterize(cmds: &[PaintCmd], width: u32, height: u32, fonts: &FontDb, images: &ImageStore) -> Pixmap {
+    rasterize_within(MAX_LAYER_BYTES, cmds, width, height, fonts, images)
+}
+
+fn rasterize_within(
+    max_layer_bytes: usize,
+    cmds: &[PaintCmd],
+    width: u32,
+    height: u32,
+    fonts: &FontDb,
+    images: &ImageStore,
+) -> Pixmap {
+    let mut page = Pixmap::new(width, height).or_else(|| Pixmap::new(1, 1)).expect("1x1 is a valid size");
+    page.fill([255; 4]);
+    let mut spans = layer_spans(cmds, page.clip(), fonts).into_iter();
+    // The layers being drawn, the last one on top, and the opacity of each open `PushLayer` that has one.
+    let mut layers: Vec<Pixmap> = Vec::new();
+    let mut open: Vec<Option<f32>> = Vec::new();
+    let mut bytes = 0;
+    let mut i = 0;
+    while let Some(cmd) = cmds.get(i) {
+        i += 1;
         match cmd {
-            PaintCmd::FillRect { rect, color } => {
-                pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
+            PaintCmd::PushLayer { opacity } => {
+                let span = spans.next().expect("each layer that shows has a span");
+                if is_hidden(*opacity) {
+                    i = span.end;
+                    continue;
+                }
+                // shortcut: a layer over the limit is drawn without its opacity; draw such pages in
+                // bands when they matter.
+                let layer = span.area.and_then(|[left, top, right, bottom]| {
+                    let (width, height) = (right.abs_diff(left), bottom.abs_diff(top));
+                    let size = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+                    if size > max_layer_bytes - bytes { None } else { Pixmap::new_at(left, top, width, height) }
+                });
+                open.push(layer.as_ref().map(|_| *opacity));
+                bytes += layer.as_ref().map_or(0, |l| l.data().len());
+                layers.extend(layer);
             }
-            PaintCmd::GlyphRun { origin, text, font_size, weight, color, ascent } => {
-                let baseline = origin.1 + ascent;
-                let mut pen_x = origin.0;
-                for g in fonts.shape(text, weight.0, *font_size) {
-                    // `y_offset` points up and the page's y points down.
-                    let at = (pen_x + g.x_offset, baseline - g.y_offset);
-                    let seen = fonts
-                        .glyph_box(g.face, g.glyph_id, *font_size)
-                        .is_some_and(|b| !is_off_page(b, at, width, height));
-                    if seen {
-                        let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
-                        let gx = round_half_up(at.0 + bmp.left as f32) as i32;
-                        let gy = round_half_up(at.1 - bmp.top as f32) as i32;
-                        pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
+            PaintCmd::PopLayer => {
+                if let (Some(Some(opacity)), Some(layer)) = (open.pop(), layers.last()) {
+                    bytes -= layer.data().len();
+                    close_layer(&mut page, &mut layers, opacity);
+                }
+            }
+            _ => draw(cmd, layers.last_mut().unwrap_or(&mut page), (width, height), fonts, images),
+        }
+    }
+    while let Some(opacity) = open.pop() {
+        if let Some(opacity) = opacity {
+            close_layer(&mut page, &mut layers, opacity);
+        }
+    }
+    page
+}
+
+/// Puts the last layer onto what is under it.
+fn close_layer(page: &mut Pixmap, layers: &mut Vec<Pixmap>, opacity: f32) {
+    if let Some(layer) = layers.pop() {
+        layers.last_mut().unwrap_or(page).composite(&layer, opacity);
+    }
+}
+
+fn is_hidden(opacity: f32) -> bool {
+    opacity.is_nan() || opacity <= 0.0
+}
+
+/// Where a layer is.
+struct Span {
+    /// The index of the command after its `PopLayer`.
+    end: usize,
+    /// The pixels it may paint, on the page: left, top, right, bottom. `None` for none.
+    area: Option<[i32; 4]>,
+}
+
+/// The span of each `PushLayer` in turn, but for those inside a hidden layer.
+fn layer_spans(cmds: &[PaintCmd], page: [i32; 4], fonts: &FontDb) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    // How many layers are open from the hidden one on.
+    let mut hidden = 0;
+    for (i, cmd) in cmds.iter().enumerate() {
+        match cmd {
+            PaintCmd::PushLayer { .. } if hidden > 0 => hidden += 1,
+            PaintCmd::PushLayer { opacity } => {
+                hidden = is_hidden(*opacity) as usize;
+                open.push(spans.len());
+                spans.push(Span { end: cmds.len(), area: None });
+            }
+            PaintCmd::PopLayer if hidden > 1 => hidden -= 1,
+            PaintCmd::PopLayer => {
+                hidden = 0;
+                if let Some(n) = open.pop() {
+                    spans[n].end = i + 1;
+                    let area = spans[n].area;
+                    if let Some(outer) = open.last() {
+                        spans[*outer].area = join(spans[*outer].area, area);
                     }
-                    pen_x += g.x_advance;
+                }
+            }
+            _ => {
+                if let (0, Some(n)) = (hidden, open.last()) {
+                    spans[*n].area = join(spans[*n].area, cmd_area(cmd, page, fonts));
                 }
             }
         }
     }
-    pixmap
+    // Those without an end go on to that of the list.
+    while let Some(n) = open.pop() {
+        if let Some(outer) = open.last() {
+            spans[*outer].area = join(spans[*outer].area, spans[n].area);
+        }
+    }
+    spans
+}
+
+fn join(a: Option<[i32; 4]>, b: Option<[i32; 4]>) -> Option<[i32; 4]> {
+    let (Some(p), Some(q)) = (a, b) else { return a.or(b) };
+    Some([p[0].min(q[0]), p[1].min(q[1]), p[2].max(q[2]), p[3].max(q[3])])
+}
+
+/// The pixels of `page` that `cmd` may paint, and perhaps some around them.
+fn cmd_area(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb) -> Option<[i32; 4]> {
+    // One more on each side, as edges are rounded and a rect has at least one pixel.
+    let pixels = |left: f32, top: f32, right: f32, bottom: f32| {
+        let left = (left.floor() as i32).saturating_sub(1).max(page[0]);
+        let top = (top.floor() as i32).saturating_sub(1).max(page[1]);
+        let right = (right.ceil() as i32).saturating_add(1).min(page[2]);
+        let bottom = (bottom.ceil() as i32).saturating_add(1).min(page[3]);
+        (left < right && top < bottom).then_some([left, top, right, bottom])
+    };
+    let of_rect = |r: &Rect, around: f32| {
+        pixels(r.x - around, r.y - around, r.x + r.width + around, r.y + r.height + around)
+    };
+    match cmd {
+        PaintCmd::FillRect { rect, .. }
+        | PaintCmd::FillRound { rect, .. }
+        | PaintCmd::FillRing { outer: rect, .. }
+        | PaintCmd::Gradient { rect, .. }
+        | PaintCmd::Image { dest: rect, .. } => of_rect(rect, 0.0),
+        // The blur looks 3 times half of `blur` far, and its radius is rounded.
+        PaintCmd::Shadow { rect, blur, spread, offset, .. } => {
+            of_rect(&moved(rect, *offset), spread + blur.clamp(0.0, 256.0) * 1.5 + 3.0)
+        }
+        PaintCmd::GlyphRun { origin, text, font_size, weight, ascent, .. } => {
+            let mut area = None;
+            place_glyphs(*origin, text, *font_size, *weight, *ascent, fonts, |g, (x, y)| {
+                if let Some([left, bottom, right, top]) = fonts.glyph_box(g.face, g.glyph_id, *font_size) {
+                    // Rounding to whole pixels moves a mask by less than 3.
+                    area = join(area, pixels(x + left - 2.0, y - top - 2.0, x + right + 2.0, y - bottom + 2.0));
+                }
+            });
+            area
+        }
+        PaintCmd::PushLayer { .. } | PaintCmd::PopLayer => None,
+    }
+}
+
+/// Any command but those of layers. `page` is its size.
+fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, images: &ImageStore) {
+    match cmd {
+        PaintCmd::FillRect { rect, color } => {
+            pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
+        }
+        PaintCmd::GlyphRun { origin, text, font_size, weight, color, ascent } => {
+            place_glyphs(*origin, text, *font_size, *weight, *ascent, fonts, |g, at| {
+                let seen = fonts
+                    .glyph_box(g.face, g.glyph_id, *font_size)
+                    .is_some_and(|b| !is_off_page(b, at, page.0, page.1));
+                if seen {
+                    let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
+                    let gx = round_half_up(at.0 + bmp.left as f32) as i32;
+                    let gy = round_half_up(at.1 - bmp.top as f32) as i32;
+                    pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
+                }
+            });
+        }
+        PaintCmd::FillRound { rect, corners, color } => {
+            if let Some(mask) = Mask::new(&round_rect(rect, corners), None, pixmap.clip()) {
+                pixmap.fill_mask(&mask, rgba8(*color));
+            }
+        }
+        PaintCmd::FillRing { outer, outer_corners, inner, inner_corners, color } => {
+            let (outer, inner) = (round_rect(outer, outer_corners), round_rect(inner, inner_corners));
+            if let Some(mask) = Mask::new(&outer, Some(&inner), pixmap.clip()) {
+                pixmap.fill_mask(&mask, rgba8(*color));
+            }
+        }
+        PaintCmd::Gradient { rect, corners, gradient } => draw_gradient(pixmap, rect, corners, gradient),
+        PaintCmd::Shadow { rect, corners, color, blur, spread, offset } => {
+            let shape = grown(&moved(rect, *offset), corners, *spread);
+            if let Some(mask) = Mask::shadow(&shape, *blur, &round_rect(rect, corners), pixmap.clip()) {
+                pixmap.fill_mask(&mask, rgba8(*color));
+            }
+        }
+        PaintCmd::Image { dest, image } => {
+            pixmap.draw_image(images.get(*image), (dest.x, dest.y, dest.width, dest.height));
+        }
+        PaintCmd::PushLayer { .. } | PaintCmd::PopLayer => {}
+    }
+}
+
+/// Calls `f` with each glyph of a run and its place on the baseline.
+fn place_glyphs(
+    origin: (f32, f32),
+    text: &str,
+    font_size: f32,
+    weight: FontWeight,
+    ascent: f32,
+    fonts: &FontDb,
+    mut f: impl FnMut(&ShapedGlyph, (f32, f32)),
+) {
+    let baseline = origin.1 + ascent;
+    let mut pen_x = origin.0;
+    for g in fonts.shape(text, weight.0, font_size) {
+        // `y_offset` points up and the page's y points down.
+        f(&g, (pen_x + g.x_offset, baseline - g.y_offset));
+        pen_x += g.x_advance;
+    }
+}
+
+fn round_rect(r: &Rect, c: &Corners) -> RoundRect {
+    RoundRect { x: r.x, y: r.y, width: r.width, height: r.height, rx: c.x, ry: c.y }
+}
+
+fn moved(r: &Rect, offset: (f32, f32)) -> Rect {
+    Rect { x: r.x + offset.0, y: r.y + offset.1, ..*r }
+}
+
+/// `r` with `spread` more on each side. The round corners grow too (CSS Backgrounds 3 §7.1.1).
+// shortcut: by all of `spread`, as in starfish-rs, where CSS has radii below it grow less; follow the
+// formula there when such shadows look too round.
+fn grown(r: &Rect, corners: &Corners, spread: f32) -> RoundRect {
+    let grow = |radii: &[f32; 4]| {
+        std::array::from_fn(|i| {
+            let is_round = corners.x[i] > 0.0 && corners.y[i] > 0.0;
+            if is_round { (radii[i] + spread).max(0.0) } else { 0.0 }
+        })
+    };
+    RoundRect {
+        x: r.x - spread,
+        y: r.y - spread,
+        width: r.width + 2.0 * spread,
+        height: r.height + 2.0 * spread,
+        rx: grow(&corners.x),
+        ry: grow(&corners.y),
+    }
+}
+
+fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: &LinearGradient) {
+    let mut shape = round_rect(rect, corners);
+    if corners.is_square() {
+        // The pixels that `fill_rect` takes.
+        let snap = |start: f32, size: f32| {
+            let first = round_half_up(start);
+            (first, (round_half_up(start + size) - first).max(1.0))
+        };
+        if rect.width <= 0.0 || rect.height <= 0.0 || rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0 {
+            return;
+        }
+        (shape.x, shape.width) = snap(rect.x, rect.width);
+        (shape.y, shape.height) = snap(rect.y, rect.height);
+    }
+    let Some(mask) = Mask::new(&shape, None, pixmap.clip()) else { return };
+    let (width, height) = (rect.width as f64, rect.height as f64);
+    let (dx, dy) = match gradient.line {
+        GradientLine::Angle(degrees) => {
+            let (sin, cos) = sin_cos(degrees);
+            (sin, -cos)
+        }
+        // The other two corners have the color in the middle.
+        GradientLine::Corner { right, bottom } => {
+            let diagonal = (width * width + height * height).sqrt();
+            let sign = |positive: bool| if positive { 1.0 } else { -1.0 };
+            (sign(right) * height / diagonal, sign(bottom) * width / diagonal)
+        }
+    };
+    let length = (width * dx).abs() + (height * dy).abs();
+    let (cx, cy) = (rect.x as f64 + width / 2.0, rect.y as f64 + height / 2.0);
+    let at = |t: f64| ((cx + dx * length * t) as f32, (cy + dy * length * t) as f32);
+    let places = stop_places(&gradient.stops, length as f32);
+    let stops: Vec<Stop> =
+        gradient.stops.iter().zip(places).map(|(s, at)| Stop { at, color: rgba8(s.color) }).collect();
+    pixmap.fill_gradient(&mask, at(-0.5), at(0.5), &stops);
+}
+
+/// Where the stops are on a line of `length` px, whose end is 1 (CSS Images 3 §3.4.3): none before
+/// one that is ahead of it in the list, and those without a position evenly between their neighbors.
+fn stop_places(stops: &[GradientStop], length: f32) -> Vec<f32> {
+    let mut places: Vec<f32> = Vec::with_capacity(stops.len());
+    for (i, stop) in stops.iter().enumerate() {
+        let place = match stop.pos {
+            Some(Length::Percent(v)) => v / 100.0,
+            Some(Length::Px(v)) if length > 0.0 => v / length,
+            Some(Length::Px(_)) => 0.0,
+            _ if i == 0 => 0.0,
+            _ if i + 1 == stops.len() => 1.0,
+            _ => continue,
+        };
+        // How many before it have none.
+        let gap = i - places.len();
+        let last = places.last().copied().unwrap_or(place);
+        let place = place.max(last);
+        let step = (place - last) / (gap + 1) as f32;
+        places.extend((1..=gap).map(|k| last + step * k as f32));
+        places.push(place);
+    }
+    places
+}
+
+/// The sine and the cosine of an angle in degrees: `f32::sin` has other last bits in Rattle than in rustc.
+fn sin_cos(degrees: f32) -> (f64, f64) {
+    // Taylor series, within 45 degrees of a multiple of 90. The error is below 3e-8.
+    let turn = (degrees as f64).rem_euclid(360.0);
+    let quarter = (turn / 90.0).round();
+    let x = (turn - quarter * 90.0) * (std::f64::consts::PI / 180.0);
+    let series = |from: u32, first: f64| {
+        let (mut term, mut sum) = (first, first);
+        for n in [from, from + 2, from + 4, from + 6, from + 8] {
+            term *= -x * x / (n * (n + 1)) as f64;
+            sum += term;
+        }
+        sum
+    };
+    let (sin, cos) = (series(2, x), series(1, 1.0));
+    match quarter as u32 {
+        1 => (cos, -sin),
+        2 => (-sin, -cos),
+        3 => (-cos, sin),
+        _ => (sin, cos),
+    }
 }
 
 /// `v.round()`, but halves below 0 go up as those above 0 do. A box or a line of text then moves as
@@ -67,8 +376,6 @@ fn rgba8(c: Rgba) -> [u8; 4] {
 mod tests {
     use super::*;
     use crate::tests::fonts;
-    use starfish_layout::Rect;
-    use starfish_style::FontWeight;
 
     const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
     const WHITE: Option<[u8; 4]> = Some([255; 4]);
@@ -87,7 +394,7 @@ mod tests {
     #[test]
     fn fill_rect_paints_red() {
         let rect = Rect { x: 0.0, y: 0.0, width: 3.0, height: 4.0 };
-        let pm = rasterize(&[PaintCmd::FillRect { rect, color: RED }], 4, 4, &fonts());
+        let pm = rasterize(&[PaintCmd::FillRect { rect, color: RED }], 4, 4, &fonts(), &ImageStore::new());
         assert_eq!(pm.pixel(1, 1), Some([255, 0, 0, 255]));
         assert_eq!(pm.pixel(3, 1), WHITE);
     }
@@ -97,12 +404,12 @@ mod tests {
         let rect = Rect { x: 0.0, y: 0.0, width: 2.0, height: 2.0 };
         let blue = Rgba { r: 0, g: 0, b: 255, a: 255 };
         let cmds = [PaintCmd::FillRect { rect, color: RED }, PaintCmd::FillRect { rect, color: blue }];
-        assert_eq!(rasterize(&cmds, 2, 2, &fonts()).pixel(0, 0), Some([0, 0, 255, 255]));
+        assert_eq!(rasterize(&cmds, 2, 2, &fonts(), &ImageStore::new()).pixel(0, 0), Some([0, 0, 255, 255]));
     }
 
     #[test]
     fn empty_size_gives_one_white_pixel() {
-        let pm = rasterize(&[], 0, 5, &fonts());
+        let pm = rasterize(&[], 0, 5, &fonts(), &ImageStore::new());
         assert_eq!((pm.width(), pm.height(), pm.pixel(0, 0)), (1, 1, WHITE));
     }
 
@@ -110,7 +417,7 @@ mod tests {
     fn glyphs_stand_where_the_pen_is() {
         let fonts = fonts();
         // The stem of "l" is the only ink, so its place is that of the second glyph's mask.
-        let pm = rasterize(&[run(" l", 3.0)], 30, 24, &fonts);
+        let pm = rasterize(&[run(" l", 3.0)], 30, 24, &fonts, &ImageStore::new());
         let glyphs = fonts.shape(" l", 400, 16.0);
         let l = fonts.rasterize_indexed_glyph(glyphs[1].face, glyphs[1].glyph_id, 16.0);
         let left = (3.0 + glyphs[0].x_advance + l.left as f32).round() as u32;
@@ -170,7 +477,7 @@ mod tests {
             if let PaintCmd::GlyphRun { origin, .. } = &mut cmd {
                 *origin = at;
             }
-            let pm = rasterize(&[cmd], 24, 24, &fonts());
+            let pm = rasterize(&[cmd], 24, 24, &fonts(), &ImageStore::new());
             let ink = |x: u32, y: u32| pm.pixel(x, y) != WHITE;
             let column = (0..24).rev().find(|&x| (0..24).any(|y| ink(x, y)));
             (column.unwrap(), (0..24).rev().find(|&y| (0..24).any(|x| ink(x, y))).unwrap())
@@ -183,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_run_that_starts_off_the_page_reaches_into_it() {
-        let pm = rasterize(&[run(&"l".repeat(80), -100.0)], 200, 24, &fonts());
+        let pm = rasterize(&[run(&"l".repeat(80), -100.0)], 200, 24, &fonts(), &ImageStore::new());
         let inked = |from: u32| (from..from + 20).any(|x| (0..24).any(|y| pm.pixel(x, y) != WHITE));
         assert!((0..200).step_by(20).all(inked));
     }
@@ -191,6 +498,247 @@ mod tests {
     #[test]
     fn runs_off_the_page_are_cut() {
         let cmds = [run("Hi", -5.0), run("Hi", 1e30), run("Hi", f32::NAN), run("Hi", f32::NEG_INFINITY)];
-        assert_eq!(rasterize(&cmds, 8, 8, &fonts()).width(), 8);
+        assert_eq!(rasterize(&cmds, 8, 8, &fonts(), &ImageStore::new()).width(), 8);
+    }
+
+    const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
+    const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    fn fill(r: Rect, color: Rgba) -> PaintCmd {
+        PaintCmd::FillRect { rect: r, color }
+    }
+
+    fn round(r: f32) -> Corners {
+        Corners { x: [r; 4], y: [r; 4] }
+    }
+
+    /// On a page of 40 x 40.
+    fn draw_all(cmds: &[PaintCmd]) -> Pixmap {
+        rasterize(cmds, 40, 40, &fonts(), &ImageStore::new())
+    }
+
+    fn rgb(pm: &Pixmap, x: u32, y: u32) -> [u8; 3] {
+        let [r, g, b, _] = pm.pixel(x, y).unwrap();
+        [r, g, b]
+    }
+
+    fn layer(opacity: f32, inside: &[PaintCmd]) -> Vec<PaintCmd> {
+        [&[PaintCmd::PushLayer { opacity }], inside, &[PaintCmd::PopLayer]].concat()
+    }
+
+    #[test]
+    fn rounded_fills_and_rings() {
+        let square = rect(4.0, 4.0, 32.0, 32.0);
+        let pm = draw_all(&[PaintCmd::FillRound { rect: square, corners: round(16.0), color: RED }]);
+        assert_eq!([(4, 4), (20, 6), (20, 20)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0], [255, 0, 0]]);
+        let ring = |inner: Rect| {
+            let (outer_corners, inner_corners) = (round(16.0), round(12.0));
+            draw_all(&[PaintCmd::FillRing { outer: square, outer_corners, inner, inner_corners, color: RED }])
+        };
+        let pm = ring(rect(8.0, 8.0, 24.0, 24.0));
+        assert_eq!([(4, 4), (20, 6), (20, 20)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0], [255; 3]]);
+        assert_eq!(rgb(&ring(rect(20.0, 20.0, 0.0, 24.0)), 20, 20), [255, 0, 0]);
+    }
+
+    #[test]
+    fn shadows_go_around_their_box() {
+        let shadow = |blur: f32, spread: f32, corners: Corners| {
+            let (rect, offset) = (rect(10.0, 10.0, 10.0, 10.0), (6.0, 4.0));
+            draw_all(&[PaintCmd::Shadow { rect, corners, color: BLACK, blur, spread, offset }])
+        };
+        let seen = |pm: &Pixmap| [(15, 15), (22, 20), (27, 25), (14, 13), (12, 21)].map(|(x, y)| rgb(pm, x, y)[0]);
+        assert_eq!(seen(&shadow(0.0, 0.0, round(0.0))), [255, 0, 255, 255, 255]);
+        // From (14, 12) to (28, 26), less the box.
+        assert_eq!(seen(&shadow(0.0, 2.0, round(0.0))), [255, 0, 0, 255, 255]);
+        // Its corners grow with it only if they are round.
+        assert_eq!(rgb(&shadow(0.0, 2.0, round(3.0)), 27, 25), [255; 3]);
+        assert_eq!(seen(&shadow(0.0, -6.0, round(0.0))), [255; 5]);
+        let blurred = seen(&shadow(6.0, 0.0, round(0.0)));
+        assert!(blurred[0] == 255 && (1..255).contains(&blurred[1]) && (1..255).contains(&blurred[4]), "{blurred:?}");
+    }
+
+    #[test]
+    fn gradients_go_along_their_line() {
+        let gradient = |line: GradientLine, r: Rect| {
+            let stop = |color| GradientStop { color, pos: None };
+            let gradient = LinearGradient { line, stops: vec![stop(BLACK), stop(Rgba { r: 255, ..BLACK })] };
+            let pm = draw_all(&[PaintCmd::Gradient { rect: r, corners: round(0.0), gradient }]);
+            // Top left, top right, bottom left, bottom right.
+            [(0, 0), (39, 0), (0, 19), (39, 19)].map(|(x, y)| pm.pixel(x, y).unwrap()[0])
+        };
+        let wide = rect(0.0, 0.0, 40.0, 20.0);
+        let corner = |right: bool, bottom: bool| GradientLine::Corner { right, bottom };
+        for (line, want) in [
+            (GradientLine::Angle(0.0), [249, 249, 6, 6]),
+            (GradientLine::Angle(90.0), [3, 252, 3, 252]),
+            (GradientLine::Angle(180.0), [6, 6, 249, 249]),
+            (GradientLine::Angle(-90.0), [252, 3, 252, 3]),
+            // The other two corners have the color of the middle.
+            (corner(true, true), [5, 128, 127, 250]),
+            (corner(false, false), [250, 127, 128, 5]),
+            (corner(true, false), [127, 250, 5, 128]),
+        ] {
+            let got = gradient(line, wide);
+            assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{line:?}: {got:?}, not {want:?}");
+        }
+        // Its pixels are those of a rect: 19.6 is 20, and one that is narrow has one.
+        let narrow = rect(0.0, 0.0, 0.2, 19.6);
+        let got = gradient(GradientLine::Angle(180.0), narrow);
+        assert!(got[0] < 9 && got[1] == 255 && got[2] > 246, "{got:?}");
+        assert_eq!(gradient(GradientLine::Angle(0.0), rect(-9.0, 0.0, 8.9, 20.0)), [255; 4]);
+    }
+
+    #[test]
+    fn stops_are_in_order_and_evenly_apart() {
+        use Length::{Percent, Px};
+        let places = |pos: &[Option<Length>], length: f32| {
+            stop_places(&pos.iter().map(|&pos| GradientStop { color: RED, pos }).collect::<Vec<_>>(), length)
+        };
+        assert_eq!(places(&[None, None, None], 200.0), [0.0, 0.5, 1.0]);
+        assert_eq!(places(&[None, Some(Px(50.0)), None, None, Some(Percent(100.0))], 200.0), [0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(places(&[Some(Percent(50.0)), Some(Percent(20.0)), None], 200.0), [0.5, 0.5, 1.0]);
+        assert_eq!(places(&[Some(Percent(150.0)), None, None], 200.0), [1.5, 1.5, 1.5]);
+        assert_eq!(places(&[Some(Px(-50.0)), Some(Px(5.0))], 0.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn sines_and_cosines() {
+        let half = 0.5f64.sqrt();
+        for (degrees, want) in [
+            (0.0, (0.0, 1.0)),
+            (90.0, (1.0, 0.0)),
+            (180.0, (0.0, -1.0)),
+            (270.0, (-1.0, 0.0)),
+            (360.0, (0.0, 1.0)),
+            (-90.0, (-1.0, 0.0)),
+            (450.0, (1.0, 0.0)),
+        ] {
+            assert_eq!(sin_cos(degrees), want, "{degrees}");
+        }
+        for (degrees, sin, cos) in [
+            (45.0, half, half),
+            (135.0, half, -half),
+            (-45.0, -half, half),
+            (30.0, 0.5, 0.75f64.sqrt()),
+            (240.0, -(0.75f64.sqrt()), -0.5),
+            // 1e9 = 360 * 2777777 + 280.
+            (1e9, -0.984807753012208, 0.17364817766693),
+        ] {
+            let got = sin_cos(degrees);
+            assert!((got.0 - sin).abs() < 3e-8 && (got.1 - cos).abs() < 3e-8, "{degrees}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn images_fill_their_rect() {
+        let mut images = ImageStore::new();
+        images.add(starfish_raster::Image::new(1, 1, vec![9; 4]).unwrap());
+        let image = images.add(starfish_raster::Image::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap());
+        let pm = rasterize(&[PaintCmd::Image { dest: rect(1.0, 2.0, 2.0, 1.0), image }], 4, 4, &fonts(), &images);
+        assert_eq!([(1, 2), (2, 2), (3, 2)].map(|(x, y)| rgb(&pm, x, y)), [[255, 0, 0], [0, 0, 255], [255; 3]]);
+    }
+
+    /// One command of each kind, partly off the page of 40 x 40.
+    fn one_of_each() -> Vec<PaintCmd> {
+        let r = rect(-3.4, 20.3, 17.2, 25.1);
+        let stop = |color| GradientStop { color, pos: None };
+        let gradient = LinearGradient { line: GradientLine::Angle(30.0), stops: vec![stop(RED), stop(BLUE)] };
+        let shadow = |blur: f32, spread: f32| PaintCmd::Shadow {
+            rect: rect(25.0, 5.0, 4.0, 4.0),
+            corners: round(1.0),
+            color: BLACK,
+            blur,
+            spread,
+            offset: (2.5, 6.5),
+        };
+        vec![
+            fill(r, RED),
+            fill(rect(38.6, 3.0, 0.1, 0.1), RED),
+            run("gjf\u{c9}", 7.3),
+            PaintCmd::FillRound { rect: r, corners: round(5.0), color: BLUE },
+            PaintCmd::FillRing {
+                outer: r,
+                outer_corners: round(5.0),
+                inner: rect(0.0, 24.0, 9.0, 9.0),
+                inner_corners: round(3.0),
+                color: BLUE,
+            },
+            PaintCmd::Gradient { rect: r, corners: round(4.0), gradient: gradient.clone() },
+            PaintCmd::Gradient { rect: rect(12.6, 33.7, 0.2, 3.3), corners: round(0.0), gradient },
+            shadow(0.0, 2.0),
+            shadow(9.0, -1.0),
+            shadow(7.0, 3.0),
+        ]
+    }
+
+    #[test]
+    fn layers_hold_all_that_is_drawn_in_them() {
+        // An opaque layer that is too small would cut what is in it. One rounding may differ.
+        for cmd in one_of_each() {
+            let (plain, layered) = (draw_all(&[cmd.clone()]), draw_all(&layer(1.0, &[cmd.clone()])));
+            assert!(plain.data().iter().any(|v| *v != 255), "{cmd:?}");
+            let off = plain.data().iter().zip(layered.data()).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(1), "{cmd:?}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn layers_are_only_as_large_as_what_they_hold() {
+        let page = [0, 0, 1000, 2000];
+        let area = |cmds: &[PaintCmd]| layer_spans(cmds, page, &fonts())[0].area;
+        assert_eq!(area(&layer(0.5, &[fill(rect(10.0, 20.0, 30.0, 40.0), RED)])), Some([9, 19, 41, 61]));
+        let two = [fill(rect(10.0, 20.0, 5.0, 5.0), RED), fill(rect(50.0, 1.0, 5.0, 5000.0), RED)];
+        assert_eq!(area(&layer(0.5, &two)), Some([9, 0, 56, 2000]));
+        assert_eq!(area(&layer(0.5, &layer(0.5, &two))), Some([9, 0, 56, 2000]));
+        assert_eq!(area(&layer(0.5, &[])), None);
+        assert_eq!(area(&layer(0.5, &[fill(rect(-9.0, 20.0, 5.0, 5.0), RED)])), None);
+        // What does not show takes no room, and the layers in it have no span.
+        let hidden = [layer(0.0, &layer(0.5, &two)), two[..1].to_vec()].concat();
+        assert_eq!(area(&layer(0.5, &hidden)), Some([9, 19, 16, 26]));
+        assert_eq!(layer_spans(&layer(0.5, &hidden), page, &fonts()).len(), 2);
+        let word = area(&layer(0.5, &[run("Hi", 10.0)])).unwrap();
+        assert!(word[0] >= 5 && word[1] >= 0 && word[2] < 40 && word[3] < 30, "{word:?}");
+    }
+
+    #[test]
+    fn layers_without_a_pair() {
+        let red = fill(rect(0.0, 0.0, 40.0, 40.0), RED);
+        // A layer without an end goes on to that of the list.
+        let pm = draw_all(&[PaintCmd::PushLayer { opacity: 0.5 }, PaintCmd::PushLayer { opacity: 1.0 }, red.clone()]);
+        assert_eq!(rgb(&pm, 9, 9), [255, 128, 128]);
+        assert_eq!(rgb(&draw_all(&[PaintCmd::PopLayer, red.clone(), PaintCmd::PopLayer]), 9, 9), [255, 0, 0]);
+        assert_eq!(rgb(&draw_all(&[PaintCmd::PushLayer { opacity: 0.0 }, red]), 9, 9), [255; 3]);
+    }
+
+    #[test]
+    fn hidden_layers_are_left_out_with_all_in_them() {
+        let red = fill(rect(0.0, 0.0, 40.0, 40.0), RED);
+        for opacity in [0.0, -1.0, f32::NAN] {
+            let inner = [layer(1.0, &[red.clone()]), vec![red.clone()], layer(0.0, &[red.clone()])].concat();
+            let after = layer(0.5, &[fill(rect(0.0, 0.0, 40.0, 40.0), BLUE)]);
+            let pm = draw_all(&[layer(opacity, &inner), after].concat());
+            assert_eq!(rgb(&pm, 9, 9), [128, 128, 255], "{opacity}");
+        }
+    }
+
+    #[test]
+    fn layers_over_the_limit_are_drawn_without_opacity() {
+        let black = fill(rect(0.0, 0.0, 40.0, 40.0), BLACK);
+        let small = fill(rect(0.0, 0.0, 4.0, 4.0), BLACK);
+        let nested = layer(0.5, &[layer(0.5, &[black.clone()]), layer(0.5, &[small])].concat());
+        // There is room for one of 40 x 40 and one of 5 x 5, and again when they are done.
+        let cmds = [layer(0.5, &[black.clone()]), nested].concat();
+        let draw = |limit: usize| {
+            let pm = rasterize_within(limit, &cmds, 40, 40, &fonts(), &ImageStore::new());
+            (rgb(&pm, 1, 1)[0], rgb(&pm, 20, 20)[0])
+        };
+        let one = 40 * 40 * 4;
+        assert_eq!(draw(3 * one), (80, 96));
+        assert_eq!(draw(one + 100), (64, 64));
+        assert_eq!(draw(0), (0, 0));
     }
 }
