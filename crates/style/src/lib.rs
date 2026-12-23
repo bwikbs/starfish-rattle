@@ -164,7 +164,12 @@ fn cascade_tree(
                     let own = hints::own_declarations(&subject);
                     let matched = matcher.matched_rules(&hits, None);
                     let units = Units::new(parent.font_size, root_font_size, media);
-                    let style = Rc::new(cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars));
+                    let mut style = cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars);
+                    // <center> and `align` around a table are not for the text in it (as in Chrome).
+                    if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
+                        style.text_align = TextAlign::Start;
+                    }
+                    let style = Rc::new(style);
                     let rem = if is_root { style.font_size } else { root_font_size };
                     // Most pages have rules for `*::before` without `content`, and that must cost little.
                     let any = matcher.any_pseudo_rule(&hits, |rule: usize| contents.has_rule(rule));

@@ -4,10 +4,11 @@
 use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, FlexWrap, Float, Length};
 
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_flex, own_context, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
 use crate::sizes::{Limits, edges, gap, height_limits, width_limits};
+use crate::table::table_widths;
 
 /// The min-content and max-content width of the content box (CSS Sizing 3 §5.1). `min <= max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,10 +25,9 @@ impl ContentWidths {
 }
 
 /// The widths of the content of `id`, whatever its own `width`. Lays nothing out: it reads the tree
-/// as it was built and leaves the result in `Memo::widths`. `height` is that of its content as far as
-/// it is known without that, for the percentages in it. An image has no content here: its size
-/// is that of `replaced_size`.
-/// Recursion depth is that of the box tree.
+/// as it was built and leaves the result in `Memo::widths`. `height` is that of its content as far
+/// as it is known without that, for the percentages in it. An image has no content here: its size
+/// is that of `replaced_size`. Recursion depth is that of the box tree.
 pub(crate) fn content_widths<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
@@ -35,26 +35,45 @@ pub(crate) fn content_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> ContentWidths {
     let memo = &tree.memo[id.index()];
-    let height = height.filter(|_| memo.reads_height);
+    let in_sized = tree.in_sized || memo.sizes_table;
+    let key = (height.filter(|_| memo.reads_height), in_sized);
     if let Some((of, known)) = memo.widths
-        && of == height
+        && of == key
     {
         return known;
     }
+    #[cfg(test)]
+    {
+        tree.memo[id.index()].finds += 1;
+    }
+    let was = std::mem::replace(&mut tree.in_sized, in_sized);
+    let widths = find_widths(tree, id, key.0, cx);
+    tree.in_sized = was;
+    tree.memo[id.index()].widths = Some((key, widths));
+    widths
+}
+
+fn find_widths<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    height: Option<f32>,
+    cx: &Cx<M>,
+) -> ContentWidths {
     let is_inline = |c: &BoxId| tree.get(*c).is_inline_level();
-    let (min, max) = if is_flex(tree, id, cx.styled) {
+    let (min, max) = if tree.get(id).part == Some(TablePart::Table) {
+        let ignores_percent = tree.in_sized;
+        return table_widths(tree, id, ignores_percent, cx);
+    } else if is_flex(tree, id, cx.styled) {
         flex_widths(tree, id, height, cx)
     } else if tree.get(id).children.iter().any(is_inline) {
         inline_widths(tree, id, height, cx)
     } else {
         block_widths(tree, id, height, cx)
     };
-    let widths = ContentWidths {
+    ContentWidths {
         min,
         max: max.max(min),
-    };
-    tree.memo[id.index()].widths = Some((height, widths));
-    widths
+    }
 }
 
 /// The `(min, max)` widths of children that are blocks and floats: the widest one, but in `max`
@@ -171,7 +190,8 @@ fn flex_widths<M: TextMeasurer>(
     (min, max)
 }
 
-/// The content height of an item that is stretched to that of the only line of the row `id`, `line`.
+/// The content height of an item that is stretched to that of the only line of the row `id`,
+/// `line`.
 // Apart from what nests: a style takes a lot of stack.
 fn stretched_height<M: TextMeasurer>(
     tree: &BoxTree,

@@ -9,11 +9,21 @@ use starfish_css::{Stylesheet, parse_stylesheet};
 const UA_CSS: &str = r#"
 html, body, div, p, section, article, header, footer, nav, main, aside,
 h1, h2, h3, h4, h5, h6, hgroup, ul, ol, menu, dir, li, dl, dt, dd, blockquote,
-pre, listing, plaintext, xmp, table, figure, figcaption, address, hr, form,
+pre, listing, plaintext, xmp, figure, figcaption, address, hr, form,
 fieldset, legend, center, details, summary, search, dialog { display: block }
 
 span, a, b, i, em, strong, small, code, label, abbr, cite, q, sub, sup,
 u, s, mark, br { display: inline }
+
+table  { display: table }
+caption { display: table-caption; text-align: -webkit-center }
+colgroup { display: table-column-group }
+col    { display: table-column }
+thead  { display: table-header-group }
+tbody  { display: table-row-group }
+tfoot  { display: table-footer-group }
+tr     { display: table-row }
+td, th { display: table-cell; padding: 1px }
 
 img, button, input, select, textarea { display: inline-block }
 
@@ -55,7 +65,7 @@ q::after { content: close-quote }
 a:link { color: #0000ee; text-decoration: underline }
 dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
 [hidden], dialog:not([open]) { display: none }
-th     { font-weight: bold; text-align: center }
+th     { font-weight: bold; text-align: -internal-center }
 small, sub, sup { font-size: smaller }
 big    { font-size: larger }
 i, em, cite, var, dfn, address { font-style: italic }
@@ -65,9 +75,9 @@ nobr   { white-space: nowrap }
 mark   { background: yellow; color: black }
 sub    { vertical-align: sub }
 sup    { vertical-align: super }
-thead, tbody, tfoot, tr { vertical-align: middle }
-td, th { vertical-align: inherit }
-table  { border-spacing: 2px; border-collapse: separate; text-indent: initial }
+thead, tbody, tfoot { vertical-align: middle }
+tr, td, th { vertical-align: inherit }
+table  { box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial }
 "#;
 
 /// Parse the UA default stylesheet.
