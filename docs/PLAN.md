@@ -27,8 +27,8 @@
 | **M0** | 저장소 틀(P0)과 도구 체인(`tool/rattle.sh`) | `cargo check --workspace`가 빈 워크스페이스에서 통과, `tool/rattle.sh`가 표준 라이브러리를 빌드 |
 | **M1a** | 데모 페이지가 구조상 맞게 그려진다. rustc 빌드와 Rattle 빌드 둘 다 | §1.1의 M1a 명령이 모두 통과 |
 | **M1b** | 데모 페이지가 골든과 픽셀 단위로 같고, 두 빌드의 출력이 바이트 단위로 같다 | §1.1의 M1b 명령이 통과 |
-| **M2** | Epic 2: text-decoration, 목록 마커, inline-block, float/clear, position, flexbox, `<img>`(PNG·JPEG 디코드), linear-gradient, border-radius, box-shadow, opacity (rs §4.4, §6.2) | `1a56606`의 테스트 296개 중 해당분이 `cargo test`로 통과. starfish-rs `docs/examples`의 Epic 2 예제를 양쪽에서 렌더해 `pngdiff`: 사각형·텍스트만 있는 페이지는 차이 0, 안티에일리어싱 도형이 있는 페이지는 채널 차 ≤ 2인 픽셀만, 그 수 ≤ 0.5 %(잠정. rs §7-7의 이유로 픽셀 동일은 목표가 아니다). 작업 패키지와 확정한 조건: [PLAN-M2.md](PLAN-M2.md) |
-| **M2B** | 보통 웹 페이지가 M2 뒤에 가장 눈에 띄게 틀리는 것: 셀렉터·`@media`·`var()`·`calc()`, 고정폭 글꼴과 이탤릭, `white-space`, 인라인 상자, 한 변의 테두리, `overflow`·`z-index`, 표, 생성된 내용, 폼의 생김새, 줄바꿈 규칙 | Chrome 골든 21쪽과 시간·메모리 한도. 순위의 근거, 작업 패키지, M3와의 순서: [PLAN-M2B.md](PLAN-M2B.md) |
+| **M2** | Epic 2: text-decoration, 목록 마커, inline-block, float/clear, position, flexbox, `<img>`(PNG·JPEG 디코드), linear-gradient, border-radius, box-shadow, opacity (rs §4.4, §6.2) | `1a56606`의 테스트 296개 중 해당분이 `cargo test`로 통과. starfish-rs `docs/examples`의 Epic 2 예제를 양쪽에서 렌더해 `pngdiff`: 사각형·텍스트만 있는 페이지는 차이 0, 안티에일리어싱 도형이 있는 페이지는 채널 차 ≤ 2인 픽셀만, 그 수 ≤ 0.5 %(잠정. rs §7-7의 이유로 픽셀 동일은 목표가 아니다). 작업 패키지와 확정한 조건: [PLAN-M2.md](PLAN-M2.md). **끝남**(2026-12-23, 독립 검증 V-M2: 게이트 59/59) |
+| **M2B** | 보통 웹 페이지가 M2 뒤에 가장 눈에 띄게 틀리는 것: 셀렉터·`@media`·`var()`·`calc()`, 고정폭 글꼴과 이탤릭, `white-space`, 인라인 상자, 한 변의 테두리, `overflow`·`z-index`, 표, 생성된 내용, 폼의 생김새, 줄바꿈 규칙, 한글 대체 글꼴 | Chrome 골든 22쪽과 시간·메모리 한도. 순위의 근거, 작업 패키지, M3와의 순서: [PLAN-M2B.md](PLAN-M2B.md) |
 | **M3** | Epic 3에서 TLS를 뺀 것: URL, 로더(`file:`, `data:`), `<link rel=stylesheet>`, 인코딩 판별, 평문 HTTP/1.1 (rs §4.5, §6.3) | `a905b2d`의 해당 테스트 통과. 로컬 HTTP 서버(바깥 스크립트)에서 받은 페이지의 PNG가 파일로 읽은 것과 같음 |
 | **MP** (증명) | Bazel 도입 뒤 크레이트별 안전성 증명, 잎 크레이트의 `.rt` 승격(§1.3) | 최종 보고서의 증명 표(§1.3) |
 | **M4 이후** | Epic 5(grid, 2D transform), WPT reftest를 바깥 스크립트로 돌리기(rs §5.2) | 그때 계획 |

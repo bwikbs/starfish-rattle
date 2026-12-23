@@ -918,6 +918,11 @@ fn auto_margins() {
             "<flex;align-items:baseline><margin-bottom:auto>a</><padding-top:7px>a</><width:5px;height:5px></></>",
             "0 0 400 27, 0 0 10 20, 10 7 10 20, 20 17 5 5",
         ),
+        // Nor does the baseline of an item with one move the others.
+        (
+            "<flex;align-items:baseline><margin-bottom:auto;padding-top:9px>a</><>b</></>",
+            "0 0 400 29, 0 9 10 20, 10 0 10 20",
+        ),
     ]);
 }
 
@@ -1007,6 +1012,20 @@ fn the_baseline_of_a_container() {
         (
             "<flex;align-items:baseline><padding-top:30px>x</><flex><margin:4px 0 7px>a</></></>",
             "0 0 400 57, 0 30 10 20, 10 26 10 31, 10 30 10 20",
+        ),
+        // Who measures a container has the baseline of an item that is stretched to its height.
+        (
+            "<flex;align-items:baseline><padding-top:30px>x</><flex;height:60px><padding-top:9px>a</></></>",
+            "0 0 400 81, 0 30 10 20, 10 21 10 60, 10 30 10 51",
+        ),
+        // On a line, where it is only placed, it is the one of the item as high as it is then.
+        (
+            "<display:inline-block;width:5px;height:5px></><inline-flex;height:60px><padding-top:9px>a</></>",
+            "0 19 5 5, 5 0 10 60, 5 9 10 51",
+        ),
+        (
+            "<display:inline-block;width:5px;height:5px></><inline-flex;height:60px><flex;align-items:center><>a</></></>",
+            "0 30 5 5, 5 0 10 60, 5 0 10 60, 5 20 10 20",
         ),
         // The baseline of an item with a height of its own is known before it is placed.
         (
