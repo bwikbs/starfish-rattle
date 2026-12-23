@@ -28,7 +28,8 @@ impl TextMeasurer for FontMeasurer<'_> {
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
         let m = self.0.line_metrics(font.weight.0, font.size);
-        LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap }
+        // shortcut: no x-height until starfish_font has it.
+        LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: 0.0 }
     }
 }
 
@@ -97,13 +98,15 @@ mod tests {
     fn measured_width_is_where_the_pen_ends() {
         let fonts = fonts();
         let family = Vec::new();
-        let q = FontQuery { family: &family, weight: starfish_style::FontWeight(400), size: 16.0 };
+        let weight = starfish_style::FontWeight(400);
+        let q = FontQuery { family: &family, weight, italic: false, size: 16.0, letter_spacing: 0.0 };
         let mut pen = 0.0;
         for g in fonts.shape("AVfi", 400, 16.0) {
             pen += g.x_advance;
         }
         assert_eq!(FontMeasurer(&fonts).measure("AVfi", &q), pen);
-        assert_eq!(FontMeasurer(&fonts).line_metrics(&q), LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0 });
+        let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 0.0 };
+        assert_eq!(FontMeasurer(&fonts).line_metrics(&q), want);
     }
 
     // From starfish-rs crates/paint/src/lib.rs @ 1a56606.

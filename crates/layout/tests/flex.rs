@@ -419,6 +419,7 @@ impl TextMeasurer for Tens {
             ascent: 15.0,
             descent: 4.0,
             line_gap: 0.0,
+            x_height: 0.0,
         }
     }
 }

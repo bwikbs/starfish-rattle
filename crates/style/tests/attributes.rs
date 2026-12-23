@@ -152,10 +152,10 @@ fn image_border_and_align() {
     ] {
         let s = with("img", "border", value);
         assert_eq!([s.border_top_width, s.border_left_width], [want; 2], "{value:?}");
-        assert_eq!(s.border_style, BorderStyle::Solid, "{value:?}");
+        assert_eq!(s.border_style, [BorderStyle::Solid; 4], "{value:?}");
     }
     // In the color of the text.
-    assert_eq!(last("<body text=red><img border=1>", "", "img").border_color, rgb(0xff0000));
+    assert_eq!(last("<body text=red><img border=1>", "", "img").border_color, [rgb(0xff0000); 4]);
     for (value, want) in [
         ("left", Float::Left), ("RIGHT", Float::Right), ("middle", Float::None), (" left", Float::None), ("", Float::None),
     ] {
@@ -352,7 +352,7 @@ fn ua_margins() {
     assert_eq!(margins(&plain("dd")), [zero, zero, zero, Length::Px(40.0)]);
     let hr = last("<hr>", "", "hr");
     assert_eq!(margins(&hr), [Length::Px(8.0), Length::Auto, Length::Px(8.0), Length::Auto]);
-    assert_eq!((hr.border_top_width, hr.border_style, hr.border_color), (1.0, BorderStyle::Solid, rgb(0x808080)));
+    assert_eq!((hr.border_top_width, hr.border_style[0], hr.border_color[0]), (1.0, BorderStyle::Solid, rgb(0x808080)));
 }
 
 #[test]

@@ -698,5 +698,5 @@ fn deep_decorations_are_limited() {
 /// One for each element, so a new field has to be worth its bytes.
 #[test]
 fn a_style_is_small() {
-    assert!(size_of::<ComputedStyle>() <= 320, "{}", size_of::<ComputedStyle>());
+    assert!(size_of::<ComputedStyle>() <= 512, "{}", size_of::<ComputedStyle>());
 }
