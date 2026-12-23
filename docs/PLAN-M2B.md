@@ -151,6 +151,11 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
 - 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선으로 나누지만, 대각선 위의 픽셀에서 Chrome은 두 색을 섞고 여기서는 한 색이다. 둥근 테두리의 색이 변마다 다르면 색마다 고리를 하나씩 그려서, 색이 만나는 곳에서 두 색이 함께 가늘어진다.
+- `:has()`, `:lang()`, `:optional`, `:read-only`, `:nth-child(… of S)`와 `:is()`나 `:not()` 안의 결합자는 언제나 맞지 않는다. 그래서 이것들의 `:not()`은 모두에 맞는다.
+- 8겹보다 깊은 셀렉터 함수와 `&`는 버린다. `[a=b s]`를 받는다. 처음부터 골라진 `<option>`은 `:checked`가 아니다. `:nth-child()`의 부호와 `n` 사이에 주석이 있으면 규칙을 버린다.
+- `<!DOCTYPE>`이 없는 페이지(quirks mode)에서도 class와 id의 대소문자를 가린다. Chrome은 가리지 않는다.
+- `hidden=until-found`는 `[hidden]`처럼 상자를 없앤다. Chrome은 상자를 남기고 내용만 숨긴다(높이 0, 패딩과 배경은 보인다).
+- 열린 `<dialog>`는 가운데에 놓이지 않는다.
 - `z-index: 1.0`을 받는다(CSS에서는 정수가 아니다).
 - `bolder`와 `lighter`는 부모의 굵기를 보지 않는다(그리는 굵기가 둘뿐이라 보통 보이지 않는다).
 - 부모의 `currentcolor` 테두리를 `inherit`하면 부모의 색이고, 모양이 `none`인 부모의 테두리 폭을 `inherit`하면 3px이다.
@@ -210,7 +215,8 @@ pub enum Pseudo {
     Checked,
     Disabled,
     Enabled,
-    /// 복합 셀렉터만 받는다. 결합자가 있으면 `Never`.
+    PlaceholderShown,
+    /// 복합 셀렉터만 받는다. 결합자가 있는 것은 목록에서 뺀다.
     Not(Vec<Compound>),
     /// `:is`와 `:where`. 특이도는 만들 때 이미 셌다.
     Is(Vec<Compound>),
