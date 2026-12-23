@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Shop</title><style>
+*, *::before, *::after { box-sizing: border-box }
+body { margin: 0; font-family: "DejaVu Sans"; background: #f2f4f7; color: #1f2933 }
+.bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #fff; border-bottom: 2px solid #3e7bfa }
+.bar b { font-size: 20px }
+.pill { background: #3e7bfa; color: #fff; padding: 4px 10px; border-radius: 12px; font-size: 13px }
+.grid { display: flex; gap: 16px; padding: 20px; max-width: calc(100% - 40px); margin: 0 auto }
+.card { flex: 1; min-width: 0; position: relative; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 0 rgba(0,0,0,.2) }
+.card .pic { height: 110px; background: linear-gradient(135deg, #8ec5fc, #e0c3fc) }
+.card:nth-child(2) .pic { background: linear-gradient(135deg, #fbc2eb, #a6c1ee) }
+.card .body { padding: 12px }
+.card h3 { margin: 0 0 6px; font-size: 16px; white-space: nowrap; overflow: hidden }
+.price { font-weight: bold; color: #d64545 }
+.price s { color: #9aa5b1; font-weight: normal; margin-left: 6px }
+.badge { position: absolute; top: 8px; left: 8px; z-index: 1; background: #d64545; color: #fff; font-size: 11px; padding: 2px 6px; text-transform: uppercase; letter-spacing: .5px }
+.buy { display: block; width: 100%; margin-top: 10px; padding: 8px; border: none; border-radius: 4px; background: #3e7bfa; color: #fff; text-align: center; font: inherit }
+
+/* The golden is from Chrome, whose letters look different. */
+*, *::before, *::after { color: transparent !important }
+</style></head><body>
+<div class="bar"><b>Shop</b><span>3 items <span class="pill">cart</span></span></div>
+<div class="grid">
+<div class="card"><span class="badge">sale</span><div class="pic"></div><div class="body"><h3>Lamp with a rather long product name</h3><div class="price">19.00 <s>25.00</s></div><button class="buy">Add to cart</button></div></div>
+<div class="card"><div class="pic"></div><div class="body"><h3>Chair</h3><div class="price">49.00</div><button class="buy">Add to cart</button></div></div>
+<div class="card"><div class="pic"></div><div class="body"><h3>Desk</h3><div class="price">120.00</div><button class="buy">Add to cart</button></div></div>
+</div></body></html>

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Manual</title><style>
+body { margin: 0; height: 600px; font: 15px/1.5 "DejaVu Sans"; color: #333 }
+.side { position: fixed; top: 0; left: 0; width: 180px; height: 100%; background: #f6f8fa; border-right: 1px solid #d0d7de; padding: 12px; overflow: auto; box-sizing: border-box }
+.side ol { padding-left: 20px; margin: 0 }
+.side li.active > a { font-weight: bold; color: #000 }
+.page { margin-left: 180px; padding: 16px 24px }
+h1, h2 { border-bottom: 1px solid #d0d7de; padding-bottom: .3em }
+h1 { font-size: 1.8em } h2 { font-size: 1.35em }
+code, pre { font-family: "DejaVu Sans Mono", monospace; font-size: 85% }
+code { background: #eff1f3; padding: .2em .4em; border-radius: 6px }
+pre { background: #f6f8fa; border: 1px solid #d0d7de; padding: 12px; overflow: auto; line-height: 1.45 }
+pre code { background: none; padding: 0; font-size: inherit }
+.kw { color: #cf222e } .str { color: #0a3069 } .com { color: #6e7781; font-style: italic }
+table { border-collapse: collapse; margin: 12px 0 }
+th, td { border: 1px solid #d0d7de; padding: 6px 13px; text-align: left; vertical-align: top }
+tr:nth-child(even) { background: #f6f8fa }
+.note { border-left: 4px solid #0969da; padding: 0 12px; color: #57606a }
+kbd { border: 1px solid #afb8c1; border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; font: 11px "DejaVu Sans Mono", monospace }
+
+/* The golden is from Chrome, whose letters look different. */
+*, *::before, *::after { color: transparent !important }
+</style></head><body>
+<div class="side"><ol><li class="active"><a href="#">Install</a></li><li><a href="#">Use</a></li><li><a href="#">Options</a></li></ol></div>
+<div class="page"><h1>starfish(1)</h1>
+<p>Renders a page. Run <code>starfish render page.html</code>, or press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop.</p>
+<pre><code><span class="com"># draw a page 800 px wide</span>
+starfish render page.html \
+    --width 800 \
+    -o <span class="str">"page.png"</span></code></pre>
+<h2>Options</h2>
+<table><thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>--width</code></td><td>800</td><td>The width of the page in px.</td></tr>
+<tr><td><code>-o</code></td><td>out.png</td><td>Where the picture goes. An existing file is overwritten without a question.</td></tr>
+<tr><td><code>--css</code></td><td></td><td>A style sheet of the user.</td></tr></tbody></table>
+<p class="note">Pages are read as UTF-8.</p>
+</div></body></html>
