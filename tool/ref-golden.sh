@@ -3,6 +3,7 @@
 # Draws the pages of m2-pages.txt with starfish-rs and compares them, and its display lists, with the files in tests/.
 # With --write it puts them there instead, and the md5 of every golden, also those from Chrome, into MD5SUMS.
 # The display list of a page with `cut` is in NAME-ref.txt: NAME-display.txt is that of this port.
+# It also draws the pages of m2b-pages.txt with `picture`, which have no display list to compare.
 # REPOSITORY is a clone of starfish-rs. The builds go into out/, or into $REF_TARGET, and take some minutes the first time.
 # Exit code: 0 all the same (or written), 1 not. The goldens from Chrome are the business of chrome-diff.sh.
 set -euo pipefail
@@ -54,6 +55,21 @@ while read -r name html width from _; do
   fi
 done < <(grep -v '^#' tool/m2-pages.txt)
 
-cd "$golden"
+while read -r name html width from _; do
+  [ "$from" = picture ] || continue
+  "$starfish" render "$html" --width "$width" -o "$new/$name.png" > /dev/null
+  if [ "$write" ]; then
+    cp "$new/$name.png" tests/golden/m2b/
+  elif cmp "$new/$name.png" "tests/golden/m2b/$name.png"; then
+    echo "same $name"
+  else
+    echo "FAIL $name"
+    failed=1
+  fi
+done < <(grep -v '^#' tool/m2b-pages.txt)
+
+cd tests/golden/m2b
+if [ "$write" ]; then md5sum -- *.png > MD5SUMS; else md5sum --check --quiet MD5SUMS || failed=1; fi
+cd ../m2
 if [ "$write" ]; then md5sum -- *.png > MD5SUMS; else md5sum --check --quiet MD5SUMS || failed=1; fi
 exit $failed

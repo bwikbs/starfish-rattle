@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign up</title><style>
+body { font-family: "DejaVu Sans"; background: #eef; margin: 20px }
+form { width: 420px; margin: 0 auto; background: #fff; border: 1px solid #ccd; padding: 20px }
+h2 { margin-top: 0; border-bottom: 1px solid #ccd; padding-bottom: 8px }
+label { display: block; margin: 10px 0 4px; font-size: 14px }
+input[type="text"], input[type="email"], select, textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #334; border-radius: 4px; font: 14px "DejaVu Sans" }
+select { background: #fff; height: 32px }
+textarea { resize: none }
+button, input[type=submit] { font: 14px "DejaVu Sans"; margin: 0 }
+button { background: #f4f4f8; border: 1px solid #334; border-radius: 4px; padding: 7px 14px }
+.row label { display: inline }
+.hint { color: #667; font-size: 12px; font-style: italic }
+.required::after { content: " *"; color: #c00 }
+.actions { text-align: right; margin-top: 16px }
+input[type=submit] { background: #152; color: #fff; border: 0; padding: 8px 18px; border-radius: 4px }
+input:disabled { opacity: .5 }
+.error { border-left: 3px solid #c00; background: #fee; padding: 6px 10px; visibility: visible }
+
+/* The golden is from Chrome, whose letters look different. */
+*, *::before, *::after { color: transparent !important }
+</style></head><body><form>
+<h2>Create an account</h2>
+<p class="error">Please correct the e-mail address.</p>
+<label class="required" for="n">Name</label><input type="text" id="n" value="Ada Example">
+<label class="required" for="m">E-mail</label><input type="email" id="m" value="ada@">
+<span class="hint">We never share it.</span>
+<label for="c">Country</label><select id="c"><option>Korea</option><option>France</option></select>
+<label for="t">About you</label><textarea id="t" rows="3">Hello</textarea>
+<p class="row"><input type="checkbox" id="k" checked> <label for="k">I agree to the terms</label></p>
+<div class="actions"><button type="button">Cancel</button> <input type="submit" value="Sign up"></div>
+</form></body></html>
