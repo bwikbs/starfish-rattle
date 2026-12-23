@@ -63,7 +63,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
-  - `currentcolor`는 테두리와 `box-shadow`, `background`와 `background-color`에서 듣는다(배경은 M2B부터). 그라디언트의 색으로는 다음 줄과 같다.
+  - `currentcolor`는 테두리와 `box-shadow`, `background`와 `background-color`에서 듣는다(배경과 그라디언트의 색은 M2B부터).
   - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()`나 `vw` 위치가 있거나 1024바이트가 넘으면 그릴 수 없는 이미지로 본다(다음 줄). 색 위치는 앞의 64개만 남긴다.
   - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않거나 읽지 못한 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. 인자가 틀린 `url()`이나 그라디언트를 가려내지 못해서 `linear-gradient(x) blue`도 파랑이 되고(Chrome은 버린다), `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
   - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.
@@ -73,7 +73,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `circle` 마커의 크기가 다르다: 16px 글자에서 여기와 starfish-rs는 5px, Chrome은 약 6px이다(`marker_symbol`은 세 모양의 크기를 같게 둔다).
   - 마커: 글이 없는 `<li><p></p></li>`에서 `<p>`가 한 줄 높이를 갖는다(Chrome은 `<li>`만 그 높이이고 `<p>`는 0). `<li>` 안의 블록 앞에 float가 있으면 `<li>` 바깥의 float는 마커를 밀지 않는다. `<li>`에서 두 겹 이상 안쪽의 블록을 `margin: auto`로 가운데 두면 마커도 따라간다.
   - 흐린 그림자는 상자 흐림 세 번이고 반지름을 정수로 반올림한다. 차이는 blur가 작을 때 가장 크다(측정: 3px에서 채널 차 최대 37).
-  - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
+  - `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
   - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
   - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)과 `background-image`, `border-radius`에서만 듣고, `box-shadow`는 `initial`과 `unset`만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.

@@ -849,6 +849,24 @@ fn a_relative_inline_box_takes_what_is_in_it_along() {
     assert_eq!([got[3], got[4]], [(43.0, 8.0), (3.0, 8.0)]);
 }
 
+/// The sizes are those of Chrome 159.
+#[test]
+fn an_inline_control_has_a_size() {
+    let size = |html: &str, css: &str| {
+        let (doc, t) = build(&format!("<p>{html}</p>"), &format!("p {{ font-size: 16px }} #c {{ all: unset; {css} }}"));
+        let boxes = layout(&doc, &t, 800.0, &Fixed);
+        let b = by_id(&boxes, &doc, "c").dimensions.border_box();
+        (b.width, b.height)
+    };
+    let button = "<button id=c>ab</button>";
+    assert_eq!(size(button, "width: 32px; height: 32px"), (32.0, 32.0));
+    // One line of 20 px.
+    assert_eq!(size(button, "padding: 6px 12px"), (44.0, 32.0));
+    for html in ["<input id=c>", "<select id=c></select>", "<textarea id=c></textarea>"] {
+        assert_eq!(size(html, "width: 100px; height: 20px"), (100.0, 20.0), "{html}");
+    }
+}
+
 #[test]
 fn the_baseline_of_an_atomic_box() {
     // Text is 16 px above the baseline and 4 below.

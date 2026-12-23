@@ -173,7 +173,7 @@ fn background_image_values() {
         "linear-gradient(red auto, blue)", "none none", "red", "",
         // Chrome takes these.
         "linear-gradient(red)", "linear-gradient(45deg, red 5px)", "linear-gradient(red, 30%, blue)",
-        "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)",
+        "linear-gradient(in oklab, red, blue)",
         "linear-gradient(red calc(1px + 1), blue)", "linear-gradient(red, blue), linear-gradient(red, blue)",
         "url(x)", "radial-gradient(red, blue)",
     ] {
@@ -233,7 +233,7 @@ fn background_values() {
         "-webkit-linear-gradient(top, red, blue)", "repeating-linear-gradient(red, blue)", "image-set('x' 1x)",
         "linear-gradient(red, blue), none", "none, linear-gradient(red, blue)", "url(x), linear-gradient(red, blue)",
         "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(red, 30%, blue)",
-        "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)", "linear-gradient(red)",
+        "linear-gradient(in oklab, red, blue)", "linear-gradient(red)",
         "linear-gradient(red 1cap, blue)", &long,
         // Chrome drops this one with its color.
         "linear-gradient(red, foo)",
@@ -296,6 +296,17 @@ fn a_background_can_have_the_color_of_the_text() {
         ("div { background: red } p { background: currentcolor; background-color: inherit }", RED),
     ] {
         assert_eq!(of("<div><p>x</p></div>", css, "p").background_color, want, "{css}");
+    }
+}
+
+#[test]
+fn a_gradient_can_have_the_color_of_the_text() {
+    for property in ["background", "background-image"] {
+        for css in ["color: lime", "color: var(--no, lime)", "color: blue; color: lime"] {
+            let g = gradient(&format!("{property}: linear-gradient(currentcolor 1px 2px, blue, CurrentColor); {css}"));
+            let colors: Vec<Rgba> = g.stops.iter().map(|s| s.color).collect();
+            assert_eq!(colors, [LIME, LIME, BLUE, LIME], "{property} {css}");
+        }
     }
 }
 

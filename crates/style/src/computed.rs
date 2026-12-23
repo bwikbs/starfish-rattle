@@ -372,6 +372,8 @@ pub struct ComputedStyle {
     pub border_left_width: f32,
     pub border_style: [BorderStyle; 4],
     pub border_color: [Rgba; 4],
+    /// For a child that inherits the color, as for the background.
+    pub border_is_current_color: [bool; 4],
 
     // color / background
     pub color: Rgba,
@@ -494,6 +496,7 @@ impl ComputedStyle {
             border_left_width: 0.0,
             border_style: [BorderStyle::None; 4],
             border_color: [BLACK; 4], // currentColor = initial color
+            border_is_current_color: [true; 4],
             color: BLACK,
             background_color: TRANSPARENT,
             background_is_current_color: false,
@@ -607,6 +610,7 @@ mod tests {
             border_left_width: 0.0,
             border_style: [BorderStyle::None; 4],
             border_color: [Rgba { r: 0, g: 0, b: 0, a: 255 }; 4],
+            border_is_current_color: [true; 4],
             color: Rgba { r: 0, g: 0, b: 0, a: 255 },
             background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
             background_is_current_color: false,

@@ -164,7 +164,9 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 열린 `<dialog>`는 가운데에 놓이지 않는다.
 - `z-index: 1.0`을 받는다(CSS에서는 정수가 아니다).
 - `bolder`와 `lighter`는 부모의 굵기를 보지 않는다(그리는 굵기가 둘뿐이라 보통 보이지 않는다).
-- 부모의 `currentcolor` 테두리를 `inherit`하면 부모의 색이고, 모양이 `none`인 부모의 테두리 폭을 `inherit`하면 3px이다.
+- 모양이 `none`인 부모의 테두리 폭을 `inherit`하면 3px이다. `currentcolor`가 든 그라디언트를 `inherit`하면 부모의 글자색이다(Chrome은 자기 글자색).
+- `display: inline`인 `<button>`, `<input>`, `<select>`, `<textarea>`는 `inline-block`이다. Chrome은 `all: unset` 뒤(`appearance: none`)의 체크 상자와 라디오를 크기 없는 인라인으로 두고, 그런 컨트롤의 자식이 `display: inherit`하면 `inline`을 받는다.
+- `all: revert`와 `all: revert-layer`는 다른 속성의 `revert`처럼 버린다. `--a: red`일 때 `all: var(--a)`는 `unset`이다(Chrome은 `red`를 받는 속성마다 `red`로 한다).
 - `font: menu` 같은 시스템 글꼴은 초기값이다.
 - 색이 다른 테두리로 만든 삼각형에 `border-radius`가 있으면 네모로 나온다.
 - 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
@@ -319,6 +321,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
+pub border_is_current_color: [bool; 4], // true. 테두리 색을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub background_is_current_color: bool,  // false. 배경을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
