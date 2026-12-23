@@ -80,6 +80,16 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - 뒤쪽 스캔의 머리말이나 표가 깨진 progressive JPEG는 그때까지의 그림을 보인다(Chrome은 파일을 한꺼번에 받으면 비워 둔다).
   - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
   - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
+  - `src`의 `file:` URL과 `//localhost/…`은 깨진 이미지다(Chrome은 연다). `<base href>`는 보지 않는다. 그 밖의 상대·절대 경로, `%` 이스케이프, `?`와 `#`은 Chrome과 같다(115가지로 측정. 하나, `a.png/.`만 여기서는 열린다).
+  - 6.3절의 한도를 넘은 이미지는 깨진 이미지다(Chrome은 그린다).
+  - 깨진 이미지는 아이콘이 없고, 크기를 적지 않으면 자리도 차지하지 않는다.
+  - 높이가 정해진 float, `absolute`, inline-block의 내용 폭을 구할 때 그 안 이미지의 백분율 높이를 풀지 않는다. `<div style="float:left;height:69px"><img style="height:100%">`에서 상자가 이미지의 원래 폭에 맞춰진다(30×30 이미지에서 Chrome과 starfish-rs 69, 여기서는 30).
+  - 블록인 이미지의 배경과 테두리를 블록의 층이 아니라 내용과 함께 인라인의 층에 그린다. 앞에서 넘친 이미지나 옆의 float와 겹칠 때만 보인다(starfish-rs와 같다).
+  - `position: relative`인 인라인 안의 블록(`display: block`인 이미지도)은 함께 옮겨지지 않는다(starfish-rs와 같다).
+  - 블록이 쪼갠 인라인의 글꼴이나 줄 높이가 더 크면, 그 앞의 줄은 커지지 않는다(`two words<span style="font-size:24px"><img style="display:block">`. starfish-rs와 같다).
+  - 줄을 넘친 이미지나 inline-block 바로 뒤의 `<span><br></span>`은 그 줄을 끝낸다. Chrome은 `<br>`을 다음 줄로 보내 한 줄이 더 생긴다(`<span>`이 없으면 같다).
+  - 비율로 구한 이미지의 변이 픽셀의 한가운데(.5)에 오면 1px 다를 수 있다(Chrome은 1/64px로 자른다).
+  - 부모보다 넓은 float가 부모 밖으로 나온 자리 옆이나 그 뒤의 줄은 Chrome보다 위에 올 수 있다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -888,7 +898,7 @@ pub fn dump(
 ```
 
 - 형식은 확장자가 아니라 첫 바이트로 안다(`89 50 4E 47`, `FF D8`). 실패는 조용하다: 깨진 이미지가 되고 오류를 내지 않는다.
-- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정).
+- 읽는 순서: `std::fs::metadata`로 **보통 파일**인지와 크기 → `File::open(..).take(MAX_IMAGE_FILE + 1)`로 읽기 → 넘으면 버리기. 앞의 것은 `/dev/zero`와 FIFO를, 뒤의 것은 보통 파일이고 길이가 0이라면서 끝나지 않는 `/proc/self/pagemap`을 막는다(두 빌드에서 넷 다 거절, 측정). 확인한 뒤 열기 전에 파일이 FIFO로 바뀌면 열기가 끝없이 기다리므로 `O_NONBLOCK`으로 열고, 보통 파일인지와 길이는 **연 파일의 `metadata()`**로 다시 본다. 장치는 여는 것만으로 일이 생길 수 있어 열기 전의 확인도 남긴다.
 - 디코드 순서: `dimensions`로 픽셀 수를 알아내 페이지의 합에 **먼저 더하고** 디코드한다. 깨진 이미지가 디코드하는 척 시간과 메모리만 쓰는 일도 한도에 든다. 읽은 바이트도 실패와 상관없이 센다.
 - `cli`는 `Path::new(&input).parent()`를 `base`로 넘긴다. 사용법은 그대로다. `viewport`는 `engine`이 `Viewport::from_width`로 만든다.
 

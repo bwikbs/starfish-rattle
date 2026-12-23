@@ -8,19 +8,18 @@ use starfish_layout::{BoxTree, Rect, Viewport, layout};
 use starfish_paint::{Corners, FontMeasurer, ImageStore, PaintCmd, build_display_list};
 use starfish_style::{ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree};
 
-use crate::{FontDb, image_size, style_page};
+use crate::{FontDb, image_size, load_images, style_page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpStage { Dom, Style, Layout, Display }
 
 /// One stage of rendering a page, with the arguments of `render`. Every line ends with a newline.
-// shortcut: without images, as `render`.
 pub fn dump(
     stage: DumpStage,
     html: &str,
     css: Option<&str>,
     viewport_width: f32,
-    _base: Option<&Path>,
+    base: Option<&Path>,
     fonts: &FontDb,
 ) -> String {
     let (doc, styled) = style_page(html, css);
@@ -29,7 +28,7 @@ pub fn dump(
         DumpStage::Style => return dump_styles(&doc, &styled),
         DumpStage::Layout | DumpStage::Display => {}
     }
-    let images = ImageStore::new();
+    let images = load_images(&doc, base);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     if stage == DumpStage::Layout {
         return dump_boxes(&tree);
