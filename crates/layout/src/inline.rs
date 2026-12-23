@@ -24,16 +24,17 @@ use crate::float::{FloatContext, place_float};
 use crate::intrinsic::content_widths;
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 use crate::replaced::replaced_size;
-use crate::sizes::{edges, height_limits, width_limits};
+use crate::sizes::{cut, cut_up, edges, height_limits, nearest, width_limits};
 
 /// How far over the end of a line counts as rounding.
 const FITS: f32 = 1.0 / 64.0;
 
-/// Used line height in px.
+/// Used line height in px. Chrome cuts a multiple of the font size, and takes the nearest 1/64 px to
+/// a length or percentage.
 pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     match style.line_height {
-        LineHeight::Px(v) => v,
-        LineHeight::Number(n) => n * style.font_size,
+        LineHeight::Px(v) => nearest(v),
+        LineHeight::Number(n) => cut(n * style.font_size),
         LineHeight::Normal => lm.normal_line_height(),
     }
 }
@@ -72,6 +73,10 @@ struct Word {
     inline: usize,
     /// How wide `space_before` is.
     space: f32,
+    /// Whether the space is in one text with the word before it, and the word with the space or,
+    /// without one, with the word before it.
+    space_goes_on: bool,
+    goes_on: bool,
     /// From the start of the line.
     x: f32,
     width: f32,
@@ -165,10 +170,27 @@ impl Run {
     }
 
     fn word(&mut self, piece: Piece, style: BoxStyleRef) {
+        let at = self.words.len();
+        let last = self.words.last();
+        let last = last.filter(|w| matches!(w.piece, Piece::Text(_)));
+        let last = last.map(|w| w.style);
+        // An aside ends a text.
+        let (mut before, mut after) = (false, false);
+        for aside in self.asides.iter().rev().take_while(|a| a.word == at) {
+            (before, after) = (before || !aside.after_space, after || aside.after_space);
+        }
+        let space_before = self.pending_space.take();
+        let is_text = matches!(piece, Piece::Text(_));
         self.words.push(Word {
+            space_goes_on: space_before.is_some() && last == space_before && !before,
+            goes_on: is_text
+                && match space_before {
+                    Some(space) => space == style && !after,
+                    None => last == Some(style) && !before && !after,
+                },
             piece,
             style,
-            space_before: self.pending_space.take(),
+            space_before,
             inline: 0,
             space: 0.0,
             x: 0.0,
@@ -297,6 +319,58 @@ impl Inlines {
     }
 }
 
+/// Puts words after each other on a line. Each text takes whole 1/64 px, which counts for the width of
+/// the line and for the boxes on it.
+#[derive(Clone, Copy, Default)]
+struct Pen {
+    /// Where the text began, and how much of it there is.
+    start: f32,
+    text: f32,
+    /// How far the words go without cutting.
+    drawn: f32,
+}
+
+impl Pen {
+    /// How far the words go.
+    fn end(self) -> f32 {
+        self.start + cut_up(self.text)
+    }
+
+    fn end_text(&mut self) {
+        *self = Pen {
+            start: self.end(),
+            text: 0.0,
+            drawn: self.drawn,
+        };
+    }
+
+    /// The space before `word`.
+    fn space(&mut self, word: &Word) {
+        if !word.space_goes_on {
+            self.end_text();
+        }
+        self.text += word.space;
+        self.drawn += word.space;
+    }
+
+    /// `word`, which is `width` wide here. Returns where it is.
+    fn put(&mut self, word: &Word, width: f32) -> f32 {
+        if !word.goes_on {
+            self.end_text();
+        }
+        // shortcut: a word is where the plain widths put it, less than 1/64 px for each text off from
+        // Chrome, so that no glyph of the pages of M2 moves; use `start + text` for all when boxes
+        // are drawn around words.
+        let x = match word.piece {
+            Piece::Text(_) => self.drawn,
+            _ => self.start + self.text,
+        };
+        self.text += width;
+        self.drawn += width;
+        x
+    }
+}
+
 #[derive(Default)]
 struct Line {
     /// Indices in `Run::words`.
@@ -309,8 +383,7 @@ struct Line {
     /// The band that floats leave: from the left of the content box, and its width.
     left: f32,
     avail: f32,
-    /// How far the words go.
-    width: f32,
+    pen: Pen,
     /// What it takes above and below its baseline.
     above: f32,
     below: f32,
@@ -323,10 +396,10 @@ impl Line {
 
     /// How far to the right `text-align` moves what is on it.
     fn shift(&self, align: TextAlign) -> f32 {
-        let slack = (self.avail - self.width).max(0.0);
+        let slack = (self.avail - self.pen.end()).max(0.0);
         match align {
             TextAlign::Right => slack,
-            TextAlign::Center => slack / 2.0,
+            TextAlign::Center => cut(slack / 2.0),
             TextAlign::Left | TextAlign::Justify => 0.0,
         }
     }
@@ -488,7 +561,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             matches!(first.piece, Piece::Break),
             first.space_before.is_some(),
         );
-        let mut space = if is_break { 0.0 } else { first.space };
+        let mut space = has_space && !is_break;
 
         // A line ends before the inline boxes that start after the space and have something in
         // them. What is before that stays on the line whether the words do or not.
@@ -503,7 +576,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                         && self.run.asides[aside].after_space
                         && self.run.words[i].space_before == Some(self.run.words[i - 1].style);
                     if same_text {
-                        for _ in next..self.after_tight_float(next, space) {
+                        for _ in next..self.after_tight_float(next) {
                             self.meet(next);
                             next += 1;
                         }
@@ -521,7 +594,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         loop {
             let is_empty = self.line.words.is_empty();
             if is_empty {
-                space = 0.0;
+                space = false;
                 while self
                     .run
                     .asides
@@ -556,20 +629,21 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             }
         }
 
+        if space {
+            self.line.pen.space(&self.run.words[words.start]);
+        }
         if same_line && let Some(from) = after_space {
             for out in &mut self.line.outs[from..] {
-                out.2 += space;
+                out.2 = self.line.pen.end();
             }
         }
-        self.line.width += space;
         for i in words {
             while self.run.asides.get(next).is_some_and(|a| a.word == i) {
                 self.meet(next);
                 next += 1;
             }
             let word = &mut self.run.words[i];
-            word.x = self.line.width;
-            self.line.width += word.width;
+            word.x = self.line.pen.put(word, word.width);
             self.line.words.end = i + 1;
         }
         self.line.above = self.line.above.max(above);
@@ -579,17 +653,19 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     }
 
     /// After the first float from the aside `next` on, before the same word, that fits on the line only
-    /// without the `space` at its end. Chrome drops that then and ends the line after the float,
+    /// without the space at its end. Chrome drops that then and ends the line after the float,
     /// with the starts of the inline boxes around it. 0 if there is none.
-    fn after_tight_float(&self, next: usize, space: f32) -> usize {
+    fn after_tight_float(&self, next: usize) -> usize {
         let word = self.run.asides[next].word;
-        let (x, mut avail) = (self.line.width, self.line.avail);
+        let (mut pen, mut avail) = (self.line.pen, self.line.avail);
+        let x = pen.end();
+        pen.space(&self.run.words[word]);
         for (k, a) in self.run.asides.iter().enumerate().skip(next) {
             let What::Out(id) = a.what else { continue };
             if a.word != word || self.tree.get(id).level != Level::Float {
                 break;
             }
-            if !self.fits_beside(id, x + space, avail) {
+            if !self.fits_beside(id, pen.end(), avail) {
                 return if self.fits_beside(id, x, avail) {
                     k + 1
                 } else {
@@ -612,7 +688,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         after_space
             && matches!(what, What::Out(id) if positioned(id))
             && !self.line.words.is_empty()
-            && self.line.width > self.line.avail + FITS
+            && self.line.pen.end() > self.line.avail + FITS
     }
 
     /// What `words` take above and below the baseline, with the inline boxes among them from the
@@ -645,26 +721,27 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Whether `words`, with the floats among them from the aside `next` on, have room after
     /// `space` at the end of the line, `avail` wide.
-    fn fits(&self, words: &Range<usize>, mut next: usize, space: f32, mut avail: f32) -> bool {
-        let mut x = self.line.width;
+    fn fits(&self, words: &Range<usize>, mut next: usize, space: bool, mut avail: f32) -> bool {
+        let mut pen = self.line.pen;
         words.clone().all(|i| {
             while let Some(a) = self.run.asides.get(next).filter(|a| a.word == i) {
                 if let What::Out(id) = a.what
                     && self.tree.get(id).level == Level::Float
                 {
                     let r = self.tree.get(id).dimensions.margin_box();
-                    if r.height > 0.0 && self.fits_beside(id, x, avail) {
+                    if r.height > 0.0 && self.fits_beside(id, pen.end(), avail) {
                         avail -= r.width;
                     }
                 }
                 next += 1;
             }
-            if i == words.start {
+            let word = &self.run.words[i];
+            if i == words.start && space {
                 // A float right after the space does not need that.
-                x += space;
+                pen.space(word);
             }
-            x += self.run.words[i].width;
-            x <= avail + FITS
+            pen.put(word, word.width);
+            pen.end() <= avail + FITS
         })
     }
 
@@ -680,7 +757,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 // The inline box it is in is on this line, too, even if none of its words are.
                 let around = self.inlines.around(self.tree.get(id).style, self.cx);
                 self.include(around);
-                self.line.outs.push((word, id, self.line.width));
+                self.line.outs.push((word, id, self.line.pen.end()));
                 if self.tree.get(id).level == Level::Float {
                     self.meet_float(id);
                 }
@@ -699,7 +776,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     /// Place a float beside the line so far, or have it wait for the end of the line, if it does not
     /// fit there or has to be below an earlier one.
     fn meet_float(&mut self, id: BoxId) {
-        if self.line.words.is_empty() || self.fits_beside(id, self.line.width, self.line.avail) {
+        if self.line.words.is_empty() || self.fits_beside(id, self.line.pen.end(), self.line.avail)
+        {
             self.place_float(id);
             self.set_band();
         } else {
@@ -1018,8 +1096,9 @@ fn edges_around(style: &ComputedStyle, width: f32) -> (Dimensions, f32) {
         let d = edges(style, cb_width);
         d.margin_box().width
     };
-    let part = outside(1.0) - outside(0.0);
-    let cb_width = (width + outside(0.0)) / (1.0 - part).max(0.1);
+    // Of a long one, as each edge is cut.
+    let part = (outside(4096.0) - outside(0.0)) / 4096.0;
+    let cb_width = nearest((width + outside(0.0)) / (1.0 - part).max(0.1));
     (edges(style, cb_width), cb_width)
 }
 
@@ -1038,9 +1117,9 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     }
     let mut run = Run::of(tree, container, cx.doc);
     let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
-    // Those of the words that stay together, of the line so far, of the floats beside each other
-    // since the last `clear`, and the widest such row on the line.
-    let (mut together, mut x) = (0.0f32, 0.0f32);
+    // The words that stay together, the line so far, the floats beside each other since the last
+    // `clear`, and the widest such row on the line.
+    let (mut together, mut line) = (Pen::default(), Pen::default());
     let (mut row, mut beside) = (0.0f32, 0.0f32);
     let (mut min, mut max) = (0.0f32, 0.0f32);
     let mut last_float = Clear::None;
@@ -1068,14 +1147,14 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
                 Float::Right => Clear::Right,
                 _ => Clear::Left,
             };
-            max = max.max(x + beside);
+            max = max.max(line.end() + beside);
         }
         let glued = i < run.words.len() && run.is_glued(i);
         let Some(word) = run.words.get_mut(i) else {
             break;
         };
         if matches!(word.piece, Piece::Break) {
-            (together, x, row, beside) = (0.0, 0.0, 0.0, 0.0);
+            (line, row, beside) = (Pen::default(), 0.0, 0.0);
             (last_float, starts) = (Clear::None, true);
             continue;
         }
@@ -1084,10 +1163,16 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             Piece::Atom(id, _) => outer_widths(tree, id, height, None, cx),
             _ => (word.width, word.width),
         };
-        together = if glued { together + narrow } else { narrow };
-        min = min.max(together);
-        x = if starts { wide } else { x + word.space + wide };
-        max = max.max(x + beside);
+        if !glued {
+            together = Pen::default();
+        }
+        together.put(word, narrow);
+        min = min.max(together.end());
+        if !starts && word.space_before.is_some() {
+            line.space(word);
+        }
+        line.put(word, wide);
+        max = max.max(line.end() + beside);
         starts = false;
     }
     (min, max.max(min))

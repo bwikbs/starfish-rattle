@@ -66,12 +66,12 @@ fn main() {
         DEMO_WIDTH,
         &fonts,
     );
-    write("demo-layout.txt", page.boxes);
+    write("demo-layout-ref.txt", page.boxes);
     write(
         "shape-regular.txt",
         dump_shapes(&regular, &fonts, &page.words),
     );
-    write("demo-display.txt", page.display);
+    write("demo-ref.txt", page.display);
 }
 
 struct PageDump {

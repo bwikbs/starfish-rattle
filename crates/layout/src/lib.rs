@@ -616,7 +616,8 @@ mod tests {
             .unwrap();
         let (doc, t) = build(DEMO, css);
         let tree = layout(&doc, &t, 800.0, &DemoMeasurer);
-        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-3, "{got} != {want}");
+        // Each length is cut to 1/64 px, and three of them add up here.
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 0.05, "{got} != {want}");
         let boxed = |tag: &str| tree.get(tree.box_for(find(&doc, tag)).unwrap());
 
         let h1 = boxed("h1");

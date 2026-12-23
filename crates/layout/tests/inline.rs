@@ -1134,6 +1134,11 @@ fn used_line_height_of_each_kind() {
     assert_eq!(used_line_height(&style, &lm), 24.0);
     style.line_height = LineHeight::Px(7.0);
     assert_eq!(used_line_height(&style, &lm), 7.0);
+    // A length takes the nearest 1/64 px, and a multiple is cut (as measured in Chrome).
+    style.line_height = LineHeight::Px(17.03);
+    assert_eq!(used_line_height(&style, &lm), 1090.0 / 64.0);
+    (style.line_height, style.font_size) = (LineHeight::Number(1.333), 16.0);
+    assert_eq!(used_line_height(&style, &lm), 1364.0 / 64.0);
 }
 
 /// The numbers are those of Chrome.
@@ -1205,4 +1210,61 @@ fn a_first_line_makes_room_for_its_marker() {
             );
         }
     }
+}
+
+/// A char is 9.7890625 px wide, or 626.5 of 1/64 px.
+struct Odd;
+impl TextMeasurer for Odd {
+    fn measure(&self, text: &str, _: &FontQuery) -> f32 {
+        text.chars().count() as f32 * 626.5 / 64.0
+    }
+    fn line_metrics(&self, _: &FontQuery) -> LineMetrics {
+        LineMetrics {
+            ascent: 15.0,
+            descent: 4.0,
+            line_gap: 0.0,
+        }
+    }
+}
+
+/// Each text on a line takes whole 1/64 px, rounded up, with the spaces in it, as in Chrome.
+#[test]
+fn texts_take_whole_64ths() {
+    for (html, want) in [
+        ("a", 627.0),
+        ("a a", 1880.0),
+        ("a a a", 3133.0),
+        ("a <i>a</i>", 1253.0 + 627.0),
+        ("a <i>a</i> a", 1253.0 + 627.0 + 1253.0),
+        ("a<i> </i>a", 3.0 * 627.0),
+        ("a<i> a</i>", 627.0 + 1253.0),
+        // What is between two texts parts them, even if nothing is in it.
+        ("a<i></i>a", 2.0 * 627.0),
+        ("a<b></b>a", 2.0 * 627.0),
+        ("a <b></b>a", 1253.0 + 627.0),
+        ("a<br>a a", 1880.0),
+    ] {
+        let css = "body{margin:0} p{margin:0;float:left} b{float:left}";
+        let (doc, styled) = build(&format!("<p id=p>{html}</p>"), css);
+        let tree = layout(&doc, &styled, 300.0, &Odd);
+        let p = by_id(&tree, &doc, "p");
+        assert_eq!(p.dimensions.content.width * 64.0, want, "{html}");
+        // And it has room for them.
+        let lines = kids(&tree, p)
+            .iter()
+            .filter(|b| b.kind == BoxKind::LineBox)
+            .count();
+        assert_eq!(lines, 1 + html.matches("<br>").count(), "{html}");
+    }
+}
+
+#[test]
+fn boxes_on_a_line_are_on_whole_64ths() {
+    let css =
+        "body,p{margin:0} b{display:inline-block;width:10px} p{width:100px;text-align:center}";
+    let (doc, styled) = build("<p>a<b id=b></b>a <b id=c></b></p>", css);
+    let tree = layout(&doc, &styled, 300.0, &Odd);
+    let [b, c] = ["b", "c"].map(|id| by_id(&tree, &doc, id).dimensions.content.x * 64.0);
+    // The line is 627 + 640 + 1253 + 640 wide, so there is 3240 / 2 before it.
+    assert_eq!([b, c], [1620.0 + 627.0, 1620.0 + 627.0 + 640.0 + 1253.0]);
 }

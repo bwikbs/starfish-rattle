@@ -5,11 +5,43 @@ use starfish_style::{BoxSizing, ComputedStyle, Length};
 
 use crate::dimensions::{Dimensions, EdgeSizes};
 
+/// From here on an `f32` has nothing below 1/64 px, and 64 times it can be too large for one.
+const LARGE: f32 = 131_072.0;
+
+/// `v` in whole 1/64 px, which is how Chrome has all lengths: toward 0. It does so with the lengths
+/// of a style, with parts and halves of a length, and with the other side of an image.
+pub(crate) fn cut(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0).trunc() / 64.0
+    } else {
+        v
+    }
+}
+
+/// As `cut`, but up, as Chrome has the widths of texts.
+pub(crate) fn cut_up(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0).ceil() / 64.0
+    } else {
+        v
+    }
+}
+
+/// As `cut`, but to the nearest, and a half up: places that are found by adding up parts.
+pub(crate) fn nearest(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0 + 0.5).floor() / 64.0
+    } else {
+        v
+    }
+}
+
 /// Resolve a `Length` against `basis`. `Auto` → `None`.
 pub(crate) fn resolve(len: Length, basis: f32) -> Option<f32> {
     match len {
-        Length::Px(v) => Some(v),
-        Length::Percent(p) => Some(p / 100.0 * basis),
+        Length::Px(v) => Some(cut(v)),
+        // In this order: 29 % of 100 px are 29 px.
+        Length::Percent(p) => Some(cut(basis * p / 100.0)),
         Length::Auto => None,
     }
 }
@@ -120,6 +152,48 @@ fn limits(style: &ComputedStyle, lengths: [Length; 3], basis: Option<f32>, pb: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In 1/64 px, as measured in Chrome.
+    #[test]
+    fn lengths_are_cut_to_64ths() {
+        use Length::{Percent, Px};
+        for (length, basis, want) in [
+            (Px(10.009), 0.0, 640.0),
+            (Px(5.99), 0.0, 383.0),
+            (Px(-7.03), 0.0, -449.0),
+            (Px(0.01), 0.0, 0.0),
+            (Percent(33.333), 400.0, 8533.0),
+            (Percent(-3.333), 400.0, -853.0),
+            // Not a bit less, as with `p / 100.0` first.
+            (Percent(13.0), 225.0, 29.25 * 64.0),
+            (Percent(42.0), 75.0, 31.5 * 64.0),
+            (Percent(29.0), 100.0, 29.0 * 64.0),
+        ] {
+            assert_eq!(resolve(length, basis), Some(want / 64.0), "{length:?}");
+        }
+    }
+
+    #[test]
+    fn long_lengths_stay() {
+        for v in [
+            131_072.02,
+            262_143.98,
+            262_144.03,
+            1e9,
+            1e38,
+            f32::MAX,
+            f32::INFINITY,
+        ] {
+            for v in [v, -v] {
+                assert_eq!([cut(v), cut_up(v), nearest(v)], [v; 3]);
+            }
+        }
+        assert!(cut(f32::NAN).is_nan());
+        let some = [1.01, -1.01, 1.0, 0.0078125, -0.0078125].map(|v: f32| v);
+        assert_eq!(some.map(cut), [1.0, -1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(some.map(cut_up), [1.015625, -1.0, 1.0, 0.015625, 0.0]);
+        assert_eq!(some.map(nearest), [1.015625, -1.015625, 1.0, 0.015625, 0.0]);
+    }
 
     #[test]
     fn limits_of_the_content_box() {

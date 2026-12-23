@@ -1,24 +1,26 @@
 # The pages of M2, for ref-golden.sh, gate-m2.sh and chrome-diff.sh (docs/PLAN-M2.md, 6.1 and 6.2).
 # NAME HTML WIDTH FROM CRITERION..
 # FROM is who drew tests/golden/m2/NAME.png: `ref` starfish-rs, which also gives tests/vectors/m2/NAME-display.txt,
+# `cut` the same, but it does not cut lengths to 1/64 px, so its display list is in NAME-ref.txt and NAME-display.txt is
+# ours, which is no more than 1/16 px off, or PX with `cut=PX` (it adds up over the images of a line),
 # or `chrome`, where starfish-rs is wrong. CRITERION.. are options of pngdiff.py, and none means that all pixels are equal.
 # `skip` is a page that the gate leaves out: this port knowingly differs from both (1.2).
-demo docs/examples/demo.html 800 ref
-e2m1 docs/examples/e2m1.html 500 ref --region 39,134,43,138 --region 39,153,43,157 --region 39,172,43,176 --max-channel-delta 48
+demo docs/examples/demo.html 800 cut
+e2m1 docs/examples/e2m1.html 500 cut --region 39,134,43,138 --region 39,153,43,157 --region 39,172,43,176 --max-channel-delta 48
 e2m2 docs/examples/e2m2.html 500 ref
 e2m3 docs/examples/e2m3.html 600 ref
-e2m4 docs/examples/e2m4/index.html 500 ref
+e2m4 docs/examples/e2m4/index.html 500 cut
 e2m5 docs/examples/e2m5.html 600 ref --far 2 --max-far-pixels 480 --max-channel-delta 48
 page tests/fixtures/page.html 400 ref
 overlap tests/fixtures/overlap.html 400 ref
-abs1 tests/fixtures/m2/abs1.html 400 ref
+abs1 tests/fixtures/m2/abs1.html 400 cut
 abs2 tests/fixtures/m2/abs2.html 400 ref
-attrs tests/fixtures/m2/attrs.html 400 ref
+attrs tests/fixtures/m2/attrs.html 400 cut
 bfcfloat tests/fixtures/m2/bfcfloat.html 400 ref
 bgalpha tests/fixtures/m2/bgalpha.html 400 ref --max-channel-delta 3
-bgpx tests/fixtures/m2/bgpx.html 400 ref
+bgpx tests/fixtures/m2/bgpx.html 400 cut
 boxedimg tests/fixtures/m2/boxedimg.html 400 ref
-boxflex tests/fixtures/m2/boxflex.html 400 ref
+boxflex tests/fixtures/m2/boxflex.html 400 cut
 boximg tests/fixtures/m2/boximg.html 400 chrome --region 0,3,11,14 --region 180,43,219,82 --max-channel-delta 2
 boxsize tests/fixtures/m2/boxsize.html 400 ref
 brclear tests/fixtures/m2/brclear.html 400 ref
@@ -27,15 +29,15 @@ deco tests/fixtures/m2/deco.html 400 ref
 emptyinl tests/fixtures/m2/emptyinl.html 400 chrome
 encl tests/fixtures/m2/encl.html 400 ref
 fixed tests/fixtures/m2/fixed.html 400 ref
-flexabs tests/fixtures/m2/flexabs.html 400 ref
+flexabs tests/fixtures/m2/flexabs.html 400 cut
 flexauto tests/fixtures/m2/flexauto.html 400 ref
-flexbase tests/fixtures/m2/flexbase.html 400 ref
-flexbl tests/fixtures/m2/flexbl.html 400 ref
+flexbase tests/fixtures/m2/flexbase.html 400 cut
+flexbl tests/fixtures/m2/flexbl.html 400 cut
 flexcol tests/fixtures/m2/flexcol.html 400 ref
-flexfloat tests/fixtures/m2/flexfloat.html 400 ref
-flexmeas tests/fixtures/m2/flexmeas.html 400 ref
+flexfloat tests/fixtures/m2/flexfloat.html 400 cut
+flexmeas tests/fixtures/m2/flexmeas.html 400 cut
 flexnest tests/fixtures/m2/flexnest.html 400 ref
-flexrev tests/fixtures/m2/flexrev.html 400 ref
+flexrev tests/fixtures/m2/flexrev.html 400 cut
 flexshrink tests/fixtures/m2/flexshrink.html 400 ref
 flexwrap tests/fixtures/m2/flexwrap.html 400 ref
 floatclear tests/fixtures/m2/floatclear.html 400 chrome
@@ -46,8 +48,8 @@ grad tests/fixtures/m2/grad.html 400 ref --max-channel-delta 2
 gradcanvas tests/fixtures/m2/gradcanvas.html 400 ref --max-channel-delta 2
 ib tests/fixtures/m2/ib.html 400 ref
 ibpct tests/fixtures/m2/ibpct.html 400 ref
-images tests/fixtures/m2/images.html 400 ref --region 0,110,399,320 --max-channel-delta 4
-inlfloat tests/fixtures/m2/inlfloat.html 400 ref
+images tests/fixtures/m2/images.html 400 cut=0.2 --region 0,110,399,320 --max-channel-delta 4
+inlfloat tests/fixtures/m2/inlfloat.html 400 cut
 inlrel tests/fixtures/m2/inlrel.html 400 ref skip
 marker tests/fixtures/m2/marker.html 400 ref --region 23,23,27,27 --region 23,42,27,46 --region 23,96,27,100 --region 23,131,27,135 --region 63,150,67,154 --max-channel-delta 48
 misc tests/fixtures/m2/misc.html 400 ref

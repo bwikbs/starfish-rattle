@@ -8,7 +8,7 @@ use crate::block::{Given, layout_fitted};
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, translate};
 use crate::dimensions::{Dimensions, Rect};
 use crate::measure::TextMeasurer;
-use crate::sizes::{edges, height_limits, resolve, resolve_if_known, width_limits};
+use crate::sizes::{cut, edges, height_limits, resolve, resolve_if_known, width_limits};
 
 /// Lay out the `Level::Positioned` boxes, in document order, once the flow is laid out. Until then
 /// the `content` of such a box is `(static x, static y, 0, 0)`. One inside another is met here, too.
@@ -144,15 +144,15 @@ impl Axis {
                 start
                     + match self.auto_margins {
                         // Too wide, it starts at the left edge.
-                        [true, true] if self.is_across => spare.max(0.0) / 2.0,
-                        [true, true] => spare / 2.0,
+                        [true, true] if self.is_across => cut(spare.max(0.0) / 2.0),
+                        [true, true] => cut(spare / 2.0),
                         [true, false] => spare,
                         _ => 0.0,
                     }
             }
             (Some(start), None) => start,
             (None, Some(end)) => self.size - end - outer,
-            (None, None) => self.at - outer * self.align,
+            (None, None) => cut(self.at - outer * self.align),
         }
     }
 }

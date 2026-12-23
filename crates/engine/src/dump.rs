@@ -285,11 +285,23 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_has_the_display_list_of_starfish_rs() {
+    fn the_demo_has_the_display_list_of_its_vector() {
         let vectors = std::fs::read_to_string(VECTORS).unwrap();
         let expected: Vec<&str> = vectors.lines().filter(|l| !l.starts_with('#')).collect();
         let actual = dump_page(DumpStage::Display, &std::fs::read_to_string(DEMO).unwrap());
         assert_eq!(actual.lines().collect::<Vec<&str>>(), expected);
+    }
+
+    /// Chrome has it on one line, too: neither the width nor that of the text is as it is written.
+    #[test]
+    fn a_heading_that_just_fits() {
+        let bold = Some(starfish_font::DEFAULT_BOLD_PATH);
+        let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, bold).unwrap();
+        for (width, lines) in [("144.667px", 1), ("144.6px", 2)] {
+            let html = format!("<!doctype html><h3 style='width:{width}'>The more city</h3>");
+            let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &fonts);
+            assert_eq!(boxes.matches("LineBox").count(), lines, "{width}: {boxes}");
+        }
     }
 
     #[test]
