@@ -281,9 +281,7 @@ impl<'a> Matcher<'a> {
                 }
             }
         }
-        // The first of a name counts, and this keeps their order.
         attrs.sort_by_key(|a| a.0);
-        attrs.dedup_by_key(|a| a.0);
         let has = |name: &str| doc.get_attribute(element, name).is_some();
         let button = || {
             let kind = doc.get_attribute(element, "type").unwrap_or("");
@@ -442,8 +440,6 @@ impl<'a> Matcher<'a> {
 
     /// Goes into the element visited last.
     pub(crate) fn enter(&mut self, marks: Marks, subject: &Subject) {
-        // What is inside asks no more for the sibling before.
-        self.take_previous();
         let disables = subject.tag == "fieldset" && subject.disabled == Some(true);
         self.path.push(Level { marks: Some(marks), disables, disabled: self.disabled, ..Level::default() });
     }

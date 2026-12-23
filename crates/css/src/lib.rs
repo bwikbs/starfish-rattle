@@ -197,7 +197,7 @@ mod tests {
             let a = &compound(css).attrs[0];
             assert_eq!((a.op, a.value.as_str(), a.ignore_case), (op, value, false), "{css}");
         }
-        for bad in ["[]", "[a=]", "[a=5]", "[a~ =b]", "[a!=b]", "[a=b c]", "[a b]", "[a=b i i]", "[a=b", "[=b]", "[a]b"] {
+        for bad in ["[]", "[a=]", "[a=5]", "[a~ =b]", "[a~/**/=b]", "[a!=b]", "[a=b c]", "[a b]", "[a=b i i]", "[a=b", "[=b]", "[a]b"] {
             assert!(!valid(bad), "{bad}");
         }
     }
@@ -381,7 +381,7 @@ mod tests {
     fn pseudo_element_trailing_simple_or_combinator_drops() {
         for bad in [
             "div::before.x", "div::before .x", "div::before > a", "div::before::after", "div::before::before",
-            "::before:hover", "::before[a]", "::before#a", "::before a", ":is(::before)b",
+            "::before:hover", "::before :is(a)", "::before[a]", "::before#a", "::before a", ":is(::before)b",
         ] {
             assert!(!valid(bad), "{bad}");
         }

@@ -1209,10 +1209,10 @@ mod tests {
     ];
 
     /// Pages and sheets of a few names, so that most selectors match somewhere.
-    fn random_page(pick: &mut impl FnMut(usize) -> usize, compounds: &[&str]) -> (String, String) {
+    fn random_page(pick: &mut impl FnMut(usize) -> usize, compounds: &[&str], rules: usize) -> (String, String) {
         let html = (0..30).map(|_| TAGS[pick(TAGS.len())]).collect();
         let mut css = String::new();
-        for i in 0..12 {
+        for i in 0..rules {
             for _ in 0..pick(2) {
                 css.push_str(compounds[pick(compounds.len())]);
                 css.push(',');
@@ -1231,7 +1231,7 @@ mod tests {
         let mut pick = random();
         let mut hits = vec![0; COMPOUNDS.len()];
         for _ in 0..600 {
-            let (html, css) = random_page(&mut pick, &COMPOUNDS);
+            let (html, css) = random_page(&mut pick, &COMPOUNDS, 12);
             let doc = parse(&html);
             let sheet = parse_stylesheet(&css);
             assert_eq!(sheet.rules.len(), 12, "{css}");
@@ -1268,13 +1268,14 @@ mod tests {
     #[test]
     fn sharing_changes_nothing_on_random_pages() {
         let mut pick = random();
-        // How often siblings shared a style, with selectors that look at siblings and without.
+        // How often siblings shared a style, with selectors that look at siblings and without. Few rules, or
+        // most sheets have all kinds that forbid the short way.
         let mut shared = [0, 0];
         for i in 0..3000 {
             let simple = i % 2;
             let compounds: Vec<&str> =
                 COMPOUNDS.iter().filter(|c| simple == 0 || !c.contains(":")).copied().collect();
-            let (html, mut css) = random_page(&mut pick, &compounds);
+            let (html, mut css) = random_page(&mut pick, &compounds, 1 + i / 2 % 6);
             if simple == 1 {
                 css = css.replace(['+', '~'], ">").replace("[title>=", "[title~=");
             }
@@ -1351,6 +1352,21 @@ mod tests {
         assert!(Rc::ptr_eq(styles[3], styles[4]));
         assert!(Rc::ptr_eq(styles[5], styles[6]));
         assert!(!Rc::ptr_eq(styles[4], styles[5]));
+    }
+
+    /// Three elements that only their place tells apart.
+    #[test]
+    fn equal_siblings_in_other_places_do_not_share() {
+        for (selector, want) in [
+            ("b + b", [false, true, true]), ("b ~ b", [false, true, true]), ("b + b + b", [false, false, true]),
+            ("b:nth-child(2)", [false, true, false]), ("b:last-of-type", [false, false, true]),
+            ("head ~ body b", [true, true, true]), ("b:empty", [true, true, true]),
+        ] {
+            let (doc, t) = style("<b></b><b></b><b></b>", &format!("{selector} {{ color: red }}"));
+            let nodes = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("b"));
+            let got: Vec<bool> = nodes.map(|n| t.computed(n).color == red()).collect();
+            assert_eq!(got, want, "{selector}");
+        }
     }
 
     #[test]

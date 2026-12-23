@@ -133,9 +133,9 @@ fn where_zero_specificity_loses() {
 
 #[test]
 fn states_that_never_are() {
-    let html = "<a id=l href=x>x</a><b id=b></b>";
+    let html = "<a id=l href=x>x</a><b id=b href=x></b>";
     check(html, &[
-        ("a:hover, b", "b"), ("a:not(:hover)", "l"), ("b:is(:focus, #b)", "b"), ("a:hover + b", ""), ("a:visited", ""),
+        ("a:hover, b", "b"), ("a:not(:hover)", "l"), ("b:is(:focus, #b)", "b"), ("a:hover + b", ""), ("a:visited", ""), (":link", "l"),
         ("b::before", ""), ("b::selection, b", "b"), ("a:foo, b", ""), (":is(a:foo, b)", "b"), ("body :defined", "l b"),
     ]);
 }
