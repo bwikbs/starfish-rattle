@@ -7,10 +7,10 @@
 use starfish_style::{Clear, Float};
 
 use crate::Cx;
-use crate::block::{Given, box_size};
+use crate::block::{Given, box_size, share_margins};
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, own_context};
-use crate::dimensions::Dimensions;
-use crate::float::{Adjoining, FITS};
+use crate::dimensions::{Dimensions, Rect};
+use crate::float::Adjoining;
 use crate::measure::TextMeasurer;
 
 /// Margins that meet: they count as the largest one plus the most negative.
@@ -54,14 +54,14 @@ pub(crate) struct Leading {
     floated: Adjoining,
 }
 
-/// The margins of the block `id` and what is in it that meet at its top edge, in a containing block
-/// of the given size. `cleared` says whether a box with this `clear` would go below a float outside
-/// of `id` if its top border edge were below these margins of `id`. `floated`: the floats above `id`
-/// that these margins move.
+/// The margins of the block `id` and what is in it that meet at its top edge, in the containing
+/// block `cb`, of which its place across the page and its width count. `cleared` says whether a box
+/// with this `clear` would go below a float outside of `id` if its top border edge were below these
+/// margins of `id`. `floated`: the floats above `id` that these margins move.
 pub(crate) fn leading<M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
-    cb_width: f32,
+    cb: Rect,
     cb_height: Option<f32>,
     cx: &Cx<M>,
     floated: Adjoining,
@@ -70,7 +70,7 @@ pub(crate) fn leading<M: TextMeasurer>(
     leading_at(
         tree,
         id,
-        (cb_width, cb_height),
+        (cb, cb_height),
         cx,
         cleared,
         (Strut::default(), floated),
@@ -84,7 +84,7 @@ pub(crate) fn leading<M: TextMeasurer>(
 fn leading_at<M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
-    cb: (f32, Option<f32>),
+    cb: (Rect, Option<f32>),
     cx: &Cx<M>,
     cleared: &impl Fn(Clear, Strut) -> bool,
     (above, floated): (Strut, Adjoining),
@@ -94,8 +94,8 @@ fn leading_at<M: TextMeasurer>(
         cb_height: cb.1,
         ..Given::default()
     };
-    let size = box_size(tree, id, cb.0, given, cx);
-    let d = size.d;
+    let size = box_size(tree, id, cb.0.width, given, cx);
+    let mut d = size.d;
     let top = Strut::of(d.margin.top);
     let mut lead = Leading {
         margin_top: d.margin.top,
@@ -113,19 +113,21 @@ fn leading_at<M: TextMeasurer>(
     {
         return lead;
     }
-    let inner = (d.content.width, size.heights.size);
-    if inner.0 < cb.0 {
-        // They may not be beside what is in here.
-        lead.floated.width = 0.0;
+    if !size.fills {
+        share_margins(&mut d, size.auto_margins, cb.0.width);
     }
+    d.content.x = cb.0.x + d.margin.left + d.border.left + d.padding.left;
+    let inner = (d.content, size.heights.size);
+    let (left, right) = (d.content.x, d.content.x + d.content.width);
     for c in &tree.get(id).children {
         match tree.get(*c).level {
             Level::Inline if takes_a_line(tree, *c, cx) => return lead,
             Level::Inline | Level::Positioned => continue,
             Level::Float => {
                 let (float, d) = least_size(tree, *c, inner, cx);
+                let width = d.margin_box().width;
                 lead.floated
-                    .add(float != Float::Right, d.margin_box().width);
+                    .add_beside(float != Float::Right, left, right, width);
                 continue;
             }
             Level::Block => {}
@@ -145,18 +147,18 @@ fn leading_at<M: TextMeasurer>(
             return lead;
         }
         // A box that does not fit beside a float goes below it, which parts them, too (as in Chrome).
-        // shortcut: only one float, and only widths that do not depend on content count.
-        if lead.floated.width > 0.0 && own_context(tree, *c, cx.styled) {
-            let width = least_size(tree, *c, inner, cx).1.border_box().width;
-            if width > 0.0 && width + lead.floated.width > inner.0 + FITS {
+        // shortcut: only widths that do not depend on content count, and not the heights of the
+        // floats.
+        if own_context(tree, *c, cx.styled) {
+            let d = least_size(tree, *c, inner, cx).1;
+            let (margins, width) = ([d.margin.left, d.margin.right], d.border_box().width);
+            if width > 0.0 && !lead.floated.has_room(left, right, margins, width) {
                 return lead;
             }
         }
         lead.top = lead.top.join(inside.all);
         lead.all = lead.top;
-        let width = lead.floated.width.max(inside.floated.width);
         lead.floated = inside.floated;
-        lead.floated.width = width;
         if !inside.through {
             return lead;
         }
@@ -174,14 +176,14 @@ fn leading_at<M: TextMeasurer>(
 fn least_size<M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
-    cb: (f32, Option<f32>),
+    cb: (Rect, Option<f32>),
     cx: &Cx<M>,
 ) -> (Float, Dimensions) {
     let given = Given {
         cb_height: cb.1,
         ..Given::default()
     };
-    let size = box_size(tree, id, cb.0, given, cx);
+    let size = box_size(tree, id, cb.0.width, given, cx);
     let mut d = size.d;
     d.content.width = size.least_width();
     (size.float, d)

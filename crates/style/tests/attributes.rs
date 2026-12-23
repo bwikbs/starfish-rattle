@@ -398,3 +398,30 @@ fn ua_lists_in_lists() {
         }
     }
 }
+
+/// Sizes of <small> and <big>, and of the keywords, are those of Chrome.
+#[test]
+fn font_size_keywords() {
+    for (parent, smaller, larger) in [(10.0, 10.0 / 1.2, 12.0), (16.0, 16.0 / 1.2, 19.2), (24.0, 20.0, 28.8)] {
+        let css = format!("p {{ font-size: {parent}px }} i {{ font-size: SMALLER }} b {{ font-size: larger }}");
+        for (tag, want) in [("small", smaller), ("i", smaller), ("big", larger), ("b", larger)] {
+            let size = last(&format!("<p><{tag}>x"), &css, tag).font_size;
+            assert!((size - want).abs() < 0.01, "{tag} in {parent}: {size}");
+        }
+        let twice = last("<p><small><small>x", &css, "small").font_size;
+        assert!((twice - smaller / 1.2).abs() < 0.01, "{twice}");
+        for (word, want) in [
+            ("xx-small", 9.0),
+            ("x-small", 10.0),
+            ("small", 13.0),
+            ("medium", 16.0),
+            ("large", 18.0),
+            ("x-large", 24.0),
+            ("xx-large", 32.0),
+            ("xxx-large", 48.0),
+            ("huge", parent),
+        ] {
+            assert_eq!(last("<p><i>x", &format!("{css} i {{ font-size: inherit; font-size: {word} }}"), "i").font_size, want);
+        }
+    }
+}

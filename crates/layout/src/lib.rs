@@ -17,7 +17,7 @@ mod replaced;
 mod sizes;
 
 use starfish_dom::{Document, NodeKind};
-use starfish_style::StyledTree;
+use starfish_style::{Display, StyledTree};
 
 use absolute::{layout_absolutes, move_relative};
 use block::{Given, layout_block};
@@ -87,7 +87,7 @@ pub(crate) struct Cx<'a, M: TextMeasurer> {
 }
 
 /// Build the box tree and lay it out in the initial containing block, whose top left is `(0, 0)`.
-/// Without a root element the tree is a single box `Anonymous(doc.root())` of size 0.
+/// Without a root element, or one that is shown, the tree is a single box `Anonymous(doc.root())` of size 0.
 pub fn layout<M: TextMeasurer>(
     doc: &Document,
     styled: &StyledTree,
@@ -95,7 +95,8 @@ pub fn layout<M: TextMeasurer>(
     images: &ImageSizes,
     measurer: &M,
 ) -> BoxTree {
-    let Some(root_el) = root_element(doc) else {
+    let shown = |n: &NodeId| styled.get(*n).is_none_or(|s| s.display != Display::None);
+    let Some(root_el) = root_element(doc).filter(shown) else {
         let style = BoxStyleRef::Anonymous(doc.root());
         return BoxTree::with_root(LayoutBox::new(BoxKind::BlockContainer, style));
     };
@@ -650,6 +651,10 @@ mod tests {
         assert_eq!(root.style, BoxStyleRef::Anonymous(doc.root()));
         assert_eq!(root.dimensions, Dimensions::default());
         assert_eq!(tree.page_height(), 0.0);
+        // Nor does one that is not shown have a size.
+        let (doc, t) = build("<p>x", "* { display: none; height: 114px; margin: -82px }");
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        assert_eq!((tree.len(), tree.page_height()), (1, 0.0));
     }
 
     #[test]
