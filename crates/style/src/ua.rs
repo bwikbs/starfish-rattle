@@ -60,6 +60,8 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 center { text-align: -webkit-center }
 b, strong { font-weight: bold }
+q::before { content: open-quote }
+q::after { content: close-quote }
 a:link { color: #0000ee; text-decoration: underline }
 dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
 [hidden], dialog:not([open]) { display: none }

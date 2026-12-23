@@ -5,6 +5,7 @@
 mod cascade;
 mod computed;
 mod effects;
+mod generate;
 mod hints;
 mod matching;
 mod properties;
@@ -14,7 +15,7 @@ mod vars;
 
 use std::rc::Rc;
 
-use starfish_css::{Media, Stylesheet};
+use starfish_css::{Media, PseudoElement, Stylesheet};
 use starfish_dom::Document;
 
 pub use computed::{
@@ -29,6 +30,7 @@ pub use starfish_dom::NodeId;
 pub use vars::CustomProps;
 
 use cascade::{Origin, cascade, place_rules};
+use generate::{Contents, Generated, Item, Texts, generate, has_content};
 use matching::{Matcher, Subject};
 use properties::FontFamilies;
 use values::Units;
@@ -53,19 +55,50 @@ impl StyledTree {
 }
 
 /// Cascades every element against the UA sheet and `author_sheets`, in the given order. `media` is the
-/// viewport. Infallible.
-// `doc` will get the generated content.
+/// viewport. Puts the boxes of `::before` and `::after` into `doc`, as elements of these names. Infallible.
 pub fn style_page(doc: &mut Document, author_sheets: &[Stylesheet], media: &Media) -> StyledTree {
-    cascade_tree(doc, author_sheets, media, true)
+    let (mut tree, made) = cascade_tree(doc, author_sheets, media, true);
+    generate(doc, made, &mut tree.styles);
+    tree
 }
 
 /// [`style_page`] for tests: with the default viewport, and no generated content.
 pub fn style_tree(doc: &Document, author_sheets: &[Stylesheet]) -> StyledTree {
-    cascade_tree(doc, author_sheets, &Media::default(), true)
+    cascade_tree(doc, author_sheets, &Media::default(), true).0
+}
+
+/// The style and the content of a `::before` or `::after`, `None` if it has no box.
+type PseudoBox = Option<(Rc<ComputedStyle>, Rc<Vec<Item>>)>;
+
+/// An element that is not left yet.
+struct Open<'a> {
+    node: NodeId,
+    subject: Subject<'a>,
+    before: PseudoBox,
+    after: PseudoBox,
+    /// It or an element around it has no box.
+    hidden: bool,
+}
+
+/// Adds the text of the box `of` to `made`.
+fn make(made: &mut Vec<Generated>, texts: &mut Texts, doc: &Document, open: &Open, first: bool) {
+    let of = if first { &open.before } else { &open.after };
+    if let Some((style, items)) = of
+        && !open.hidden
+        && has_content(doc, open.node)
+        && let Some(text) = texts.text(items, doc, open.node)
+    {
+        made.push(Generated { of: open.node, first, text, style: Rc::clone(style) });
+    }
 }
 
 /// `share` is whether siblings can share a style, which must make no difference but for time and memory.
-fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, share: bool) -> StyledTree {
+fn cascade_tree(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    media: &Media,
+    share: bool,
+) -> (StyledTree, Vec<Generated>) {
     let ua = ua::ua_stylesheet();
     let mut sheets: Vec<(Origin, &Stylesheet)> = vec![(Origin::UserAgent, &ua)];
     for s in author_sheets {
@@ -80,6 +113,8 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, sha
 
     let (mut families, mut vars) = (FontFamilies::new(), VarCache::default());
     let rules = place_rules(&sheets);
+    let mut contents = Contents::new(&rules, ua.rules.len());
+    let (mut made, mut texts) = (Vec::new(), Texts::default());
     let mut matcher = Matcher::new();
     for (i, placed) in rules.iter().enumerate() {
         for selector in &placed.rule.selectors {
@@ -87,7 +122,7 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, sha
         }
     }
     // The previous element and its ancestors: those that `matcher` has entered.
-    let mut path: Vec<(NodeId, Subject)> = Vec::new();
+    let mut path: Vec<Open> = Vec::new();
 
     // Pre-order, so a parent's style is there before its children need it. A loop, because `Document`
     // itself puts no limit on nesting.
@@ -95,17 +130,18 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, sha
     while let Some(node) = next {
         if doc.tag_name(node).is_some() {
             // The last one left is the previous sibling.
-            let mut left = None;
-            while path.last().is_some_and(|(n, _)| Some(*n) != doc.parent(node)) {
-                left = path.pop();
+            let mut left: Option<Open> = None;
+            while let Some(open) = path.pop_if(|open: &mut Open| Some(open.node) != doc.parent(node)) {
+                make(&mut made, &mut texts, doc, &open, false);
                 matcher.leave();
+                left = Some(open);
             }
             matcher.visit(doc, node);
             let subject = matcher.subject(doc, node);
             let twin = left.filter(|_| share);
             // Nothing but the parent, the subject and the siblings before and after decides which rules
             // match. If no selector asks for siblings, equal subjects need no look at the rules.
-            let equal = twin.as_ref().is_some_and(|(_, s)| *s == subject) && !matcher.tells_siblings_apart();
+            let equal = twin.as_ref().is_some_and(|t| t.subject == subject) && !matcher.tells_siblings_apart();
             let (hits, marks) = match if equal { matcher.take_previous() } else { None } {
                 Some(marks) => (None, marks),
                 None => {
@@ -115,34 +151,62 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], media: &Media, sha
                 }
             };
             // The same rules, own declarations and parent make the same style.
-            let twin = twin.filter(|(_, s)| {
-                hits.is_none() || (subject.declares_like(s) && matcher.previous() == Some(&marks))
+            let twin = twin.filter(|t| {
+                hits.is_none() || (subject.declares_like(&t.subject) && matcher.previous() == Some(&marks))
             });
-            let style = match twin.and_then(|(n, _)| tree.styles[n.index()].clone()) {
+            let same = twin.and_then(|t| Some((tree.styles[t.node.index()].clone()?, t.before, t.after)));
+            let is_root = subject.tag == "html";
+            let (style, before, after) = match same {
                 Some(same) => same,
                 None => {
+                    let hits = hits.unwrap_or_default();
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
                     let own = hints::own_declarations(&subject);
-                    let matched = matcher.matched_rules(&hits.unwrap_or_default());
+                    let matched = matcher.matched_rules(&hits, None);
                     let units = Units::new(parent.font_size, root_font_size, media);
                     let mut style = cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars);
                     // <center> and `align` around a table are not for the text in it (as in Chrome).
                     if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
                         style.text_align = TextAlign::Start;
                     }
-                    Rc::new(style)
+                    let style = Rc::new(style);
+                    let rem = if is_root { style.font_size } else { root_font_size };
+                    // Most pages have rules for `*::before` without `content`, and that must cost little.
+                    let any = matcher.any_pseudo_rule(&hits, |rule: usize| contents.has_rule(rule));
+                    let mut of = |pseudo: PseudoElement| -> PseudoBox {
+                        let matched = matcher.matched_rules(&hits, Some(pseudo));
+                        let winner = contents.winner(&matched)?;
+                        let units = Units::new(style.font_size, rem, media);
+                        let style = cascade(&rules, &matched, &[], &style, units, &mut families, &mut vars);
+                        if style.display == Display::None {
+                            return None;
+                        }
+                        let items = contents.read(winner, style.custom.as_ref(), &mut vars)?;
+                        Some((Rc::new(style), items))
+                    };
+                    let mut boxes = (None, None);
+                    if any {
+                        boxes = (of(PseudoElement::Before), of(PseudoElement::After));
+                    }
+                    (style, boxes.0, boxes.1)
                 }
             };
             matcher.enter(marks, &subject);
-            path.push((node, subject));
-            if doc.tag_name(node) == Some("html") {
+            if is_root {
                 root_font_size = style.font_size;
             }
+            let hidden = style.display == Display::None || path.last().is_some_and(|open| open.hidden);
+            let open = Open { node, subject, before, after, hidden };
+            make(&mut made, &mut texts, doc, &open, true);
+            path.push(open);
             tree.styles[node.index()] = Some(style);
         }
         next = next_in_document(doc, node);
     }
-    tree
+    while let Some(open) = path.pop() {
+        make(&mut made, &mut texts, doc, &open, false);
+    }
+    (tree, made)
 }
 
 /// The node after `node` in document order.
@@ -1293,7 +1357,7 @@ mod tests {
         let mut pick = random();
         // How often siblings shared a style, with selectors that look at siblings and without. Few rules, or
         // most sheets have all kinds that forbid the short way.
-        let mut shared = [0, 0];
+        let (mut shared, mut boxes) = ([0, 0], 0);
         for i in 0..3000 {
             let simple = i % 2;
             let compounds: Vec<&str> =
@@ -1302,9 +1366,18 @@ mod tests {
             if simple == 1 {
                 css = css.replace(['+', '~'], ">").replace("[title>=", "[title~=");
             }
+            for (i, end) in ["::before", "::after", "::before"].iter().enumerate() {
+                let compound = compounds[pick(compounds.len())];
+                css += &format!("{compound}{end} {{ content: '{i}' attr(title) open-quote; width: {i}px }}");
+            }
             let doc = parse(&html);
-            let sheets = || [parse_stylesheet(&css)];
-            let (with, without) = (style_tree(&doc, &sheets()), cascade_tree(&doc, &sheets(), &Media::default(), false));
+            let tree = |share: bool| cascade_tree(&doc, &[parse_stylesheet(&css)], &Media::default(), share);
+            let ((with, made), (without, alone)) = (tree(true), tree(false));
+            let parts = |made: &[Generated]| -> Vec<(NodeId, bool, String, ComputedStyle)> {
+                made.iter().map(|g| (g.of, g.first, g.text.clone(), (*g.style).clone())).collect()
+            };
+            assert_eq!(parts(&made), parts(&alone), "{html} {css}");
+            boxes += made.iter().filter(|g| Rc::strong_count(&g.style) > 1).count();
             for (a, b) in with.styles.iter().zip(&without.styles) {
                 assert_eq!(a.as_deref(), b.as_deref(), "{html} {css}");
             }
@@ -1312,7 +1385,7 @@ mod tests {
             shared[simple] += styles.iter().filter(|s| Rc::strong_count(s) > 1).count();
             assert!(without.styles.iter().flatten().all(|s| Rc::strong_count(s) == 1));
         }
-        assert!(shared[0] > 200 && shared[1] > 4000, "{shared:?}");
+        assert!(shared[0] > 200 && shared[1] > 4000 && boxes > 1000, "{shared:?} {boxes}");
     }
 
     /// The style of the last of two siblings, which another element may keep apart.
