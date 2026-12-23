@@ -68,6 +68,30 @@ pub(crate) fn emit_box(
     }
 }
 
+/// The padding box of `b` on whole pixels, and its corners: what `overflow` cuts to.
+pub(crate) fn padding_shape(b: &LayoutBox, style: &ComputedStyle) -> (Rect, Corners) {
+    inner_shape(b, style, &b.dimensions.border)
+}
+
+/// The content box, as an image has it.
+pub(crate) fn content_corners(b: &LayoutBox, style: &ComputedStyle) -> Corners {
+    let EdgeSizes { top, right, bottom, left } = b.dimensions.padding;
+    let border = &b.dimensions.border;
+    let edges = EdgeSizes {
+        top: border.top + top,
+        right: border.right + right,
+        bottom: border.bottom + bottom,
+        left: border.left + left,
+    };
+    inner_shape(b, style, &edges).1
+}
+
+fn inner_shape(b: &LayoutBox, style: &ComputedStyle, edges: &EdgeSizes) -> (Rect, Corners) {
+    let border_box = b.dimensions.border_box();
+    let outer = snapped(&border_box);
+    inside(&outer, &used_corners(&style.border_radius, &border_box, &outer), edges)
+}
+
 /// One side of a border. Without a style it has no width.
 struct Side {
     width: f32,
