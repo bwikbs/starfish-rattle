@@ -55,7 +55,8 @@ impl<'a> Contents<'a> {
         for placed in rules {
             let mut of_rule = [None, None];
             if placed.rule.selectors.iter().any(|s| s.pseudo.is_some()) {
-                for (i, declaration) in placed.rule.declarations.iter().enumerate().filter(|(_, d)| d.name == "content") {
+                let all = placed.rule.declarations.iter().enumerate();
+                for (i, declaration) in all.filter(|(_, d)| matches!(d.name.as_str(), "content" | "all")) {
                     let declared = if placed.vars[i] {
                         Some(Declared::Var { place: placed.source_order + i, declaration, read: None })
                     } else {
