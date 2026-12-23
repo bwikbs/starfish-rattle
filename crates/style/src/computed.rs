@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 pub use starfish_css::Rgba;
 
+use crate::properties::MEDIUM_FONT;
 use crate::vars::CustomProps;
 
 /// Computed length for box-model sizing/spacing. `em`/`rem` are resolved to
@@ -377,6 +378,9 @@ pub struct ComputedStyle {
 
     // text / font
     pub font_size: f32,
+    pub font_size_kind: FontSizeKind,
+    /// `font-family` is `monospace` and nothing else.
+    pub monospace: bool,
     pub font_weight: FontWeight,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
@@ -424,6 +428,18 @@ const BLACK: Rgba = Rgba {
     b: 0,
     a: 255,
 };
+
+/// Where a font size is from. Text in `monospace` alone is smaller unless the page gives a size in px, so
+/// the size changes with the family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontSizeKind {
+    /// Holds for every family.
+    Absolute,
+    /// A part of a size that is not absolute.
+    Relative,
+    /// The keyword of this index in `FONT_SIZES`.
+    Word(u8),
+}
 
 impl ComputedStyle {
     /// The all-initial style. Doubles as the synthetic parent of the root.
@@ -475,6 +491,8 @@ impl ComputedStyle {
             box_shadow: None,
             opacity: 1.0,
             font_size: 16.0,
+            font_size_kind: FontSizeKind::Word(MEDIUM_FONT),
+            monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
@@ -507,6 +525,8 @@ impl ComputedStyle {
         let mut child = ComputedStyle::initial();
         child.color = self.color;
         child.font_size = self.font_size;
+        child.font_size_kind = self.font_size_kind;
+        child.monospace = self.monospace;
         child.font_weight = self.font_weight;
         child.line_height = self.line_height;
         child.text_align = self.text_align;
@@ -583,6 +603,8 @@ mod tests {
             box_shadow: None,
             opacity: 1.0,
             font_size: 16.0,
+            font_size_kind: FontSizeKind::Word(MEDIUM_FONT),
+            monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,

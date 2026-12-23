@@ -3,14 +3,21 @@
 //! What an element's box paints: its shadow, background and border. And the markers of lists.
 
 use starfish_font::FontDb;
-use starfish_layout::{EdgeSizes, LayoutBox, Rect, marker_symbol};
+use starfish_layout::{BoxTree, EdgeSizes, LayoutBox, Rect, marker_symbol};
 use starfish_style::{ComputedStyle, Length, ListStyleType, Rgba};
 
 use crate::display::{Corners, PaintCmd};
+use crate::font_of;
 use crate::raster::{round_half_up, snapped};
 
-/// `background`: not if it is that of the canvas.
-pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, out: &mut Vec<PaintCmd>) {
+/// `background`: not if it is that of the canvas. `_tree` is for the parts of tables, which look at other boxes.
+pub(crate) fn emit_box(
+    _tree: &BoxTree,
+    b: &LayoutBox,
+    style: &ComputedStyle,
+    background: bool,
+    out: &mut Vec<PaintCmd>,
+) {
     let border_box = b.dimensions.border_box();
     // Whole pixels, so that the sides of the border meet each other and what is inside.
     let outer = snapped(&border_box);
@@ -177,7 +184,7 @@ fn emit_sides(outer: &Rect, sides: &[Side; 4], out: &mut Vec<PaintCmd>) {
 /// A marker that is a shape. `false` for one that is text. No inline element is around a marker, as its
 /// item has a box, so there is no opacity to take from one.
 pub(crate) fn emit_marker(b: &LayoutBox, style: &ComputedStyle, fonts: &FontDb, out: &mut Vec<PaintCmd>) -> bool {
-    let ascent = fonts.line_metrics(style.font_weight.0, style.font_size).ascent;
+    let ascent = fonts.line_metrics(&font_of(style)).ascent;
     let Some((offset, size)) = marker_symbol(style.list_style_type, ascent) else { return false };
     let content = b.dimensions.content;
     let top = (3.0 * (ascent.round() - offset) / 2.0).floor();
@@ -202,7 +209,7 @@ pub(crate) fn emit_marker(b: &LayoutBox, style: &ComputedStyle, fonts: &FontDb, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{fonts, page};
+    use crate::tests::{fonts, page, plain};
     use crate::{ImageStore, build_display_list};
 
     fn list(html: &str, css: &str) -> Vec<PaintCmd> {
@@ -420,7 +427,7 @@ mod tests {
             _ => panic!(),
         };
         let fonts = fonts();
-        let lower = fonts.line_metrics(400, 40.0).ascent - fonts.line_metrics(400, 16.0).ascent;
+        let lower = fonts.line_metrics(&plain(40.0)).ascent - fonts.line_metrics(&plain(16.0)).ascent;
         assert_eq!(disc("b{font-size:40px}"), disc("") + lower);
     }
 }

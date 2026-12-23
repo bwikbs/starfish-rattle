@@ -10,7 +10,8 @@ mod raster;
 
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, FontQuery, LineMetrics, TextMeasurer};
-use starfish_style::StyledTree;
+use starfish_font::{FontSpec, is_mono};
+use starfish_style::{ComputedStyle, StyledTree};
 
 pub use display::{Corners, PaintCmd, build_display_list};
 pub use images::{ImageId, ImageStore};
@@ -28,14 +29,29 @@ impl TextMeasurer for FontMeasurer<'_> {
         // in 150 px, which can save a line.
         let whole = font.size < 10_000.0;
         let size = if whole { (font.size * 64.0).trunc() / 64.0 } else { font.size };
-        self.0.advance_width(text, font.weight.0, size)
+        self.0.advance_width(text, &FontSpec { size, ..spec(font) })
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
-        let m = self.0.line_metrics(font.weight.0, font.size);
-        // shortcut: no x-height until starfish_font has it.
-        LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: 0.0 }
+        let font = spec(font);
+        let m = self.0.line_metrics(&font);
+        LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: self.0.x_height(&font) }
     }
+}
+
+fn spec(font: &FontQuery) -> FontSpec {
+    FontSpec {
+        mono: is_mono(font.family),
+        weight: font.weight.0,
+        italic: font.italic,
+        size: font.size,
+        letter_spacing: font.letter_spacing,
+    }
+}
+
+/// The font that the text of `style` is drawn in. Its size is not cut.
+pub(crate) fn font_of(style: &ComputedStyle) -> FontSpec {
+    FontSpec { size: style.font_size, ..spec(&FontQuery::of(style)) }
 }
 
 /// `build_display_list`, then `rasterize`.
@@ -61,6 +77,11 @@ mod tests {
     pub(crate) fn fonts() -> FontDb {
         let regular = std::fs::read(starfish_font::DEFAULT_REGULAR_PATH).unwrap();
         FontDb::from_bytes(regular, None).unwrap()
+    }
+
+    /// The upright regular face.
+    pub(crate) fn plain(size: f32) -> FontSpec {
+        FontSpec { mono: false, weight: 400, italic: false, size, letter_spacing: 0.0 }
     }
 
     pub(crate) fn page(html: &str, css: &str, width: f32, fonts: &FontDb) -> (Document, StyledTree, BoxTree) {
@@ -106,12 +127,43 @@ mod tests {
         let weight = starfish_style::FontWeight(400);
         let q = FontQuery { family: &family, weight, italic: false, size: 16.0, letter_spacing: 0.0 };
         let mut pen = 0.0;
-        for g in fonts.shape("AVfi", 400, 16.0) {
+        for g in fonts.shape("AVfi", &plain(16.0)) {
             pen += g.x_advance;
         }
         assert_eq!(FontMeasurer(&fonts).measure("AVfi", &q), pen);
-        let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 0.0 };
+        let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 8.75 };
         assert_eq!(FontMeasurer(&fonts).line_metrics(&q), want);
+    }
+
+    /// As measured in Chrome, in 1/64 px, rounded up.
+    #[test]
+    fn widths_in_all_kinds_of_fonts() {
+        let read = |path: &str| std::fs::read(path).unwrap();
+        let bold = read(starfish_font::DEFAULT_BOLD_PATH);
+        let mono_bold = read(starfish_font::DEFAULT_MONO_BOLD_PATH);
+        let fonts = FontDb::from_bytes(read(starfish_font::DEFAULT_REGULAR_PATH), Some(bold)).unwrap();
+        let fonts = fonts.with_mono(read(starfish_font::DEFAULT_MONO_PATH), Some(mono_bold)).unwrap();
+        for (css, text, want) in [
+            ("letter-spacing:3px", "office", 3977.0),
+            ("letter-spacing:-1px", "office", 2441.0),
+            ("letter-spacing:.33px", "office", 2952.0),
+            ("letter-spacing:.05em", "aaaaaaaaaa", 6787.0),
+            ("letter-spacing:-.3px", "aaaaaaaaaa", 6084.0),
+            ("letter-spacing:3px", "a\u{ad}b", 1662.0),
+            ("letter-spacing:1px;font-family:monospace;font-size:16px", "ffi", 2042.0),
+            ("font-style:italic", "jumps", 3115.0),
+            ("font-style:oblique;font-weight:700", "jumps", 3490.0),
+            ("font-family:monospace;font-size:18.72px", "jumps", 3604.0),
+            ("font:italic bold 13.33px monospace", "jumps", 2568.0),
+        ] {
+            let (_, styled, tree) = page(&format!("<p>{text}"), &format!("p{{{css}}}"), 800.0, &fonts);
+            let run = tree.preorder().into_iter().map(|id| tree.get(id)).find(|b| b.text.is_some()).unwrap();
+            let style = styled.get(run.style.node()).unwrap();
+            let width = FontMeasurer(&fonts).measure(text, &FontQuery::of(style));
+            assert_eq!((width * 64.0).ceil(), want, "{css}: {text}");
+            // The pen goes as far, but for the size that is cut.
+            assert!((fonts.advance_width(text, &font_of(style)) - width).abs() < 0.06, "{css}: {text}");
+        }
     }
 
     #[test]
@@ -124,9 +176,9 @@ mod tests {
             FontMeasurer(&fonts).measure("mm", &q)
         };
         for (size, in_64ths) in [(13.3, 851.0), (19.2, 1228.0), (18.73, 1198.0), (18.7, 1196.0)] {
-            assert_eq!(measure(size), fonts.advance_width("mm", 400, in_64ths / 64.0), "{size}");
+            assert_eq!(measure(size), fonts.advance_width("mm", &plain(in_64ths / 64.0)), "{size}");
         }
-        assert_eq!(measure(12_345.677), fonts.advance_width("mm", 400, 12_345.677));
+        assert_eq!(measure(12_345.677), fonts.advance_width("mm", &plain(12_345.677)));
     }
 
     // From starfish-rs crates/paint/src/lib.rs @ 1a56606.

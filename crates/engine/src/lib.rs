@@ -8,6 +8,7 @@ use std::path::Path;
 
 use starfish_css::{Stylesheet, parse_stylesheet};
 use starfish_dom::{Document, NodeKind};
+use starfish_font::FaceError;
 use starfish_layout::{BoxTree, Viewport, layout};
 use starfish_paint::{FontMeasurer, paint};
 use starfish_style::{StyledTree, style_tree};
@@ -21,16 +22,34 @@ pub use starfish_raster::Pixmap;
 /// 20,000² pixels take 1.6 GB, and 7.8 GB while they become a PNG. Without that memory the process aborts.
 pub const MAX_DIMENSION: u32 = 20_000;
 
-/// Reads the font files. Without `bold`, or if it cannot be read, the regular face does for all weights.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FontPaths<'a> {
+    pub regular: &'a str,
+    pub bold: Option<&'a str>,
+    pub mono: Option<&'a str>,
+    /// Not used without `mono`.
+    pub mono_bold: Option<&'a str>,
+    /// Not used yet: for characters that the others lack.
+    pub fallback: Option<&'a str>,
+}
+
+/// Reads the font files. The regular face does for each other file that is not given or cannot be read.
 /// The error is a message for people.
-pub fn load_fonts(regular: &str, bold: Option<&str>) -> Result<FontDb, String> {
-    let regular_data = std::fs::read(regular).map_err(|e| format!("reading font {regular}: {e}"))?;
-    let bold_data = bold.and_then(|path| std::fs::read(path).ok());
-    let files = match (bold, &bold_data) {
-        (Some(bold), Some(_)) => format!("{regular} or {bold}"),
-        _ => regular.to_string(),
+pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String> {
+    let FontPaths { regular, bold, mono, mono_bold, .. } = *paths;
+    let read = |path: Option<&str>| path.and_then(|path| std::fs::read(path).ok());
+    let unusable = |first: &str, second: Option<&str>, e: FaceError| {
+        let second = second.map_or(String::new(), |path| format!(" or {path}"));
+        format!("unusable font {first}{second}: {e:?}")
     };
-    FontDb::from_bytes(regular_data, bold_data).map_err(|e| format!("unusable font {files}: {e:?}"))
+    let data = std::fs::read(regular).map_err(|e| format!("reading font {regular}: {e}"))?;
+    let bold_data = read(bold);
+    let named = bold.filter(|_| bold_data.is_some());
+    let fonts = FontDb::from_bytes(data, bold_data).map_err(|e| unusable(regular, named, e))?;
+    let (Some(mono), Some(data)) = (mono, read(mono)) else { return Ok(fonts) };
+    let bold_data = read(mono_bold);
+    let named = mono_bold.filter(|_| bold_data.is_some());
+    fonts.with_mono(data, bold_data).map_err(|e| unusable(mono, named, e))
 }
 
 /// The text of each `<style>` element, in document order. Each is a sheet of its own, so that an unclosed
@@ -103,7 +122,7 @@ mod tests {
     const WHITE: Option<[u8; 4]> = Some([255; 4]);
 
     fn fonts() -> FontDb {
-        load_fonts(DEFAULT_REGULAR_PATH, None).unwrap()
+        load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap()
     }
 
     fn render_html(html: &str, width: f32) -> Pixmap {
@@ -211,10 +230,17 @@ mod tests {
 
     #[test]
     fn unusable_fonts_are_errors() {
-        let missing = load_fonts("/nonexistent.ttf", None).err().unwrap();
+        let load = |regular, bold, mono, mono_bold| {
+            load_fonts(&FontPaths { regular, bold, mono, mono_bold, fallback: None })
+        };
+        let missing = load("/nonexistent.ttf", None, None, None).err().unwrap();
         assert!(missing.starts_with("reading font /nonexistent.ttf: "), "{missing}");
-        let not_a_font = load_fonts(DEMO, None).err().unwrap();
+        let not_a_font = load(DEMO, None, None, None).err().unwrap();
         assert!(not_a_font.starts_with(&format!("unusable font {DEMO}: ")), "{not_a_font}");
-        assert!(load_fonts(DEFAULT_REGULAR_PATH, Some("/nonexistent.ttf")).is_ok());
+        let nowhere = Some("/nonexistent.ttf");
+        assert!(load(DEFAULT_REGULAR_PATH, nowhere, nowhere, nowhere).is_ok());
+        assert!(load(DEFAULT_REGULAR_PATH, None, Some(DEFAULT_REGULAR_PATH), nowhere).is_ok());
+        let not_a_font = load(DEFAULT_REGULAR_PATH, nowhere, Some(DEMO), nowhere).err().unwrap();
+        assert!(not_a_font.starts_with(&format!("unusable font {DEMO}: ")), "{not_a_font}");
     }
 }

@@ -89,7 +89,7 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
         },
         "bgcolor" => format!("background-color: {}", legacy_color(value)?),
         "text" | "color" => format!("color: {}", legacy_color(value)?),
-        "size" => format!("font-size: {}px", font_size(value)?),
+        "size" => format!("font-size: {}", font_size(value)?),
         // shortcut: `a`, `A`, `i` and `I` are ignored; add them with their values of `ListStyleType`.
         "type" if tag != "ul" && value == "1" => "list-style-type: decimal".to_string(),
         "type" if tag != "ol" => {
@@ -139,10 +139,8 @@ fn integer(value: &str) -> Option<u32> {
     value[..digits(value)].parse().ok()
 }
 
-/// HTML, "rules for parsing a legacy font size", in px: `1` to `7`, or a difference from 3.
-// shortcut: px instead of the words `x-small` to `xxx-large`, which depend on the family in browsers;
-// upgrade when `font-size` knows them.
-fn font_size(value: &str) -> Option<u32> {
+/// HTML, "rules for parsing a legacy font size": `1` to `7`, or a difference from 3.
+fn font_size(value: &str) -> Option<&'static str> {
     let value = value.trim_start_matches(is_space);
     let number = |s: &str| s[..digits(s)].parse::<u32>().ok();
     let size = if let Some(more) = value.strip_prefix('+') {
@@ -152,7 +150,7 @@ fn font_size(value: &str) -> Option<u32> {
     } else {
         number(value)?
     };
-    let sizes = [10, 13, 16, 18, 24, 32, 48];
+    let sizes = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
     Some(sizes[size.clamp(1, 7) as usize - 1])
 }
 
