@@ -224,11 +224,14 @@ fn font_size_and_face() {
 
 #[test]
 fn align_of_blocks() {
+    use TextAlign::{Center, CenterBlocks, Justify, Left, LeftBlocks, Right, RightBlocks};
     for tag in ["div", "p", "h1", "h2", "h3", "h4", "h5", "h6"] {
-        for (value, want) in [
-            ("left", TextAlign::Left), ("Right", TextAlign::Right), (" center ", TextAlign::Center),
-            ("middle", TextAlign::Center), ("justify", TextAlign::Justify),
-        ] {
+        // The blocks in a heading stay where they are.
+        let [left, right, center] =
+            if tag.len() == 2 { [Left, Right, Center] } else { [LeftBlocks, RightBlocks, CenterBlocks] };
+        for (value, want) in
+            [("left", left), ("Right", right), (" center ", center), ("middle", center), ("justify", Justify)]
+        {
             assert_eq!(with(tag, "align", value).text_align, want, "<{tag} align={value:?}>");
         }
         for bad in ["", "top", "inherit", "center;color:red"] {

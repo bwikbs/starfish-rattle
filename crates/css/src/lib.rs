@@ -9,7 +9,9 @@ pub mod tokenizer;
 
 pub use color::parse_color;
 pub use model::{Component, Declaration, Rgba, Rule, Stylesheet, Value};
-pub use selector::{Combinator, Compound, Selector, SelectorPart, Specificity};
+pub use selector::{
+    AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorPart, Specificity,
+};
 
 /// Never fails: it skips at-rules and drops malformed rules and declarations.
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
@@ -56,6 +58,8 @@ mod tests {
                 }
                 SelectorPart::Combinator(Combinator::Descendant) => out.push(' '),
                 SelectorPart::Combinator(Combinator::Child) => out.push_str(" > "),
+                SelectorPart::Combinator(Combinator::Next) => out.push_str(" + "),
+                SelectorPart::Combinator(Combinator::Later) => out.push_str(" ~ "),
             }
         }
         out
@@ -152,23 +156,263 @@ mod tests {
         assert_eq!(spec(&sels[0]), (0, 2, 0));
     }
 
+    fn valid(selector: &str) -> bool {
+        !parse_stylesheet(&format!("{selector} {{ x: 1 }}")).rules.is_empty()
+    }
+
+    fn compound(css: &str) -> Compound {
+        selectors_of(&format!("{css} {{ x: 1 }}")).remove(0).into_compound().expect("no combinator")
+    }
+
+    fn spec_of(css: &str) -> (u32, u32, u32) {
+        spec(&selectors_of(&format!("{css} {{ x: 1 }}"))[0])
+    }
+
+    // `a:hover` and `input[type=text]` were invalid until M2B.
     #[test]
-    fn sel_pseudo_invalid_drops_rule() {
-        let sheet = parse_stylesheet("a:hover { color: red }");
-        assert!(sheet.rules.is_empty());
+    fn sel_unknown_drops_whole_rule() {
+        for bad in [":foo", "[a", "b:not(:foo)", "::foo"] {
+            assert!(!valid(bad) && !valid(&format!("a, {bad}")) && !valid(&format!("{bad}, a")), "{bad}");
+        }
+        assert_eq!(selectors_of("a, b:hover, c[d] { x: 1 }").len(), 3);
+    }
+
+    // --- attribute selectors ---
+
+    #[test]
+    fn attr_exists() {
+        let a = &compound("[data-x]").attrs[0];
+        assert_eq!((a.op, a.value.as_str(), a.ignore_case), (AttrOp::Exists, "", false));
+        assert_eq!(spec_of("[data-x]"), (0, 1, 0));
     }
 
     #[test]
-    fn sel_attr_invalid_drops_rule() {
-        let sheet = parse_stylesheet("input[type=text] { color: red }");
-        assert!(sheet.rules.is_empty());
+    fn attr_operators() {
+        for (css, op, value) in [
+            ("[class~=foo]", AttrOp::Word, "foo"), ("[title|=en]", AttrOp::Dash, "en"),
+            ("[href^=\"https\"]", AttrOp::Prefix, "https"), ("[src$='.png']", AttrOp::Suffix, ".png"),
+            ("[title*=x]", AttrOp::Contains, "x"), ("[ id = text ]", AttrOp::Equals, "text"),
+            ("[id='']", AttrOp::Equals, ""), ("[id=\\31 0]", AttrOp::Equals, "10"),
+        ] {
+            let a = &compound(css).attrs[0];
+            assert_eq!((a.op, a.value.as_str(), a.ignore_case), (op, value, false), "{css}");
+        }
+        for bad in ["[]", "[a=]", "[a=5]", "[a~ =b]", "[a!=b]", "[a=b c]", "[a b]", "[a=b i i]", "[a=b", "[=b]", "[a]b"] {
+            assert!(!valid(bad), "{bad}");
+        }
     }
 
     #[test]
-    fn sel_one_bad_in_list_drops_whole_rule() {
-        // `b:hover` invalid → whole list (and rule) dropped.
-        let sheet = parse_stylesheet("a, b:hover { color: red }");
-        assert!(sheet.rules.is_empty());
+    fn attr_case_insensitive_flag() {
+        for (css, ignore) in [
+            ("[a=b i]", true), ("[a='b'I]", true), ("[a=b s]", false), ("[a=b]", false),
+            // HTML names the attributes whose values have no case.
+            ("[type=text]", true), ("[type=text s]", false), ("[TYPE=text]", true),
+        ] {
+            let a = &compound(css).attrs[0];
+            assert_eq!((a.value.len() > 0, a.ignore_case), (true, ignore), "{css}");
+        }
+    }
+
+    #[test]
+    fn attr_name_lowercased() {
+        assert_eq!(compound("[Data-X]").attrs[0].name, "data-x");
+    }
+
+    #[test]
+    fn namespaces() {
+        assert_eq!(compound("*|A").tag.as_deref(), Some("a"));
+        assert!(compound("*|*").universal);
+        for css in ["[*|a]", "[|a]"] {
+            assert_eq!(compound(css).attrs[0].name, "a", "{css}");
+        }
+        // HTML elements are in a namespace.
+        assert!(matches!(compound("|a").pseudos[..], [Pseudo::Never]));
+        assert_eq!((spec_of("|a"), spec_of("*|*")), ((0, 0, 1), (0, 0, 0)));
+        assert!(!valid("ns|a") && !valid("[ns|a]") && !valid("*|") && !valid("*|.a"));
+    }
+
+    // --- pseudo-classes ---
+
+    #[test]
+    fn pseudo_structural_bare() {
+        for (css, want) in [
+            ("li:first-child", "[Nth { a: 0, b: 1, of_type: false, from_end: false }]"),
+            ("li:last-child", "[Nth { a: 0, b: 1, of_type: false, from_end: true }]"),
+            ("li:first-of-type", "[Nth { a: 0, b: 1, of_type: true, from_end: false }]"),
+            ("li:last-of-type", "[Nth { a: 0, b: 1, of_type: true, from_end: true }]"),
+            ("p:root", "[Root]"), ("p:EMPTY", "[Empty]"), ("a:any-link", "[Link]"), ("a:hover", "[Never]"),
+            ("a:enabled", "[Enabled]"), ("a:disabled", "[Disabled]"), ("a:checked", "[Checked]"),
+        ] {
+            assert_eq!(format!("{:?}", compound(css).pseudos), want, "{css}");
+            assert_eq!(spec_of(css), (0, 1, 1), "{css}");
+        }
+        for css in ["p:only-child", "p:only-of-type"] {
+            assert_eq!((compound(css).pseudos.len(), spec_of(css)), (2, (0, 1, 1)), "{css}");
+        }
+    }
+
+    #[test]
+    fn pseudo_interaction_states_parse() {
+        for name in ["hover", "active", "focus", "focus-visible", "focus-within", "target", "visited", "popover-open"] {
+            assert!(matches!(compound(&format!("a:{name}")).pseudos[..], [Pseudo::Never]), "{name}");
+        }
+        let not = compound("a:not(:hover)");
+        let [Pseudo::Not(list)] = &not.pseudos[..] else { panic!("{not:?}") };
+        assert!(matches!(list[0].pseudos[..], [Pseudo::Never]));
+        assert_eq!(selectors_of("a:hover > b { x: 1 }")[0].parts.len(), 3);
+    }
+
+    #[test]
+    fn pseudo_nth_forms() {
+        for (raw, want) in [
+            ("2", (0, 2)), ("+2", (0, 2)), ("-2", (0, -2)), ("odd", (2, 1)), (" EVEN ", (2, 0)), ("2n", (2, 0)),
+            ("2n+1", (2, 1)), ("2N - 1", (2, -1)), ("-n+3", (-1, 3)), ("n", (1, 0)), ("+n", (1, 0)),
+            ("-n- 3", (-1, -3)), ("0n+0", (0, 0)), ("99999999999", (0, i32::MAX)),
+            ("-99999999999999999999n-99999999999", (i32::MIN, i32::MIN)),
+        ] {
+            for (name, kind) in [
+                ("nth-child", (false, false)), ("nth-last-child", (false, true)),
+                ("nth-of-type", (true, false)), ("nth-last-of-type", (true, true)),
+            ] {
+                let c = compound(&format!("li:{name}({raw})"));
+                let [Pseudo::Nth { a, b, of_type, from_end }] = c.pseudos[..] else { panic!("{raw}: {c:?}") };
+                assert_eq!(((a, b), (of_type, from_end)), (want, kind), "{name}({raw})");
+            }
+        }
+        assert_eq!(spec_of(":nth-child(2n of .a, #b)"), (1, 1, 0));
+    }
+
+    #[test]
+    fn pseudo_nth_bad_drops_rule() {
+        for bad in ["", "foo", "2.5", "+ n", "+ 2", "n+", "n 3", "2n + -1", "2n1", "2 n", "n+3 of", "2n of :foo", "1e3"] {
+            assert!(!valid(&format!("li:nth-child({bad})")), "{bad}");
+        }
+        assert!(!valid(":nth-of-type(1 of a)") && !valid(":nth-child"));
+    }
+
+    #[test]
+    fn pseudo_not_specificity() {
+        for (css, want) in [
+            ("div:not(.x)", (0, 1, 1)), (":not(#id)", (1, 0, 0)), (":not(div)", (0, 0, 1)),
+            (":not(a, .b, #c d)", (1, 0, 1)), (":not(*)", (0, 0, 0)),
+        ] {
+            assert_eq!(spec_of(css), want, "{css}");
+        }
+    }
+
+    #[test]
+    fn pseudo_not_inner() {
+        let c = compound("div:not(.x, [y])");
+        let [Pseudo::Not(list)] = &c.pseudos[..] else { panic!("{c:?}") };
+        assert_eq!((list.len(), &list[0].classes[..]), (2, &["x".to_string()][..]));
+        // Not yet: it matches nothing rather than all.
+        assert!(matches!(compound(":not(a b)").pseudos[..], [Pseudo::Never]));
+        assert!(!valid(":not()") && !valid(":not(a,)") && !valid(":not(> a)") && !valid(":not(::before)"));
+    }
+
+    #[test]
+    fn pseudo_functional_unknown_drops_rule() {
+        for bad in [":nth-col(1)", ":foo(a)", ":hover(a)", ":not", ":is", ":not(a", ":has(:foo)"] {
+            assert!(!valid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pseudo_is_specificity_max() {
+        assert_eq!(spec_of(":is(#a, .b)"), (1, 0, 0));
+        assert_eq!(spec_of("p:is(#a, .b)"), (1, 0, 1));
+        // A selector that is dropped does not count, one that matches nothing does.
+        assert_eq!(spec_of(":is(#a:foo, .b, c d e)"), (0, 1, 0));
+        assert_eq!(spec_of(":is(.b, #c d)"), (1, 0, 1));
+    }
+
+    #[test]
+    fn pseudo_where_zero_specificity() {
+        assert_eq!(spec_of(":where(#a)"), (0, 0, 0));
+        assert_eq!(spec_of("p:where(#a)"), (0, 0, 1));
+    }
+
+    #[test]
+    fn pseudo_has_specificity() {
+        assert_eq!(spec_of("div:has(.x)"), (0, 1, 1));
+        assert_eq!(spec_of("div:has(> #y, a)"), (1, 0, 1));
+    }
+
+    #[test]
+    fn pseudo_is_forgives() {
+        for (css, len) in [
+            (":is()", 0), (":is(:foo)", 0), (":is(a, :foo, , b)", 2), (":where(::before, 5, a)", 1), (":is(:not(a), b)", 2),
+            (":is([a=','], b)", 2),
+        ] {
+            let c = compound(css);
+            let [Pseudo::Is(list)] = &c.pseudos[..] else { panic!("{c:?}") };
+            assert_eq!(list.len(), len, "{css}");
+        }
+        assert!(valid(":-webkit-any(a, b)") && !valid(":-webkit-any(a, :foo)"));
+    }
+
+    // --- pseudo-elements ---
+
+    #[test]
+    fn pseudo_element_before_after() {
+        for (css, want, spec) in [
+            ("div::before", PseudoElement::Before, (0, 0, 2)), ("a::AFTER", PseudoElement::After, (0, 0, 2)),
+            // Older than the second colon.
+            ("div:before", PseudoElement::Before, (0, 0, 2)), ("a:after", PseudoElement::After, (0, 0, 2)),
+            (".x::before", PseudoElement::Before, (0, 1, 1)), ("::before", PseudoElement::Before, (0, 0, 1)),
+            ("a > ::before", PseudoElement::Before, (0, 0, 2)),
+        ] {
+            assert_eq!(selectors_of(&format!("{css} {{ x: 1 }}"))[0].pseudo, Some(want), "{css}");
+            assert_eq!(spec_of(css), spec, "{css}");
+        }
+    }
+
+    #[test]
+    fn pseudo_element_without_a_box_matches_nothing() {
+        for css in ["p::marker", "p:first-line", "p::first-letter", "p::selection", "::slotted(a)", "::-webkit-foo"] {
+            let c = compound(css);
+            assert!(matches!(c.pseudos[..], [Pseudo::Never]), "{css}: {c:?}");
+        }
+        assert!(!valid("p::unknown") && !valid("p::-moz-selection") && !valid("p:selection"));
+    }
+
+    #[test]
+    fn pseudo_element_trailing_simple_or_combinator_drops() {
+        for bad in [
+            "div::before.x", "div::before .x", "div::before > a", "div::before::after", "div::before::before",
+            "::before:hover", "::before[a]", "::before#a", "::before a", ":is(::before)b",
+        ] {
+            assert!(!valid(bad), "{bad}");
+        }
+        assert!(valid("::before::marker") && valid("::selection:window-inactive"));
+    }
+
+    #[test]
+    fn sibling_combinators() {
+        let parts = |css: &str| fmt_selector(&selectors_of(css)[0]);
+        assert_eq!(parts("h1+p~ b{}"), "h1 + p ~ b");
+        assert_eq!(parts("a /**/ + /**/ b > c{}"), "a + b > c");
+        assert_eq!(spec_of("h1 + p ~ b"), (0, 0, 3));
+        for bad in ["+ a", "a +", "a ~ ~ b", "a + > b", "a ~, b"] {
+            assert!(!valid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_of_ids() {
+        for (css, ok) in [("#a", true), ("#-a", true), ("#--", true), ("#\\31", true), ("#1a", false), ("#-1", false), ("#-", false)] {
+            assert_eq!(valid(css), ok, "{css}");
+        }
+    }
+
+    #[test]
+    fn nested_functions_have_a_limit() {
+        let not = |n: usize| format!("{}a{}", ":not(".repeat(n), ")".repeat(n));
+        assert!(valid(&not(8)) && !valid(&not(9)) && !valid(&not(10_000)));
+        // The rest of a list forgives it.
+        let c = compound(&format!(":is(b, {})", not(100_000)));
+        assert!(matches!(&c.pseudos[..], [Pseudo::Is(list)] if list.len() == 1));
     }
 
     // --- §7.3 declarations / values ---
@@ -412,11 +656,11 @@ mod tests {
             body { margin: 0; background: #fff; }
             h1, h2 { color: navy; }
             #main .content p { font-size: 14px; line-height: 1.5; }
-            a:hover { color: red } /* invalid → dropped */
+            a:foo { color: red } /* invalid → dropped */
             @media print { body { color: black } }
         ";
         let sheet = parse_stylesheet(css);
-        // body, (h1,h2), (#main .content p)  → 3 rules; a:hover dropped, @media dropped.
+        // body, (h1,h2), (#main .content p)  → 3 rules; a:foo dropped, @media dropped.
         assert_eq!(sheet.rules.len(), 3);
         assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "body");
         assert_eq!(sheet.rules[1].selectors.len(), 2);

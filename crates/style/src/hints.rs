@@ -16,7 +16,6 @@ use crate::properties::in_range;
 /// style by comparing them.
 pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> Vec<(&'static str, &'a str)> {
     let names: &[&'static str] = match tag {
-        "a" => &["href"],
         "body" => &["bgcolor", "text"],
         "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => &["align"],
         "font" => &["color", "size", "face"],
@@ -27,8 +26,7 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
     let mut out = Vec::new();
     for &name in names {
         if let Some(value) = doc.get_attribute(element, name) {
-            // Where a link goes does not count, so that links next to each other share a style.
-            out.push((name, if name == "href" { "" } else { value }));
+            out.push((name, value));
         }
     }
     out
@@ -40,12 +38,6 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
     let mut hints = Vec::new();
     for &(name, value) in &subject.hints {
         match name {
-            // shortcut: in place of the UA rule `a[href]`; move it to ua.rs with attribute selectors.
-            "href" => out.push(OwnDecls {
-                origin: Origin::UserAgent,
-                specificity: Specificity { a: 0, b: 1, c: 1 },
-                declarations: parse_declarations("color: #0000ee; text-decoration: underline"),
-            }),
             // Read as `font-family` alone, never as part of a list of declarations.
             "face" => hints.push(Declaration {
                 name: "font-family".to_string(),
@@ -81,12 +73,15 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
         "border" => format!("border: {}px solid", integer(value).unwrap_or(0)),
         // shortcut: the other values align the image in its line; add them with `vertical-align`.
         "align" if tag == "img" => format!("float: {}", keyword(value, &["left", "right"])?),
-        // shortcut: only the text, while blocks inside a <div> or <p> align too; needs a value of its own
-        // in `TextAlign`.
-        "align" => match keyword(trim(value), &["left", "right", "center", "middle", "justify"])? {
-            "middle" => "text-align: center".to_string(),
-            word => format!("text-align: {word}"),
-        },
+        "align" => {
+            let word = match keyword(trim(value), &["left", "right", "center", "middle", "justify"])? {
+                "middle" => "center",
+                word => word,
+            };
+            // The blocks inside a <div> or <p> align too, but not those in a heading, as in Chrome.
+            let blocks = matches!(tag, "div" | "p") && word != "justify";
+            format!("text-align: {}{word}", if blocks { "-webkit-" } else { "" })
+        }
         "bgcolor" => format!("background-color: {}", legacy_color(value)?),
         "text" | "color" => format!("color: {}", legacy_color(value)?),
         "size" => format!("font-size: {}px", font_size(value)?),
@@ -192,23 +187,4 @@ fn legacy_color(value: &str) -> Option<String> {
     }
     let [r, g, b] = parts.map(|p| if p.len() == 1 { p[0] } else { p[0] * 16 + p[1] });
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use starfish_dom::{Attr, NodeKind};
-
-    /// No UA rule competes with a link's yet, so only this shows that it is as strong as `a[href]`.
-    #[test]
-    fn a_link_has_the_specificity_of_its_selector() {
-        let mut doc = Document::new();
-        let a = doc.create_element("a");
-        if let NodeKind::Element(e) = &mut doc.node_mut(a).kind {
-            e.attrs.push(Attr { name: "href".to_string(), value: "x".to_string() });
-        }
-        let own = own_declarations(&Subject::new(&doc, a));
-        assert!(own[0].origin == Origin::UserAgent);
-        assert_eq!(own[0].specificity, Specificity { a: 0, b: 1, c: 1 });
-    }
 }
