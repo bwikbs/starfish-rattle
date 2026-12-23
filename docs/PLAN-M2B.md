@@ -176,6 +176,10 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
 - 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
+- `border` 속성의 `outset`·`inset` 색은 검은 글자일 때의 Chrome 색으로 고정한다. 글자색이나 `border-color`가 다른 표에서는 밝은 변과 어두운 변이 다르다.
+- 행이나 묶음의 그라디언트는 셀마다 처음부터 되풀이한다. Chrome은 행 전체에 하나를 칠한다.
+- `<col>`과 `<colgroup>`의 배경은 칠하지 않는다.
+- 셀이 시작하지 않는 열에 있는 `<col min-width>`는 세지 않는다. Chrome은 합쳐진 열의 것을 표의 폭에 더한다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
 
 ## 3. 인터페이스
@@ -566,10 +570,11 @@ pub(crate) struct Inline {
 
 // ---- table.rs ----
 /// 표 격자의 `(min, max)` 폭. `content_widths`가 부른다. 배치하지 않는다.
-/// `height`는 `content_widths`의 것과 같은 뜻이다. `Memo::reads_height`는 표, 묶음, 행, 셀을 지나 전해진다.
-pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, height: Option<f32>, cx: &Cx<M>) -> ContentWidths;
+/// 처음 계획과 달리 `height`가 없다(셀의 폭은 셀 자신의 높이만 본다). `ignores_percent`: 셀이나 flex 아이템 안의 표라서 열의 `%`를 세지 않는다.
+pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, ignores_percent: bool, cx: &Cx<M>) -> ContentWidths;
 /// `layout_flex`와 같은 자리에서 같은 뜻으로 부른다. content x, y, 폭은 정해져 있다.
-pub(crate) fn layout_table<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, limits: Limits, pass: Pass, cx: &Cx<M>) -> Content;
+/// 처음 계획과 달리 `with_captions`를 함께 받는다: flex 컨테이너가 준 높이라 캡션의 높이가 들어 있다.
+pub(crate) fn layout_table<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, (limits, with_captions): (Limits, bool), pass: Pass, cx: &Cx<M>) -> Content;
 // ---- block.rs ----
 // `Given`에 한 필드가 는다. `Default`가 `None`이라 다른 곳은 그대로다.
 //     /// 안의 `%` 높이의 기준(content 상자의 높이). 상자의 높이는 정하지 않는다. 있으면 `limits.size` 대신 자식의 `cb_height`가 된다.
