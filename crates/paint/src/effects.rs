@@ -3,22 +3,33 @@
 //! What an element's box paints: its shadow, background and border. And the markers of lists.
 
 use starfish_font::FontDb;
-use starfish_layout::{BoxTree, EdgeSizes, LayoutBox, Rect, marker_symbol};
+use starfish_layout::{BoxStyleRef, BoxTree, EdgeSizes, LayoutBox, Rect, TablePart, marker_symbol};
 use starfish_style::{ComputedStyle, Length, ListStyleType, Rgba};
 
 use crate::display::{Corners, PaintCmd};
 use crate::font_of;
 use crate::raster::{round_half_up, snapped};
 
-/// `background`: not if it is that of the canvas. `_tree` is for the parts of tables, which look at other boxes.
+/// `background`: not if it is that of the canvas. `tree` is for the parts of tables, which look at other boxes.
 pub(crate) fn emit_box(
-    _tree: &BoxTree,
+    tree: &BoxTree,
     b: &LayoutBox,
     style: &ComputedStyle,
     background: bool,
     out: &mut Vec<PaintCmd>,
 ) {
-    let border_box = b.dimensions.border_box();
+    // An anonymous table in a line has the style of the element around it.
+    if matches!(b.style, BoxStyleRef::Anonymous(_)) {
+        return;
+    }
+    let mut border_box = b.dimensions.border_box();
+    if b.part == Some(TablePart::Table) {
+        // The captions are in the box, but above the border.
+        let captions = b.children.iter().map(|c| tree.get(*c)).filter(|c| c.part == Some(TablePart::Caption));
+        let height: f32 = captions.map(|c| c.dimensions.margin_box().height).sum();
+        border_box.y += height;
+        border_box.height -= height;
+    }
     // Whole pixels, so that the sides of the border meet each other and what is inside.
     let outer = snapped(&border_box);
     let corners = used_corners(&style.border_radius, &border_box, &outer);
@@ -29,6 +40,10 @@ pub(crate) fn emit_box(
     if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
         let offset = (s.offset_x, s.offset_y);
         out.push(PaintCmd::Shadow { rect: outer, corners, color: s.color, blur: s.blur, spread: s.spread, offset });
+    }
+    if matches!(b.part, Some(TablePart::Group | TablePart::Row)) {
+        emit_cells(tree, b, style, out);
+        return;
     }
     if background {
         let color = style.background_color;
@@ -65,6 +80,30 @@ pub(crate) fn emit_box(
         let edges = EdgeSizes { top: width(0), right: width(1), bottom: width(2), left: width(3) };
         let (inner, inner_corners) = inside(&outer, &corners, &edges);
         out.push(PaintCmd::FillRing { outer, outer_corners: corners, inner, inner_corners, color });
+    }
+}
+
+/// The background of a row or a group of rows is only behind its cells (CSS 2.1 §17.5.1).
+// shortcut: each cell has the whole gradient, where CSS has one for all of the row; upgrade with a clip.
+fn emit_cells(tree: &BoxTree, b: &LayoutBox, style: &ComputedStyle, out: &mut Vec<PaintCmd>) {
+    let color = style.background_color;
+    let gradient = style.background_image.as_deref();
+    if color.a == 0 && gradient.is_none() {
+        return;
+    }
+    for c in b.children.iter().map(|c| tree.get(*c)) {
+        if c.part == Some(TablePart::Row) {
+            emit_cells(tree, c, style, out);
+            continue;
+        }
+        let rect = c.dimensions.border_box();
+        if color.a != 0 {
+            out.push(PaintCmd::FillRect { rect, color });
+        }
+        if let Some(gradient) = gradient.filter(|_| rect.width > 0.0 && rect.height > 0.0) {
+            let (rect, corners) = (snapped(&rect), Corners::default());
+            out.push(PaintCmd::Gradient { rect, corners, gradient: gradient.clone() });
+        }
     }
 }
 
@@ -285,6 +324,48 @@ mod tests {
         let [(_, inner, corners)] = shapes(css)[..] else { panic!() };
         assert_eq!(inner, rect(1.0, 35.0, 98.0, 24.0));
         assert_eq!(corners, Corners { x: [29.0, 4.0, 29.0, 0.0], y: [0.0, 0.0, 29.0, 0.0] });
+    }
+
+    /// The rects of the fills with the color `#0000ff`.
+    fn blue(html: &str, css: &str) -> Vec<Rect> {
+        let is_blue = |c: &PaintCmd| match c {
+            PaintCmd::FillRect { rect, color } if (color.r, color.b) == (0, 255) => Some(*rect),
+            _ => None,
+        };
+        let css = format!("table{{border-spacing:4px}} td{{padding:0}} i{{display:block;width:10px;height:9px}} {css}");
+        list(html, &css).iter().filter_map(is_blue).collect()
+    }
+
+    #[test]
+    fn rows_are_painted_behind_their_cells() {
+        let html = "<table><tbody id=g><tr id=r><td rowspan=2><i></i><td><i></i><tr><td><i></i></table>";
+        let (first, second, below) =
+            (rect(4.0, 4.0, 10.0, 22.0), rect(18.0, 4.0, 10.0, 9.0), rect(18.0, 17.0, 10.0, 9.0));
+        assert_eq!(blue(html, "#r{background:blue}"), [first, second]);
+        assert_eq!(blue(html, "#g{background:blue}"), [first, second, below]);
+        // A row has no border of its own if those of the cells do not collapse.
+        assert_eq!(blue(html, "tr,tbody{border:3px solid blue}"), []);
+        let gradients = list(html, "tr{background:linear-gradient(red,blue)}");
+        let count = gradients.iter().filter(|c| matches!(c, PaintCmd::Gradient { .. })).count();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn captions_are_above_the_border_of_the_table() {
+        let html = "<table><caption><i></i></caption><caption><i></i></caption><tr><td><i></i></table>";
+        let css = "table{background:blue} caption{margin:1px 0 2px}";
+        assert_eq!(blue(html, css), [rect(0.0, 24.0, 18.0, 17.0)]);
+    }
+
+    #[test]
+    fn anonymous_parts_paint_nothing() {
+        // Neither that in a line nor those in a block repeat the background around them.
+        let cell = "<u style='display:table-cell'><i></i></u>";
+        let css = "p{margin:0;background:blue}";
+        assert_eq!(blue(&format!("<p>{cell}</p>"), css).len(), 1);
+        assert_eq!(blue(&format!("<p><b>a{cell}</b></p>"), css).len(), 1);
+        let inline = blue(&format!("<p><b style='background:blue'>{cell}</b></p>"), "");
+        assert!(inline.iter().all(|r| r.height != 9.0), "{inline:?}");
     }
 
     #[test]
