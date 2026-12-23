@@ -545,3 +545,81 @@ fn hostile_fonts_and_borders() {
     let s = of(&html, &format!("p {{ font: 12px {} }}", many("a, ") + "b"), "p");
     assert_eq!(s.font_family.len(), 100_001);
 }
+
+/// Sizes that Chrome 159 computes. Each part is the style of a <div> in the one before.
+#[test]
+fn font_size_of_monospace_alone() {
+    let check = |html: &str, want: f32| {
+        let size = of(&format!("{html}<u>"), "", "u").font_size;
+        assert!((size - want).abs() < 1e-3, "{html}: {size} instead of {want}");
+    };
+    const M: &str = "font-family: monospace";
+    const S: &str = "font-family: serif";
+    for (parts, want) in [
+        // What is no size in px fits the family, there and back.
+        (&[M][..], 13.0), (&[M, M], 13.0), (&[M, S], 16.0), (&[M, S, M, S], 16.0),
+        (&["font-size: 1em; font-family: monospace"], 13.0), (&["font-size: 150%", M], 19.5),
+        (&["font-size: 1.5em; font-family: monospace", S], 24.0), (&[M, "font-size: 1.5em"], 19.5),
+        (&["font-size: smaller", M], 10.8333), (&[M, "font-size: larger; font-family: serif"], 19.2),
+        // The keywords have sizes of their own, which a part of them has not.
+        (&["font-size: xx-small", M], 9.0), (&["font-size: x-small", M], 10.0), (&["font-size: small", M], 12.0),
+        (&["font-size: medium", M], 13.0), (&["font-size: large", M], 16.0), (&["font-size: x-large", M], 20.0),
+        (&["font-size: xx-large", M], 26.0), (&["font-size: xxx-large", M], 39.0),
+        (&["font-size: small; font-family: monospace", S], 13.0), (&["font-size: small", "font-size: 1em", M], 10.5625),
+        (&["font-size: small; font-family: monospace", "font-size: 100%", S], 14.7692),
+        (&["font-size: small", "font-size: inherit; font-family: monospace"], 12.0),
+        (&["font-size: 20px", "font-size: initial", M], 13.0), (&["font-size: small", "font-size: unset", M], 12.0),
+        // px, and all that has it in it, stays.
+        (&["font-size: 20px", M], 20.0), (&["font-size: 20px; font-family: monospace", S], 20.0),
+        (&["font-size: 20px", "font-size: 1.5em", M], 30.0), (&["font-size: 20px", "font-size: smaller", M], 16.6667),
+        (&["font-size: 20px", "font-size: medium", M], 13.0), (&["font-size: 20px", "font-size: inherit", M], 20.0),
+        (&["font-size: 12pt", M], 16.0), (&["font-size: 1rem", M], 16.0), (&["font-size: 5vw", M], 40.0),
+        (&["font-size: 0", M], 0.0),
+        // `font`, and the last family wins, wherever the size is.
+        (&["font: 1.5em monospace"], 19.5), (&["font: 1.5em monospace", S], 24.0), (&["font: 20px monospace"], 20.0),
+        (&["font: 2em serif; font-family: monospace"], 26.0), (&["font-family: monospace; font: 1em serif"], 16.0),
+        (&["font-family: monospace; font: inherit"], 16.0), (&[M, "font: inherit"], 13.0), (&[M, "font: initial"], 16.0),
+        (&[M, "font: caption"], 16.0), (&["font: caption", M], 16.0), (&[M, "font: inherit; font-family: serif"], 16.0),
+        (&[M, "font-family: inherit"], 13.0), (&[M, "font-family: initial"], 16.0), (&[M, "font-family: unset"], 13.0),
+        // Not alone, or a name.
+        (&["font-family: MONOSPACE/**/"], 13.0), (&["font-family: 'monospace'"], 16.0),
+        (&["font-family: monospace, monospace"], 16.0), (&["font-family: monospace, serif"], 16.0),
+        (&["font-family: serif, monospace"], 16.0), (&["font-family: ui-monospace"], 16.0),
+        (&["font-family: Menlo, Consolas, monospace"], 16.0), (&["font-family: Courier"], 16.0),
+    ] {
+        check(&parts.iter().map(|css| format!("<div style=\"{css}\">")).collect::<String>(), want);
+    }
+    for (html, want) in [
+        ("<code>", 13.0), ("<pre>", 13.0), ("<h1><code>", 26.0), ("<code><h2>", 19.5), ("<small><code>", 10.8333),
+        ("<div style='font-size: 20px'><code>", 20.0), ("<pre><code style='font-size: 85%'>", 11.05),
+        ("<font size=1><code>", 10.0), ("<font size=2><code>", 12.0), ("<font size=3 face=monospace>", 13.0),
+        ("<font size=4 face=monospace>", 16.0), ("<code><font size=5>", 20.0), ("<font size=6><code>", 26.0),
+        ("<font size=7><code>", 39.0), ("<font size=2>", 13.0),
+    ] {
+        check(html, want);
+    }
+}
+
+#[test]
+fn em_is_that_of_the_fitted_font_size() {
+    let s = p("p { width: 2em; line-height: 2em; font: italic 1em/2em monospace; text-indent: 1em }");
+    assert_eq!((s.width, s.line_height, s.text_indent), (Length::Px(26.0), LineHeight::Px(26.0), Length::Px(13.0)));
+    // The root's own is what `rem` is.
+    let s = of("<html style='font-family: monospace'><p style='font: 2rem serif'>x", "", "p");
+    assert_eq!(s.font_size, 26.0);
+    // Growing to and fro has an end.
+    let html = "<code><div style='font: 9e9% serif'>".repeat(100);
+    assert!(of(&format!("{html}<u>"), "", "u").font_size <= 1e9);
+}
+
+/// Siblings with equal attributes share a style, whatever the parent's family is.
+#[test]
+fn shared_styles_have_the_size_of_their_parent() {
+    let (doc, t) = style("<code><b>x</b><b>x</b></code><p><b>x</b><b>x</b></p>", "");
+    let sizes: Vec<f32> = (0..doc.len())
+        .map(NodeId::from_index)
+        .filter(|n| doc.tag_name(*n) == Some("b"))
+        .map(|n| t.computed(n).font_size)
+        .collect();
+    assert_eq!(sizes, [13.0, 13.0, 16.0, 16.0]);
+}

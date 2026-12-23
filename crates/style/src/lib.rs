@@ -19,7 +19,7 @@ use starfish_dom::Document;
 
 pub use computed::{
     AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Decoration, Display,
-    FlexDirection, FlexWrap, Float, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
+    FlexDirection, FlexWrap, Float, FontSizeKind, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
@@ -846,6 +846,7 @@ mod tests {
         want.color = green();
         want.border_color = [green(); 4]; // currentColor
         want.font_size = 20.0;
+        want.font_size_kind = FontSizeKind::Absolute;
         want.font_weight = FontWeight(700);
         want.line_height = LineHeight::Number(2.0);
         want.text_align = TextAlign::Center;

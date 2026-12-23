@@ -322,7 +322,7 @@ fn wide_keywords() {
         ("border-right-width", "9px", "medium", false), ("border-bottom-width", "9px", "medium", false),
         ("border-left-width", "9px", "medium", false), ("color", "#010203", "black", true),
         ("background", "blue", "transparent", false), ("background-color", "blue", "transparent", false),
-        ("font-size", "20px", "16px", true), ("font-weight", "300", "400", true),
+        ("font-size", "20px", "medium", true), ("font-weight", "300", "400", true),
         ("text-align", "right", "left", true), ("text-decoration", "overline", "none", false),
         ("text-decoration-line", "overline", "none", false), ("list-style", "square", "disc", true),
         ("list-style-type", "square", "disc", true),
@@ -349,7 +349,9 @@ fn ua_margins() {
     for tag in ["blockquote", "figure"] {
         assert_eq!(margins(&plain(tag)), [em, Length::Px(40.0), em, Length::Px(40.0)], "{tag}");
     }
-    for tag in ["dl", "pre", "listing", "xmp", "plaintext"] {
+    // `monospace` alone is 13px.
+    let small = Length::Px(13.0);
+    for (tag, em) in [("dl", em), ("pre", small), ("listing", small), ("xmp", small), ("plaintext", small)] {
         assert_eq!(margins(&last(&format!("<{tag}>"), "", tag)), [em, zero, em, zero], "{tag}");
     }
     assert_eq!(margins(&plain("dd")), [zero, zero, zero, Length::Px(40.0)]);

@@ -5,12 +5,13 @@
 //! The display list: what to paint, from back to front.
 
 use starfish_dom::{Document, NodeId};
-use starfish_font::FontDb;
+use starfish_font::{FontDb, FontSpec};
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
-use starfish_style::{ComputedStyle, Display, FontWeight, LinearGradient, Rgba, StyledTree};
+use starfish_style::{ComputedStyle, Display, LinearGradient, Rgba, StyledTree};
 
 use crate::decoration::{Decorations, OVER_TEXT, UNDER_TEXT};
 use crate::effects::{emit_box, emit_marker};
+use crate::font_of;
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
 
@@ -36,7 +37,7 @@ pub enum PaintCmd {
     /// A background or one side of a border.
     FillRect { rect: Rect, color: Rgba },
     /// `origin` is the top left of the content area. The baseline is at `origin.1 + ascent`.
-    GlyphRun { origin: (f32, f32), text: String, font_size: f32, weight: FontWeight, color: Rgba, ascent: f32 },
+    GlyphRun { origin: (f32, f32), text: String, font: FontSpec, color: Rgba, ascent: f32 },
     /// Not for square corners: those take `FillRect`.
     FillRound { rect: Rect, corners: Corners, color: Rgba },
     /// `outer` without `inner`: a round border, or the marker `circle`. An empty `inner` is no hole.
@@ -82,7 +83,7 @@ pub fn build_display_list(
                 }
             }
             if let Some(style) = own_style(b, styled) {
-                emit_box(b, style, source != Some(b.style.node()), &mut out);
+                emit_box(tree, b, style, source != Some(b.style.node()), &mut out);
             } else if let Some(style) = styled.get(b.style.node()) {
                 match b.kind {
                     BoxKind::TextRun => {
@@ -145,13 +146,13 @@ fn emit_text(b: &LayoutBox, style: &ComputedStyle, opacity: f32, fonts: &FontDb,
         return;
     }
     let content = b.dimensions.content;
+    let font = font_of(style);
     out.push(PaintCmd::GlyphRun {
         origin: (content.x, content.y),
         text: text.to_string(),
-        font_size: style.font_size,
-        weight: style.font_weight,
+        font,
         color: faded(style.color, opacity),
-        ascent: fonts.line_metrics(style.font_weight.0, style.font_size).ascent,
+        ascent: fonts.line_metrics(&font).ascent,
     });
 }
 
@@ -162,7 +163,7 @@ pub(crate) fn faded(color: Rgba, opacity: f32) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{fonts, page};
+    use crate::tests::{fonts, page, plain};
 
     const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
     const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
@@ -238,16 +239,24 @@ mod tests {
             "<html><body><p>hi</p></body></html>",
             "body{margin:0} p{margin:0;color:#0000ff;font-size:20px}",
         );
-        let ascent = fonts().line_metrics(400, 20.0).ascent;
+        let ascent = fonts().line_metrics(&plain(20.0)).ascent;
         let run = PaintCmd::GlyphRun {
             origin: (0.0, 0.0),
             text: "hi".to_string(),
-            font_size: 20.0,
-            weight: FontWeight(400),
+            font: plain(20.0),
             color: BLUE,
             ascent,
         };
         assert_eq!(cmds, [run]);
+    }
+
+    #[test]
+    fn a_run_has_the_font_of_its_element() {
+        let cmds = list("<code>a</code>", "code{font:italic bold 18.725px Foo,Consolas;letter-spacing:2px}");
+        let [PaintCmd::GlyphRun { font, .. }] = &cmds[..] else { panic!("{cmds:?}") };
+        // The size is not cut, as that of what is measured.
+        let want = FontSpec { mono: true, weight: 700, italic: true, size: 18.725, letter_spacing: 2.0 };
+        assert_eq!(*font, want);
     }
 
     #[test]
