@@ -3,10 +3,10 @@
 // The shadows and the places of gradient stops are from raster.rs and gradient.rs @ 8866dd1.
 //! Draws a display list onto a white page.
 
-use starfish_font::{FontDb, ShapedGlyph};
+use starfish_font::{FontDb, FontSpec, ShapedGlyph};
 use starfish_layout::Rect;
 use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
-use starfish_style::{FontWeight, GradientLine, GradientStop, Length, LinearGradient, Rgba};
+use starfish_style::{GradientLine, GradientStop, Length, LinearGradient, Rgba};
 
 use crate::display::{Corners, PaintCmd};
 use crate::images::ImageStore;
@@ -134,12 +134,12 @@ fn cost(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb, images: &ImageStore) -> 
     };
     let for_pixel = match cmd {
         PaintCmd::FillRect { color, .. } if color.a == 255 => return 0,
-        PaintCmd::GlyphRun { font_size, .. } if *font_size < 256.0 => return 0,
+        PaintCmd::GlyphRun { font, .. } if font.size < 256.0 => return 0,
         PaintCmd::PushLayer { .. } | PaintCmd::PopLayer => return 0,
         PaintCmd::FillRect { .. } => 2,
-        PaintCmd::GlyphRun { font_size, .. } => {
+        PaintCmd::GlyphRun { font, .. } => {
             // A letter that shows takes the time of all of it.
-            around = font_size.min(4096.0) as i32;
+            around = font.size.min(4096.0) as i32;
             2
         }
         PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } => 4,
@@ -274,10 +274,10 @@ fn cmd_area(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb) -> Option<[i32; 4]> 
         PaintCmd::Shadow { rect, blur, spread, offset, .. } => {
             of_rect(&moved(rect, *offset), spread + blur.clamp(0.0, 256.0) * 1.5 + 3.0)
         }
-        PaintCmd::GlyphRun { origin, text, font_size, weight, ascent, .. } => {
+        PaintCmd::GlyphRun { origin, text, font, ascent, .. } => {
             let mut area = None;
-            place_glyphs(*origin, text, *font_size, *weight, *ascent, fonts, |g, (x, y)| {
-                if let Some([left, bottom, right, top]) = fonts.glyph_box(g.face, g.glyph_id, *font_size) {
+            place_glyphs(*origin, text, font, *ascent, fonts, |g, (x, y)| {
+                if let Some([left, bottom, right, top]) = fonts.glyph_box(g.face, font.italic, g.glyph_id, font.size) {
                     // Rounding to whole pixels moves a mask by less than 3.
                     area = join(area, pixels(x + left - 2.0, y - top - 2.0, x + right + 2.0, y - bottom + 2.0));
                 }
@@ -350,13 +350,13 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, i
                 pixmap.fill_rect(rect.x, rect.y, rect.width, rect.height, rgba8(*color));
             }
         }
-        PaintCmd::GlyphRun { origin, text, font_size, weight, color, ascent } => {
-            place_glyphs(*origin, text, *font_size, *weight, *ascent, fonts, |g, at| {
+        PaintCmd::GlyphRun { origin, text, font, color, ascent } => {
+            place_glyphs(*origin, text, font, *ascent, fonts, |g, at| {
                 let seen = fonts
-                    .glyph_box(g.face, g.glyph_id, *font_size)
+                    .glyph_box(g.face, font.italic, g.glyph_id, font.size)
                     .is_some_and(|b| !is_off_page(b, at, page.0, page.1));
                 if seen {
-                    let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, *font_size);
+                    let bmp = fonts.rasterize_indexed_glyph(g.face, font.italic, g.glyph_id, font.size);
                     let gx = round_half_up(at.0 + bmp.left as f32) as i32;
                     let gy = round_half_up(at.1 - bmp.top as f32) as i32;
                     pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
@@ -392,15 +392,14 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, page: (u32, u32), fonts: &FontDb, i
 fn place_glyphs(
     origin: (f32, f32),
     text: &str,
-    font_size: f32,
-    weight: FontWeight,
+    font: &FontSpec,
     ascent: f32,
     fonts: &FontDb,
     mut f: impl FnMut(&ShapedGlyph, (f32, f32)),
 ) {
     let baseline = origin.1 + ascent;
     let mut pen_x = origin.0;
-    for g in fonts.shape(text, weight.0, font_size) {
+    for g in fonts.shape(text, font) {
         // `y_offset` points up and the page's y points down.
         f(&g, (pen_x + g.x_offset, baseline - g.y_offset));
         pen_x += g.x_advance;
@@ -602,7 +601,7 @@ fn rgba8(c: Rgba) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::fonts;
+    use crate::tests::{fonts, plain};
 
     const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
     const WHITE: Option<[u8; 4]> = Some([255; 4]);
@@ -611,8 +610,7 @@ mod tests {
         PaintCmd::GlyphRun {
             origin: (x, 2.0),
             text: text.to_string(),
-            font_size: 16.0,
-            weight: FontWeight(400),
+            font: plain(16.0),
             color: RED,
             ascent: 15.0,
         }
@@ -645,8 +643,8 @@ mod tests {
         let fonts = fonts();
         // The stem of "l" is the only ink, so its place is that of the second glyph's mask.
         let pm = rasterize(&[run(" l", 3.0)], 30, 24, &fonts, &ImageStore::new());
-        let glyphs = fonts.shape(" l", 400, 16.0);
-        let l = fonts.rasterize_indexed_glyph(glyphs[1].face, glyphs[1].glyph_id, 16.0);
+        let glyphs = fonts.shape(" l", &plain(16.0));
+        let l = fonts.rasterize_indexed_glyph(glyphs[1].face, false, glyphs[1].glyph_id, 16.0);
         let left = (3.0 + glyphs[0].x_advance + l.left as f32).round() as u32;
         let top = (17.0 - l.top as f32).round() as u32;
         for y in 0..24 {
@@ -661,10 +659,11 @@ mod tests {
     #[test]
     fn only_glyphs_off_the_page_are_left_out() {
         let fonts = fonts();
-        for (text, size) in [("g", 16.0), ("\u{c9}", 40.0), ("/", 7.3)] {
-            let g = fonts.shape(text, 400, size)[0];
-            let b = fonts.glyph_box(g.face, g.glyph_id, size).unwrap();
-            let bmp = fonts.rasterize_indexed_glyph(g.face, g.glyph_id, size);
+        let cases = [("g", 16.0, false), ("\u{c9}", 40.0, false), ("/", 7.3, false), ("/", 40.0, true)];
+        for (text, size, italic) in cases {
+            let g = fonts.shape(text, &plain(size))[0];
+            let b = fonts.glyph_box(g.face, italic, g.glyph_id, size).unwrap();
+            let bmp = fonts.rasterize_indexed_glyph(g.face, italic, g.glyph_id, size);
             for step in -300..400 {
                 let at = step as f32 * 0.3;
                 for pen in [(at, 20.0), (5.0, at)] {
@@ -681,6 +680,28 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(!is_off_page([0.0, 0.0, 9.0, 9.0], (bad, 5.0), 30, 24));
         }
+    }
+
+    #[test]
+    fn a_slanted_letter_is_drawn_past_its_advance() {
+        let fonts = fonts();
+        let italic = |x: f32| PaintCmd::GlyphRun {
+            origin: (x, 0.0),
+            text: "l".to_string(),
+            font: FontSpec { italic: true, letter_spacing: -4.0, ..plain(40.0) },
+            color: RED,
+            ascent: 38.0,
+        };
+        // The columns with ink in the topmost row of the letter, which goes from 30.4 px up to 0.
+        let ink = |x: f32| {
+            let pm = rasterize(&[italic(x)], 40, 50, &fonts, &ImageStore::new());
+            (0..40).filter(|&x| pm.pixel(x, 9) != WHITE).collect::<Vec<u32>>()
+        };
+        // The advance is 11.1 - 4.
+        assert_eq!(ink(0.0), [10, 11, 12, 13, 14]);
+        // Off the page but for its foot, then but for its top.
+        assert_eq!(ink(30.0), []);
+        assert_eq!(ink(-12.0), [0, 1, 2]);
     }
 
     #[test]
@@ -1157,8 +1178,8 @@ mod tests {
         let cost = |cmd: &PaintCmd| cost(cmd, page, &fonts(), &images);
         assert_eq!([cost(&fill(around, RED)), cost(&run("Hi", 3.0))], [0, 0]);
         let mut huge = run("Hi", 3.0);
-        if let PaintCmd::GlyphRun { font_size, .. } = &mut huge {
-            *font_size = 300.0;
+        if let PaintCmd::GlyphRun { font, .. } = &mut huge {
+            font.size = 300.0;
         }
         // Two letters of some 200 x 220 px, though few of these are on the page.
         assert!(cost(&huge) > 100_000, "{}", cost(&huge));

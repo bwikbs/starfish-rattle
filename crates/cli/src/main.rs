@@ -6,8 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use starfish_engine::{DumpStage, MAX_DIMENSION, dump, encode_png, load_fonts, render};
-use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_REGULAR_PATH};
+use starfish_engine::{DumpStage, FontPaths, MAX_DIMENSION, dump, encode_png, load_fonts, render};
+use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_MONO_BOLD_PATH, DEFAULT_MONO_PATH, DEFAULT_REGULAR_PATH};
 
 fn main() -> ExitCode {
     exit_code(text(std::env::args_os().skip(1).collect()).and_then(run))
@@ -82,7 +82,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
         // `load_fonts` does without a bold face, which is wrong for one that was asked for.
         std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?;
     }
-    let fonts = load_fonts(&font, Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)))?;
+    let fonts = load_fonts(&FontPaths {
+        regular: &font,
+        bold: Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)),
+        mono: Some(DEFAULT_MONO_PATH),
+        mono_bold: Some(DEFAULT_MONO_BOLD_PATH),
+        fallback: None,
+    })?;
 
     let base = Path::new(&input).parent();
     if let Some(stage) = stage {
