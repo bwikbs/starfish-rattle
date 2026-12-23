@@ -284,8 +284,9 @@ pub enum VerticalAlign {
 }
 
 /// `Hidden` is all that is not `visible`, in either axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Overflow {
+    #[default]
     Visible,
     Hidden,
 }

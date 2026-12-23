@@ -4,7 +4,7 @@
 
 use starfish_font::FontDb;
 use starfish_layout::{EdgeSizes, LayoutBox, Rect, marker_symbol};
-use starfish_style::{BorderStyle, ComputedStyle, Length, ListStyleType, Rgba};
+use starfish_style::{ComputedStyle, Length, ListStyleType, Rgba};
 
 use crate::display::{Corners, PaintCmd};
 use crate::raster::{round_half_up, snapped};
@@ -16,6 +16,9 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
     let outer = snapped(&border_box);
     let corners = used_corners(&style.border_radius, &border_box, &outer);
     let edges = b.dimensions.border;
+    let widths = [edges.top, edges.right, edges.bottom, edges.left];
+    // shortcut: a round border has one color, that of its widest side; CSS joins the sides on diagonals.
+    let ring = (1..4).fold(0, |widest, i| if widths[i] > widths[widest] { i } else { widest });
     let (inner, inner_corners) = inside(&outer, &corners, &edges);
 
     if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
@@ -28,7 +31,7 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
             out.push(PaintCmd::FillRect { rect: border_box, color });
         } else if color.a != 0 {
             // Under an opaque border it would show along the outer edge.
-            let is_covered = style.border_color[0].a == 255;
+            let is_covered = style.border_color[ring].a == 255;
             let (rect, corners) = if is_covered { (inner, inner_corners) } else { (outer, corners) };
             out.push(PaintCmd::FillRound { rect, corners, color });
         }
@@ -39,14 +42,10 @@ pub(crate) fn emit_box(b: &LayoutBox, style: &ComputedStyle, background: bool, o
         }
     }
 
-    let color = style.border_color[0];
-    let is_wide = [edges.top, edges.right, edges.bottom, edges.left].iter().any(|w| *w > 0.0);
-    if style.border_style[0] != BorderStyle::Solid || color.a == 0 || !is_wide {
-        return;
-    }
     if corners.is_square() {
-        emit_sides(&outer, &edges, color, out);
-    } else {
+        emit_sides(&outer, &edges, &style.border_color, out);
+    } else if widths[ring] > 0.0 && style.border_color[ring].a != 0 {
+        let color = style.border_color[ring];
         out.push(PaintCmd::FillRing { outer, outer_corners: corners, inner, inner_corners, color });
     }
 }
@@ -83,18 +82,19 @@ fn inside(outer: &Rect, corners: &Corners, edges: &EdgeSizes) -> (Rect, Corners)
     (rect, Corners { x: less(&corners.x, &across), y: less(&corners.y, &down) })
 }
 
-/// The border of a square box.
-fn emit_sides(outer: &Rect, edges: &EdgeSizes, color: Rgba, out: &mut Vec<PaintCmd>) {
+/// The border of a square box, with `colors` from the top on. A side without a style has no width.
+// shortcut: the corners belong to the top and the bottom, where CSS joins the sides on diagonals.
+fn emit_sides(outer: &Rect, edges: &EdgeSizes, colors: &[Rgba; 4], out: &mut Vec<PaintCmd>) {
     let Rect { x, y, width, height } = *outer;
     let (right, bottom, side) = (x + width, y + height, height - edges.top - edges.bottom);
     let sides = [
-        (edges.top, Rect { x, y, width, height: edges.top }),
-        (edges.bottom, Rect { x, y: bottom - edges.bottom, width, height: edges.bottom }),
-        (edges.left, Rect { x, y: y + edges.top, width: edges.left, height: side }),
-        (edges.right, Rect { x: right - edges.right, y: y + edges.top, width: edges.right, height: side }),
+        (edges.top, colors[0], Rect { x, y, width, height: edges.top }),
+        (edges.bottom, colors[2], Rect { x, y: bottom - edges.bottom, width, height: edges.bottom }),
+        (edges.left, colors[3], Rect { x, y: y + edges.top, width: edges.left, height: side }),
+        (edges.right, colors[1], Rect { x: right - edges.right, y: y + edges.top, width: edges.right, height: side }),
     ];
-    for (side_width, rect) in sides {
-        if side_width > 0.0 {
+    for (side_width, color, rect) in sides {
+        if side_width > 0.0 && color.a != 0 {
             out.push(PaintCmd::FillRect { rect, color });
         }
     }
@@ -204,6 +204,53 @@ mod tests {
         let [(_, inner, corners)] = shapes(css)[..] else { panic!() };
         assert_eq!(inner, rect(1.0, 35.0, 98.0, 24.0));
         assert_eq!(corners, Corners { x: [29.0, 4.0, 29.0, 0.0], y: [0.0, 0.0, 29.0, 0.0] });
+    }
+
+    #[test]
+    fn each_side_has_its_color() {
+        let (red, green, blue, black) = (0xff0000, 0x008000, 0x0000ff, 0);
+        let sides = |css: &str| -> Vec<(Rect, u32)> {
+            let side = |c: &PaintCmd| match c {
+                PaintCmd::FillRect { rect, color: c } => {
+                    (*rect, u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b))
+                }
+                other => panic!("{other:?}"),
+            };
+            let html = "<div></div>";
+            list(html, &format!("div{{width:20px;height:10px;{css}}}")).iter().map(side).collect()
+        };
+        assert_eq!(sides("border:solid;border-width:1px 2px 3px 4px;border-color:red green blue black"), [
+            (rect(0.0, 0.0, 26.0, 1.0), red),
+            (rect(0.0, 11.0, 26.0, 3.0), blue),
+            (rect(0.0, 1.0, 4.0, 10.0), black),
+            (rect(24.0, 1.0, 2.0, 10.0), green),
+        ]);
+        assert_eq!(sides("border-left:4px solid red"), [(rect(0.0, 0.0, 4.0, 10.0), red)]);
+        assert_eq!(sides("border:1px solid red;border-bottom-color:transparent;border-left-style:none"), [
+            (rect(0.0, 0.0, 21.0, 1.0), red),
+            (rect(20.0, 1.0, 1.0, 10.0), red),
+        ]);
+    }
+
+    #[test]
+    fn a_round_border_has_the_color_of_its_widest_side() {
+        let ring = |css: &str| {
+            let css = format!("div{{width:20px;height:10px;border-radius:5px;border:1px solid;{css}}}");
+            let cmds = list("<div></div>", &css);
+            cmds.iter().rev().find_map(|c| match c {
+                PaintCmd::FillRing { color, .. } => Some((color.r, color.g, color.b)),
+                _ => None,
+            })
+        };
+        assert_eq!(ring("border-color:red blue"), Some((255, 0, 0)));
+        assert_eq!(ring("border-color:red blue;border-left-width:2px"), Some((0, 0, 255)));
+        assert_eq!(ring("border-color:red;border-right:2px solid transparent"), None);
+        assert_eq!(ring("border:0 solid red"), None);
+        // The background goes under a border that shows it.
+        let css = "background:red;border:2px solid #00f8;border-top-color:lime;border-left:3px solid blue";
+        assert_eq!(shapes(&format!("width:20px;height:10px;border-radius:5px;{css}"))[0].1, rect(3.0, 2.0, 20.0, 10.0));
+        let css = "background:red;border:2px solid blue;border-left:3px solid #00f8";
+        assert_eq!(shapes(&format!("width:20px;height:10px;border-radius:5px;{css}"))[0].1, rect(0.0, 0.0, 25.0, 14.0));
     }
 
     #[test]

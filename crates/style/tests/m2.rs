@@ -591,7 +591,7 @@ fn absolute_units() {
     let s = p_style("font-size: 12pt; line-height: 18pt; border: 1pt solid; border-left-width: 2mm; margin: -3pt");
     assert_eq!((s.font_size, s.line_height), (16.0, LineHeight::Px(24.0)));
     assert_eq!((s.border_top_width, s.border_left_width, s.margin_top), (1.0, 7.0, Length::Px(-4.0)));
-    check("width", "7px", |s| s.width, &[], &["-1pt", "1dpi", "1deg", "1vw" /* Not supported. */]);
+    check("width", "7px", |s| s.width, &[], &["-1pt", "1dpi", "1deg", "1vq"]);
 }
 
 /// `inf` is a word in CSS, not a number.
