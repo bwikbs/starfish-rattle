@@ -185,6 +185,121 @@ fn is_special(name: &str) -> bool {
     )
 }
 
+/// The start tags that close a <p> in button scope (HTML 13.2.6.4.7).
+fn closes_p(name: &str) -> bool {
+    const CLOSES_P: &[&str] = &[
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "center",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "hr",
+        "li",
+        "listing",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "plaintext",
+        "pre",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "ul",
+        "xmp",
+    ];
+    CLOSES_P.contains(&name)
+}
+
+/// The elements whose effect goes on after the block they were opened in ("formatting").
+fn is_formatting(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "b"
+            | "big"
+            | "code"
+            | "em"
+            | "font"
+            | "i"
+            | "nobr"
+            | "s"
+            | "small"
+            | "strike"
+            | "strong"
+            | "tt"
+            | "u"
+    )
+}
+
+/// The elements that keep the formatting around them out ("marker").
+fn hides_formatting(name: &str) -> bool {
+    matches!(
+        name,
+        "applet" | "caption" | "marquee" | "object" | "td" | "template" | "th"
+    )
+}
+
+/// Whether a start tag opens the formatting elements again that its block has lost. The ones that
+/// close a `<p>` don't, and neither do those of heads, tables and rubies.
+fn takes_formatting(name: &str) -> bool {
+    !closes_p(name)
+        && !is_head_element(name)
+        && !matches!(
+            name,
+            "caption"
+                | "col"
+                | "colgroup"
+                | "frame"
+                | "frameset"
+                | "iframe"
+                | "noembed"
+                | "param"
+                | "rb"
+                | "rp"
+                | "rt"
+                | "rtc"
+                | "source"
+                | "tbody"
+                | "td"
+                | "template"
+                | "textarea"
+                | "tfoot"
+                | "th"
+                | "thead"
+                | "tr"
+                | "track"
+        )
+}
+
+/// An entry of the list of active formatting elements.
+struct Formatting {
+    el: NodeId,
+    /// Equal for elements with the same name and attributes, so that few have to be compared.
+    print: u64,
+}
+
 struct TreeBuilder {
     doc: Document,
     open: Vec<NodeId>,
@@ -195,10 +310,20 @@ struct TreeBuilder {
     head_reopened: bool,
     /// Whether there was an `<svg>`. Without one, `in_svg` has nothing to look for.
     has_svg: bool,
+    /// The formatting elements that go on, and the ones that keep them out ("list of active
+    /// formatting elements", HTML 13.2.4.3). At most `MAX_DEPTH`.
+    formatting: Vec<Formatting>,
+    /// Whether all of `formatting` is open. Any tag can change that.
+    formatting_is_open: bool,
+    /// What copies of formatting elements may still cost, about in bytes. A page of n tags could
+    /// ask for n times `MAX_DEPTH` of them.
+    copies_left: usize,
+    /// Whether an element is no longer in `open` though some inside of it are.
+    open_has_gaps: bool,
 }
 
 impl TreeBuilder {
-    fn new() -> Self {
+    fn new(input_len: usize) -> Self {
         TreeBuilder {
             doc: Document::new(),
             open: Vec::new(),
@@ -206,6 +331,10 @@ impl TreeBuilder {
             head: None,
             head_reopened: false,
             has_svg: false,
+            formatting: Vec::new(),
+            formatting_is_open: true,
+            copies_left: input_len.saturating_mul(16).saturating_add(1 << 20),
+            open_has_gaps: false,
         }
     }
 
@@ -216,11 +345,25 @@ impl TreeBuilder {
             .expect("open stack non-empty in body modes")
     }
 
+    /// How deep the current element is, `<html>` being 1.
+    fn depth(&self) -> usize {
+        if !self.open_has_gaps {
+            return self.open.len();
+        }
+        let mut depth = 0;
+        let mut at = Some(self.current());
+        while let Some(n) = at {
+            depth += 1;
+            at = self.doc.parent(n);
+        }
+        depth - 1 // the document
+    }
+
     /// Append a new element to the current one. At `MAX_DEPTH` the current one
     /// closes first, so the new one becomes its sibling. The closed one's end
     /// tag then closes nothing, or an outer element of the same name.
     fn insert_element(&mut self, name: &str, attrs: Vec<Attr>) -> NodeId {
-        if self.open.len() == MAX_DEPTH {
+        while self.depth() >= MAX_DEPTH {
             self.open.pop();
         }
         let el = self.doc.create_element(name);
@@ -287,6 +430,7 @@ impl TreeBuilder {
             let is_tag = matches!(token, Token::StartTag { .. } | Token::EndTag { .. });
             self.process(token);
             if is_tag {
+                self.formatting_is_open = self.formatting.is_empty();
                 tok.in_svg = self.in_svg(&self.open);
                 // Also right inside an element of SVG that holds HTML.
                 let above = self.open.split_last().map_or(&[][..], |(_, above)| above);
@@ -489,6 +633,16 @@ impl TreeBuilder {
         false
     }
 
+    /// Whether the current element holds only text, which is not formatted.
+    fn in_raw_text(&self) -> bool {
+        let raw = matches!(
+            self.doc.tag_name(self.current()),
+            Some("noembed" | "noframes" | "script" | "style" | "textarea" | "title")
+        );
+        // In SVG none of them does.
+        raw && !self.in_svg(&self.open[..self.open.len() - 1])
+    }
+
     fn in_body(&mut self, token: Token) {
         let ends_svg = match &token {
             Token::StartTag { name, attrs, .. } => ends_svg(name, attrs),
@@ -499,7 +653,18 @@ impl TreeBuilder {
             self.open.pop();
         }
         match token {
-            Token::Character(c) => self.insert_text(c),
+            // A NUL is nothing in HTML.
+            Token::Character('\0') => {
+                if self.in_svg(&self.open) {
+                    self.insert_text(char::REPLACEMENT_CHARACTER);
+                }
+            }
+            Token::Character(c) => {
+                if !self.formatting_is_open && !self.in_svg(&self.open) && !self.in_raw_text() {
+                    self.reopen_formatting();
+                }
+                self.insert_text(c);
+            }
             Token::Comment(data) => {
                 let parent = self.current();
                 self.insert_comment_under(parent, &data);
@@ -527,23 +692,46 @@ impl TreeBuilder {
                 self_closing,
             } => {
                 self.auto_close_for(&name);
+                // `<a>` and `<nobr>` end the one before them.
+                if name == "a"
+                    && let Some(old) = self.last_formatting("a")
+                {
+                    self.end_formatting("a");
+                    self.formatting.retain(|n| n.el != old);
+                    let open = self.open.len();
+                    self.open.retain(|n| *n != old);
+                    // What is open inside of it stays there.
+                    self.open_has_gaps |= self.open.len() < open;
+                }
+                if takes_formatting(&name) {
+                    self.reopen_formatting();
+                }
+                if name == "nobr" && self.in_scope("nobr", false) {
+                    self.end_formatting("nobr");
+                    self.reopen_formatting();
+                }
                 self.has_svg |= name == "svg";
                 if is_void(&name) || self_closing && name == "svg" {
                     self.insert_element(&name, attrs);
                 } else {
                     let el = self.insert_element(&name, attrs);
                     self.open.push(el);
+                    if is_formatting(&name) || hides_formatting(&name) {
+                        self.add_formatting(el);
+                    }
                 }
             }
             Token::EndTag { name } => match name.as_str() {
                 "body" | "html" => self.mode = Mode::AfterBody,
                 // These two leave an element even if there is none to close.
                 "br" => {
+                    self.reopen_formatting();
                     self.insert_element("br", Vec::new());
                 }
                 "p" if !self.in_scope("p", true) => {
                     self.insert_element("p", Vec::new());
                 }
+                _ if is_formatting(&name) => self.end_formatting(&name),
                 _ => self.close_element(&name),
             },
             Token::Eof => {
@@ -579,56 +767,12 @@ impl TreeBuilder {
     /// element. `<p>`-ish block tags close an open `<p>`; list/def items close
     /// an open item of the same list; `<option>` closes an open `<option>`.
     fn auto_close_for(&mut self, name: &str) {
-        // The start tags that close a <p> in button scope (HTML 13.2.6.4.7).
-        const CLOSES_P: &[&str] = &[
-            "address",
-            "article",
-            "aside",
-            "blockquote",
-            "center",
-            "dd",
-            "details",
-            "dialog",
-            "dir",
-            "div",
-            "dl",
-            "dt",
-            "fieldset",
-            "figcaption",
-            "figure",
-            "footer",
-            "form",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
-            "h6",
-            "header",
-            "hgroup",
-            "hr",
-            "li",
-            "listing",
-            "main",
-            "menu",
-            "nav",
-            "ol",
-            "p",
-            "plaintext",
-            "pre",
-            "search",
-            "section",
-            "summary",
-            "table",
-            "ul",
-            "xmp",
-        ];
         match name {
             "li" => self.close_item(&["li"]),
             "dt" | "dd" => self.close_item(&["dt", "dd"]),
             _ => {}
         }
-        if CLOSES_P.contains(&name) && self.in_scope("p", true) {
+        if closes_p(name) && self.in_scope("p", true) {
             self.close_element("p");
         }
         // The end tags of the parts of a ruby can be left out. An `<rtc>` holds `<rt>` and `<rp>`.
@@ -639,8 +783,8 @@ impl TreeBuilder {
                 ""
             });
         }
-        if name == "option" && self.open_has("option") {
-            self.close_element("option");
+        if name == "option" && self.doc.tag_name(self.current()) == Some("option") {
+            self.open.pop();
         }
     }
 
@@ -680,10 +824,17 @@ impl TreeBuilder {
 
     /// Whether an open `name` is in scope or in button scope (HTML 13.2.4.2).
     fn in_scope(&self, name: &str, button: bool) -> bool {
+        self.finds_in_scope(button, |_, tag: &str| tag == name)
+    }
+
+    fn finds_in_scope(&self, button: bool, wanted: impl Fn(NodeId, &str) -> bool) -> bool {
         let mut holds_html = false;
+        let mut in_svg = self.in_svg(&self.open);
         for &n in self.open.iter().rev() {
             match self.doc.tag_name(n) {
-                Some(tag) if tag == name => return true,
+                // An element of SVG is another one than that of HTML with its name.
+                tag if in_svg => in_svg = tag != Some("svg"),
+                Some(tag) if wanted(n, tag) => return true,
                 Some("button") if button => return false,
                 Some("svg") if holds_html => return false,
                 Some(tag) if holds_html_in_svg(tag) => holds_html = true,
@@ -697,11 +848,261 @@ impl TreeBuilder {
         false
     }
 
-    /// Whether an element named `name` is anywhere on the open stack.
-    fn open_has(&self, name: &str) -> bool {
-        self.open
+    /// Forget the formatting elements inside a table cell or the like that is closed.
+    fn drop_hidden_formatting(&mut self) {
+        while let Some(i) = self.formatting.iter().rposition(|n| self.is_marker(n.el))
+            && !self.open.contains(&self.formatting[i].el)
+        {
+            self.formatting.truncate(i);
+        }
+    }
+
+    fn is_marker(&self, n: NodeId) -> bool {
+        self.doc.tag_name(n).is_some_and(hides_formatting)
+    }
+
+    /// The last formatting element of this name that no marker hides.
+    fn last_formatting(&mut self, name: &str) -> Option<NodeId> {
+        self.drop_hidden_formatting();
+        let mut shown = self
+            .formatting
             .iter()
-            .any(|&n| self.doc.tag_name(n) == Some(name))
+            .rev()
+            .take_while(|n| !self.is_marker(n.el));
+        shown
+            .find(|n| self.doc.tag_name(n.el) == Some(name))
+            .map(|n| n.el)
+    }
+
+    /// Append `el` to the list. Of more than three that are alike, the first goes.
+    fn add_formatting(&mut self, el: NodeId) {
+        self.drop_hidden_formatting();
+        let print = self.print_of(el);
+        if !self.is_marker(el) {
+            let mut alike = 0;
+            let mut first = 0;
+            for (i, n) in self.formatting.iter().enumerate().rev() {
+                if self.is_marker(n.el) {
+                    break;
+                }
+                if n.print == print && self.are_alike(n.el, el) {
+                    alike += 1;
+                    first = i;
+                }
+            }
+            if alike >= 3 {
+                self.formatting.remove(first);
+            }
+        }
+        // shortcut: the standard has no limit, but no more than these could be open anyway.
+        if self.formatting.len() == MAX_DEPTH {
+            self.formatting.remove(0);
+        }
+        self.formatting.push(Formatting { el, print });
+    }
+
+    /// Whether two elements have the same name and attributes, in any order.
+    fn are_alike(&self, a: NodeId, b: NodeId) -> bool {
+        let (NodeKind::Element(a), NodeKind::Element(b)) = (self.doc.kind(a), self.doc.kind(b))
+        else {
+            return false;
+        };
+        if a.name != b.name || a.attrs.len() != b.attrs.len() {
+            return false;
+        }
+        let sorted = |attrs: &[Attr]| {
+            let mut order: Vec<usize> = (0..attrs.len()).collect();
+            order.sort_by(|i, j| attrs[*i].name.cmp(&attrs[*j].name));
+            order
+        };
+        // An element has each attribute once.
+        let (left, right) = (sorted(&a.attrs), sorted(&b.attrs));
+        left.iter()
+            .zip(&right)
+            .all(|(i, j)| a.attrs[*i] == b.attrs[*j])
+    }
+
+    /// The sum over the attributes makes their order no difference.
+    fn print_of(&self, n: NodeId) -> u64 {
+        let NodeKind::Element(e) = self.doc.kind(n) else {
+            return 0;
+        };
+        // FNV-1a
+        let hash = |parts: [&str; 2]| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for part in parts {
+                for b in part.bytes().chain([0xff]) {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            h
+        };
+        let name = hash([&e.name, ""]);
+        e.attrs
+            .iter()
+            .fold(name, |sum, a| sum.wrapping_add(hash([&a.name, &a.value])))
+    }
+
+    /// Open the formatting elements again that closed with their block, so that what follows is
+    /// formatted too ("reconstruct the active formatting elements").
+    fn reopen_formatting(&mut self) {
+        self.formatting_is_open = true;
+        self.drop_hidden_formatting();
+        let last_open = self
+            .formatting
+            .iter()
+            .rposition(|n| self.is_marker(n.el) || self.open.contains(&n.el));
+        for i in last_open.map_or(0, |i| i + 1)..self.formatting.len() {
+            if self.copies_left == 0 {
+                self.formatting.clear();
+                return;
+            }
+            let (name, attrs) = self.copy_of(self.formatting[i].el);
+            let copy = self.insert_element(&name, attrs);
+            self.open.push(copy);
+            self.formatting[i].el = copy;
+        }
+    }
+
+    fn copy_of(&mut self, n: NodeId) -> (String, Vec<Attr>) {
+        let NodeKind::Element(e) = self.doc.kind(n) else {
+            return (String::new(), Vec::new());
+        };
+        let size: usize = e
+            .attrs
+            .iter()
+            .map(|a| 64 + a.name.len() + a.value.len())
+            .sum();
+        let copy = (e.name.clone(), e.attrs.clone());
+        self.copies_left = self.copies_left.saturating_sub(128 + size);
+        copy
+    }
+
+    /// The end tag of a formatting element ("adoption agency algorithm", HTML 13.2.6.4.7). If a
+    /// block is open inside of the element, the element ends before the block, and a copy of it
+    /// takes what the block has so far.
+    fn end_formatting(&mut self, name: &str) {
+        // An SVG element of this name comes first.
+        for i in (0..self.open.len()).rev() {
+            if !self.in_svg(&self.open) {
+                break;
+            }
+            let tag = self.doc.tag_name(self.open[i]);
+            if tag == Some(name) {
+                return self.open.truncate(i);
+            }
+            if tag == Some("svg") {
+                break;
+            }
+        }
+        if self.doc.tag_name(self.current()) == Some(name)
+            && !self.formatting.iter().any(|n| n.el == self.current())
+        {
+            self.open.pop();
+            return;
+        }
+        for _ in 0..8 {
+            let element = self.last_formatting(name).filter(|_| self.copies_left > 0);
+            let Some(element) = element else {
+                return self.close_unless_special(name);
+            };
+            let Some(at) = self.open.iter().rposition(|n| *n == element) else {
+                self.formatting.retain(|n| n.el != element);
+                return;
+            };
+            if !self.finds_in_scope(false, |n, _| n == element) {
+                return;
+            }
+            // Nothing inside an `<svg>` is one, as what holds HTML there is out of scope.
+            let block = (at + 1..self.open.len())
+                .take_while(|i| self.doc.tag_name(self.open[*i]) != Some("svg"))
+                .find(|i| self.doc.tag_name(self.open[*i]).is_some_and(is_special));
+            let Some(mut block_at) = block else {
+                self.open.truncate(at);
+                self.formatting.retain(|n| n.el != element);
+                return;
+            };
+            let block = self.open[block_at];
+
+            // Copies of the formatting elements between the two go around the block.
+            let mut bookmark = self
+                .formatting
+                .iter()
+                .position(|n| n.el == element)
+                .unwrap_or(0);
+            let mut last = block;
+            let mut i = block_at;
+            let mut count = 0;
+            while i > at + 1 {
+                i -= 1;
+                count += 1;
+                let node = self.open[i];
+                let mut listed = self.formatting.iter().position(|n| n.el == node);
+                if count > 3
+                    && let Some(l) = listed.take()
+                {
+                    self.formatting.remove(l);
+                    if l < bookmark {
+                        bookmark -= 1;
+                    }
+                }
+                let Some(l) = listed else {
+                    self.open.remove(i);
+                    block_at -= 1;
+                    continue;
+                };
+                let copy = self.detached_copy(node);
+                self.open[i] = copy;
+                self.formatting[l].el = copy;
+                if last == block {
+                    bookmark = l + 1;
+                }
+                self.move_to(copy, last);
+                last = copy;
+            }
+            self.move_to(self.open[at - 1], last);
+
+            let copy = self.detached_copy(element);
+            for child in self.doc.children(block) {
+                self.move_to(copy, child);
+            }
+            self.doc.append_child(block, copy);
+            let print = self
+                .formatting
+                .iter()
+                .find(|n| n.el == element)
+                .map_or(0, |n| n.print);
+            self.formatting
+                .insert(bookmark, Formatting { el: copy, print });
+            self.formatting.retain(|n| n.el != element);
+            self.open.insert(block_at + 1, copy);
+            self.open.remove(at);
+        }
+    }
+
+    fn detached_copy(&mut self, n: NodeId) -> NodeId {
+        let (name, attrs) = self.copy_of(n);
+        let copy = self.doc.create_element(&name);
+        self.add_attrs(copy, attrs);
+        copy
+    }
+
+    fn move_to(&mut self, parent: NodeId, child: NodeId) {
+        self.doc.detach(child);
+        self.doc.append_child(parent, child);
+    }
+
+    /// Like `close_element`, but a block between hides the element ("any other end tag").
+    fn close_unless_special(&mut self, name: &str) {
+        let mut in_svg = self.in_svg(&self.open);
+        for i in (0..self.open.len()).rev() {
+            match self.doc.tag_name(self.open[i]) {
+                tag if in_svg => in_svg = tag != Some("svg"),
+                Some(tag) if tag == name => return self.open.truncate(i),
+                Some(tag) if is_special(tag) => return,
+                _ => {}
+            }
+        }
     }
 
     /// Search the open stack top-down for `name`; if found, pop through it.
@@ -722,5 +1123,5 @@ impl TreeBuilder {
 /// Elements nested deeper than `MAX_DEPTH` become siblings.
 pub fn parse(html: &str) -> Document {
     // The BOM belongs to the encoding, not to the document (HTML 13.2.3.2).
-    TreeBuilder::new().build(html.strip_prefix('\u{feff}').unwrap_or(html))
+    TreeBuilder::new(html.len()).build(html.strip_prefix('\u{feff}').unwrap_or(html))
 }
