@@ -642,7 +642,7 @@ impl Mask {
     /// 상자 그림자. `shape`는 옮기고 spread만큼 키운 상자, `blur`는 CSS 값(px), `clip`은 `Pixmap::clip()`.
     /// `border_box`가 완전히 덮는 픽셀은 0. 마스크는 흐림이 닿는 만큼 `clip`보다 크다.
     pub fn shadow(shape: &RoundRect, blur: f32, border_box: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
-    /// 테두리 안쪽의 배경 영역. 안쪽 반지름은 CSS처럼 줄이지 않으므로, 바깥 상자 밖으로 새지 않게 그것으로 자른다(FX).
+    /// 구멍 없는 `new`와 같되, 반지름을 `new`의 `hole`처럼 줄이지 않는다. 테두리 안쪽을 채우는 배경에 쓴다(FX).
     pub fn inside(shape: &RoundRect, clip: [i32; 4]) -> Option<Mask>;
 }
 
