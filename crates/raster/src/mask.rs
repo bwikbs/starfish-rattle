@@ -101,12 +101,25 @@ impl Mask {
         if let Some(hole) = hole.filter(|h| !h.is_empty()) {
             edges.add(hole, hole.radii(), -1.0);
         }
+        let lines = &edges.lines;
+        // Those that start further down, the next one last.
+        let mut below: Vec<usize> = (0..lines.len()).collect();
+        below.sort_by(|&a, &b| lines[b].from.1.total_cmp(&lines[a].from.1));
+        // Those that cross the row. A tall box has thousands in all.
+        let mut crossing: Vec<usize> = Vec::new();
         // By how much the coverage of each pixel differs from that of the one before it.
         let mut steps = vec![0.0; width + 1];
         for (y, row) in coverage.chunks_exact_mut(width).enumerate() {
+            let y = y as f64;
+            crossing.retain(|&i| lines[i].to.1 > y);
+            while let Some(i) = below.pop_if(|i| lines[*i].from.1 < y + 1.0) {
+                crossing.push(i);
+            }
+            // The sum of floats depends on their order, which is that of the outline.
+            crossing.sort_unstable();
             steps.fill(0.0);
-            for line in &edges.lines {
-                line.cover(y as f64, &mut steps);
+            for &i in &crossing {
+                lines[i].cover(y, &mut steps);
             }
             let mut covered = 0.0;
             for (c, step) in row.iter_mut().zip(&steps) {
@@ -575,6 +588,23 @@ mod tests {
         assert_eq!(Mask::new(&rect(200.0, 0.0, 5.0, 5.0), None, PAGE), None);
         assert_eq!(Mask::new(&rect(-5.0, 0.0, 5.0, 5.0), None, PAGE), None);
         assert_eq!(Mask::new(&rect(0.0, 0.0, 5.0, 5.0), None, [3, 3, 3, 9]), None);
+    }
+
+    #[test]
+    fn a_row_has_all_lines_that_cross_it() {
+        // Arcs of many lines above and below, a hole that starts and ends later, and long straight sides.
+        let (outer, inner) = (round(1.3, 2.6, 9.0, 300.0, 4.0), round(3.1, 40.2, 5.0, 200.5, 2.0));
+        let tall = RoundRect { ry: [150.0, 20.0, 150.0, 20.0], ..outer };
+        for shape in [outer, tall] {
+            let all = Mask::new(&shape, Some(&inner), [0, 0, 20, 400]).unwrap();
+            for y in 2..303 {
+                let row = Mask::new(&shape, Some(&inner), [0, y, 20, y + 1]).unwrap();
+                for x in 1..11 {
+                    let (a, b) = (all.at(x, y as i64), row.at(x, y as i64));
+                    assert!(a.abs_diff(b) <= 1, "{x} {y}: {a}, not {b}");
+                }
+            }
+        }
     }
 
     #[test]

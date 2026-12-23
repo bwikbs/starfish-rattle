@@ -11,16 +11,21 @@ use starfish_style::{FontWeight, GradientLine, GradientStop, Length, LinearGradi
 use crate::display::{Corners, PaintCmd};
 use crate::images::ImageStore;
 
-/// The most bytes that layers take. For a page that is 512 Mpx, some 4 seconds.
+/// What a page can ask for. A few KB of it can have a thousand boxes of its own size.
 #[derive(Clone, Copy)]
 struct Limits {
-    /// All that are open at the same time.
+    /// The most bytes of the layers that are open at the same time.
     open: usize,
-    /// All of a page. A layer that `fill_large` does without counts a quarter, for the time it takes.
-    page: usize,
+    /// The most `cost` of all that is painted, in ns: 5 seconds. What goes over it gets a `cheap` form.
+    work: usize,
 }
 
-const LIMITS: Limits = Limits { open: 256 * 1024 * 1024, page: 2048 * 1024 * 1024 };
+const LIMITS: Limits = Limits { open: 256 * 1024 * 1024, work: 5_000_000_000 };
+
+/// The time a pixel takes in ns, as measured with rustc: a layer of its own, and one that `fill_large`
+/// does without.
+const LAYER_COST: usize = 8;
+const FADED_COST: usize = 2;
 
 /// From how many pixels on `fill_large` takes less time than what it stands for.
 const LARGE: i64 = 1 << 14;
@@ -44,7 +49,7 @@ fn rasterize_within(
     // The layers being drawn, the last one on top, and the opacity of each open `PushLayer` that has one.
     let mut layers: Vec<Pixmap> = Vec::new();
     let mut open: Vec<Option<f32>> = Vec::new();
-    let (mut bytes, mut all_bytes) = (0, 0);
+    let (mut bytes, mut work) = (0, limits.work);
     let mut i = 0;
     while let Some(cmd) = cmds.get(i) {
         i += 1;
@@ -55,27 +60,25 @@ fn rasterize_within(
                     i = span.end;
                     continue;
                 }
-                let size = span.area.map_or(0, |[left, top, right, bottom]| {
-                    right.abs_diff(left) as usize * bottom.abs_diff(top) as usize * 4
-                });
-                let left_over = limits.page - all_bytes;
+                let pixels = span.area.map_or(0, pixels_in);
                 if let [PaintCmd::FillRect { rect, color }, PaintCmd::PopLayer, ..] = &cmds[i..]
-                    && size / 4 <= left_over
+                    && pixels * FADED_COST <= work
                     && fill_large(layers.last_mut().unwrap_or(&mut page), rect, *color, Some(*opacity))
                 {
-                    all_bytes += size / 4;
+                    work -= pixels * FADED_COST;
                     i = span.end;
                     continue;
                 }
                 // shortcut: a layer over a limit is drawn without its opacity; draw such pages in
                 // bands when they matter.
-                let fits = size <= limits.open - bytes && size <= left_over;
+                let fits = pixels * 4 <= limits.open - bytes && pixels * LAYER_COST <= work;
                 let layer = span.area.filter(|_| fits).and_then(|[left, top, right, bottom]| {
                     Pixmap::new_at(left, top, right.abs_diff(left), bottom.abs_diff(top))
                 });
                 open.push(layer.as_ref().map(|_| *opacity));
-                let size = layer.as_ref().map_or(0, |l| l.data().len());
-                (bytes, all_bytes) = (bytes + size, all_bytes + size);
+                if layer.is_some() {
+                    (bytes, work) = (bytes + pixels * 4, work - pixels * LAYER_COST);
+                }
                 layers.extend(layer);
             }
             PaintCmd::PopLayer => {
@@ -84,7 +87,18 @@ fn rasterize_within(
                     close_layer(&mut page, &mut layers, opacity);
                 }
             }
-            _ => draw(cmd, layers.last_mut().unwrap_or(&mut page), (width, height), fonts, images),
+            _ => {
+                let cost = cost(cmd, page.clip(), fonts, images);
+                let pixmap = layers.last_mut().unwrap_or(&mut page);
+                if cost <= work {
+                    work -= cost;
+                    draw(cmd, pixmap, (width, height), fonts, images);
+                } else {
+                    for cmd in cheap(cmd) {
+                        draw(&cmd, pixmap, (width, height), fonts, images);
+                    }
+                }
+            }
         }
     }
     while let Some(opacity) = open.pop() {
@@ -99,6 +113,83 @@ fn rasterize_within(
 fn close_layer(page: &mut Pixmap, layers: &mut Vec<Pixmap>, opacity: f32) {
     if let Some(layer) = layers.pop() {
         layers.last_mut().unwrap_or(page).composite(&layer, opacity);
+    }
+}
+
+fn pixels_in([left, top, right, bottom]: [i32; 4]) -> usize {
+    right.abs_diff(left) as usize * bottom.abs_diff(top) as usize
+}
+
+/// The time that `cmd` takes in ns, by its pixels on `page` and by how long its outline is there. 0 for what hardly takes any for its size:
+/// text, unless its letters are huge, and an opaque fill, which is the cheap form of others.
+fn cost(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb, images: &ImageStore) -> usize {
+    let mut around = 0;
+    // For each row and column of a box with round corners: a mask goes along its outline, and a box
+    // 1 px wide can be as high as the page. A ring has two, and Rattle takes longest for it.
+    let for_line = match cmd {
+        PaintCmd::FillRound { .. } | PaintCmd::Shadow { .. } => 100,
+        PaintCmd::Gradient { corners, gradient, .. } if !is_straight(corners, gradient) => 100,
+        PaintCmd::FillRing { .. } => 350,
+        _ => 0,
+    };
+    let for_pixel = match cmd {
+        PaintCmd::FillRect { color, .. } if color.a == 255 => return 0,
+        PaintCmd::GlyphRun { font_size, .. } if *font_size < 256.0 => return 0,
+        PaintCmd::PushLayer { .. } | PaintCmd::PopLayer => return 0,
+        PaintCmd::FillRect { .. } => 2,
+        PaintCmd::GlyphRun { font_size, .. } => {
+            // A letter that shows takes the time of all of it.
+            around = font_size.min(4096.0) as i32;
+            2
+        }
+        PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } => 4,
+        PaintCmd::Gradient { corners, gradient, .. } if is_straight(corners, gradient) => 1,
+        PaintCmd::Gradient { .. } => 20,
+        PaintCmd::Shadow { blur, .. } => {
+            // Its mask goes past the page as far as the blur looks.
+            around = (blur.clamp(0.0, 256.0) * 1.5) as i32;
+            12
+        }
+        PaintCmd::Image { dest, image } => {
+            let (image, dest) = (images.get(*image), snapped(dest));
+            let is_as_it_is = (dest.width, dest.height) == (image.width() as f32, image.height() as f32);
+            if is_as_it_is { 8 } else { 50 }
+        }
+    };
+    let [left, top, right, bottom] = page;
+    let page = [left - around, top - around, right + around, bottom + around];
+    cmd_area(cmd, page, fonts).map_or(0, |area| {
+        let [left, top, right, bottom] = area;
+        let lines = (right.abs_diff(left) + bottom.abs_diff(top)) as usize;
+        pixels_in(area) * for_pixel + lines * for_line
+    })
+}
+
+/// What is painted in place of `cmd` when there is no time left: opaque rects or nothing.
+fn cheap(cmd: &PaintCmd) -> Vec<PaintCmd> {
+    let fill = |rect: Rect, color: Rgba| match color.a {
+        // It is nearer to nothing.
+        0..128 => None,
+        _ => Some(PaintCmd::FillRect { rect, color: Rgba { a: 255, ..color } }),
+    };
+    match cmd {
+        PaintCmd::FillRect { rect, color } | PaintCmd::FillRound { rect, color, .. } => {
+            fill(*rect, *color).into_iter().collect()
+        }
+        PaintCmd::Gradient { rect, gradient, .. } => {
+            gradient.stops.first().and_then(|s| fill(*rect, s.color)).into_iter().collect()
+        }
+        PaintCmd::FillRing { outer, inner, color, .. } => {
+            let (right, bottom) = (inner.x + inner.width, inner.y + inner.height);
+            let sides = [
+                Rect { height: inner.y - outer.y, ..*outer },
+                Rect { y: bottom, height: outer.y + outer.height - bottom, ..*outer },
+                Rect { width: inner.x - outer.x, ..*outer },
+                Rect { x: right, width: outer.x + outer.width - right, ..*outer },
+            ];
+            sides.into_iter().filter_map(|side| fill(side, *color)).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -350,6 +441,13 @@ fn grown(r: &Rect, corners: &Corners, spread: f32) -> RoundRect {
     }
 }
 
+/// Whether a gradient in a square box is opaque and goes straight across or down: then all of its
+/// columns or rows are equal.
+fn is_straight(corners: &Corners, gradient: &LinearGradient) -> bool {
+    let along_a_side = matches!(gradient.line, GradientLine::Angle(degrees) if degrees % 90.0 == 0.0);
+    along_a_side && corners.is_square() && gradient.stops.iter().all(|s| s.color.a == 255)
+}
+
 fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: &LinearGradient) {
     let mut shape = round_rect(rect, corners);
     if corners.is_square() {
@@ -358,7 +456,6 @@ fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: 
         }
         shape = round_rect(&snapped(rect), corners);
     }
-    let Some(mask) = Mask::inside(&shape, pixmap.clip()) else { return };
     let (width, height) = (rect.width as f64, rect.height as f64);
     let (dx, dy) = match gradient.line {
         GradientLine::Angle(degrees) => {
@@ -378,7 +475,46 @@ fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: 
     let places = stop_places(&gradient.stops, length as f32);
     let stops: Vec<Stop> =
         gradient.stops.iter().zip(places).map(|(s, at)| Stop { at, color: rgba8(s.color) }).collect();
-    pixmap.fill_gradient(&mask, at(-0.5), at(0.5), &stops);
+    if is_straight(corners, gradient) {
+        draw_straight(pixmap, &shape, at(-0.5), at(0.5), &stops);
+    } else if let Some(mask) = Mask::inside(&shape, pixmap.clip()) {
+        pixmap.fill_gradient(&mask, at(-0.5), at(0.5), &stops);
+    }
+}
+
+/// `fill_gradient` of a gradient that `is_straight`, in the whole pixels of `shape`: one row or column
+/// has all the colors.
+fn draw_straight(pixmap: &mut Pixmap, shape: &RoundRect, from: (f32, f32), to: (f32, f32), stops: &[Stop]) {
+    let [x0, y0, x1, y1] = pixmap.clip();
+    // The casts keep what is far away in range.
+    let (left, right) = ((shape.x as i32).max(x0), ((shape.x + shape.width) as i32).min(x1));
+    let (top, bottom) = ((shape.y as i32).max(y0), ((shape.y + shape.height) as i32).min(y1));
+    if left >= right || top >= bottom {
+        return;
+    }
+    let is_across = from.1 == to.1;
+    let (width, height) = (left.abs_diff(right), top.abs_diff(bottom));
+    let (long, high) = if is_across { (width, 1) } else { (1, height) };
+    let mut strip = Pixmap::new_at(left, top, long, high).expect("the sides are not 0");
+    let (long, high) = (long as usize, high as usize);
+    strip.fill_gradient(&Mask { x: left, y: top, width: long, height: high, coverage: vec![255; long * high] }, from, to, stops);
+    // Nothing is painted if a place is not finite.
+    if strip.data()[3] != 255 {
+        return;
+    }
+    let stride = pixmap.width() as usize * 4;
+    let rows = pixmap.data_mut().chunks_exact_mut(stride).skip(top.abs_diff(y0) as usize).take(height as usize);
+    for (y, row) in rows.enumerate() {
+        let row = &mut row[left.abs_diff(x0) as usize * 4..][..width as usize * 4];
+        if is_across {
+            row.copy_from_slice(strip.data());
+        } else {
+            let color = &strip.data()[y * 4..][..4];
+            for pixel in row.chunks_exact_mut(4) {
+                pixel.copy_from_slice(color);
+            }
+        }
+    }
 }
 
 /// Where the stops are on a line of `length` px, whose end is 1 (CSS Images 3 §3.4.3): none before
@@ -837,7 +973,8 @@ mod tests {
         // There is room for one of 40 x 40 and one of 5 x 5, and again when they are done.
         let cmds = [layer(0.5, &[black.clone()]), nested].concat();
         let draw = |open: usize, page: usize| {
-            let pm = rasterize_within(Limits { open, page }, &cmds, 40, 40, &fonts(), &ImageStore::new());
+            let work = page / 4 * LAYER_COST;
+            let pm = rasterize_within(Limits { open, work }, &cmds, 40, 40, &fonts(), &ImageStore::new());
             (rgb(&pm, 1, 1)[0], rgb(&pm, 20, 20)[0])
         };
         let one = 40 * 40 * 4;
@@ -884,21 +1021,215 @@ mod tests {
         assert!(![(0.0, 90.0), (0.0, f32::INFINITY), (f32::NAN, 150.0), (-200.0, 199.0), (200.0, 150.0), (0.0, -150.0)]
             .into_iter()
             .any(|(x, width)| is_painted(x, width)));
+        // One side below 0, and the other one so high that one pixel across would do.
+        let mut tall = Pixmap::new(2, 20000).unwrap();
+        assert!(!fill_large(&mut tall, &rect(1.0, 0.0, -0.5, 20000.0), RED, None));
+        // 254 leaves something of white.
+        let mut white = ground(0);
+        white.fill([255; 4]);
+        let mut slow = white.clone();
+        let color = Rgba { a: 254, ..BLACK };
+        assert!(fill_large(&mut white, &rect(0.0, 0.0, 200.0, 170.0), color, None));
+        slow.fill_rect(0.0, 0.0, 200.0, 170.0, rgba8(color));
+        assert!(white == slow && white.data()[0] == 1);
     }
 
     #[test]
     fn a_large_fill_alone_takes_no_layer() {
         let red = fill(rect(0.0, 0.0, 200.0, 200.0), RED);
-        let draw_within = |page: usize, cmds: &[PaintCmd]| {
-            let pm = rasterize_within(Limits { open: 0, page }, cmds, 200, 200, &fonts(), &ImageStore::new());
+        let draw_within = |work: usize, cmds: &[PaintCmd]| {
+            let pm = rasterize_within(Limits { open: 0, work }, cmds, 200, 200, &fonts(), &ImageStore::new());
             (rgb(&pm, 9, 9), rgb(&pm, 190, 9))
         };
         let blue = fill(rect(0.0, 0.0, 100.0, 200.0), BLUE);
         let alone = [layer(0.5, &[red.clone()]), vec![blue.clone()]].concat();
-        // It counts one byte for each pixel, and is opaque over the limit too.
-        assert_eq!(draw_within(200 * 200, &alone), ([0, 0, 255], [255, 128, 128]));
-        assert_eq!(draw_within(200 * 200 - 1, &alone), ([0, 0, 255], [255, 0, 0]));
+        // It is opaque over the limit too.
+        let one = 200 * 200 * FADED_COST;
+        assert_eq!(draw_within(one, &alone), ([0, 0, 255], [255, 128, 128]));
+        assert_eq!(draw_within(one - 1, &alone), ([0, 0, 255], [255, 0, 0]));
         // Two are one picture.
-        assert_eq!(draw_within(200 * 200, &layer(0.5, &[red, blue])), ([0, 0, 255], [255, 0, 0]));
+        assert_eq!(draw_within(one, &layer(0.5, &[red.clone(), blue])), ([0, 0, 255], [255, 0, 0]));
+        // One after the other: the second one has what the first one left.
+        let twice = [layer(0.5, &[red.clone()]), layer(0.5, &[red])].concat();
+        assert_eq!(draw_within(2 * one, &twice).0, [255, 64, 64]);
+        assert_eq!(draw_within(2 * one - 1, &twice).0, [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_large_fill_in_a_layer_in_a_layer() {
+        // The inner one goes into the outer one, not onto the page: it is under the blue half as a whole.
+        let red = fill(rect(0.0, 0.0, 200.0, 200.0), RED);
+        let blue = fill(rect(0.0, 0.0, 100.0, 200.0), BLUE);
+        let cmds = layer(0.5, &[layer(0.5, &[red]), vec![blue]].concat());
+        let pm = rasterize(&cmds, 200, 200, &fonts(), &ImageStore::new());
+        assert_eq!((rgb(&pm, 9, 9), rgb(&pm, 190, 9)), ([128, 128, 255], [255, 191, 191]));
+    }
+
+    #[test]
+    fn straight_gradients_have_the_pixels_of_the_slow_way() {
+        let stop = |color, at: f32| GradientStop { color, pos: Some(Length::Percent(at)) };
+        let stops = vec![stop(RED, 10.0), stop(BLUE, 60.0), stop(BLACK, 60.0), stop(RED, 90.0)];
+        for degrees in [0.0, 90.0, 180.0, 270.0, -90.0, 720.0] {
+            for r in [rect(3.0, 5.0, 20.0, 30.0), rect(-7.3, -9.6, 90.2, 80.7), rect(12.4, -0.5, 0.2, 90.0)] {
+                let gradient = LinearGradient { line: GradientLine::Angle(degrees), stops: stops.clone() };
+                assert!(is_straight(&round(0.0), &gradient));
+                // A translucent stop far behind the end is not seen, but takes the slow way.
+                let mut slow = gradient.clone();
+                slow.stops.push(stop(Rgba { a: 254, ..RED }, 1e6));
+                assert!(!is_straight(&round(0.0), &slow));
+                for start in [0, 10] {
+                    let draw = |gradient: &LinearGradient| {
+                        let mut pm = Pixmap::new_at(start, start, 40, 40).unwrap();
+                        pm.fill([255; 4]);
+                        draw_gradient(&mut pm, &r, &round(0.0), gradient);
+                        pm
+                    };
+                    let (fast, slow) = (draw(&gradient), draw(&slow));
+                    let off = fast.data().iter().zip(slow.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(off <= Some(1), "{degrees} {r:?} at {start}: {off:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_goes_over_the_budget_gets_a_cheap_form() {
+        let page = [0, 0, 40, 40];
+        let r = rect(5.0, 5.0, 30.0, 30.0);
+        let veil = |a: u8| Rgba { a, ..RED };
+        let stop = |color| GradientStop { color, pos: None };
+        let gradient = |degrees: f32| PaintCmd::Gradient {
+            rect: r,
+            corners: Corners::default(),
+            gradient: LinearGradient { line: GradientLine::Angle(degrees), stops: vec![stop(BLUE), stop(RED)] },
+        };
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(1, 1, vec![255, 0, 0, 255]).unwrap());
+        let around = Rect { x: 0.0, y: 0.0, width: 40.0, height: 40.0 };
+        let shadow = PaintCmd::Shadow {
+            rect: r,
+            corners: round(0.0),
+            color: BLACK,
+            blur: 8.0,
+            spread: 0.0,
+            offset: (0.0, 0.0),
+        };
+        let ring = PaintCmd::FillRing {
+            outer: r,
+            outer_corners: round(9.0),
+            inner: rect(10.0, 10.0, 20.0, 20.0),
+            inner_corners: round(4.0),
+            color: BLUE,
+        };
+        let round_box = |color| PaintCmd::FillRound { rect: r, corners: round(9.0), color };
+        let (white, blue, red) = ([255; 3], [0, 0, 255], [255, 0, 0]);
+        // The pixels of the corner, the side and the middle without the time for it, and that for each
+        // pixel, and row and column.
+        for (cmd, want, for_pixel, for_line) in [
+            (fill(r, veil(128)), [red; 3], 2, 0),
+            (fill(r, veil(127)), [white; 3], 2, 0),
+            (round_box(BLUE), [blue; 3], 4, 100),
+            (round_box(veil(9)), [white; 3], 4, 100),
+            (ring, [blue, blue, white], 4, 350),
+            (gradient(45.0), [blue; 3], 20, 100),
+            (gradient(90.0), [blue; 3], 1, 0),
+            (shadow, [white; 3], 12, 100),
+            (PaintCmd::Image { dest: r, image }, [white; 3], 50, 0),
+        ] {
+            let cost = cost(&cmd, page, &fonts(), &images);
+            // The shadow is all over the page and 12 px past it.
+            let side = if for_pixel == 12 { 64 } else { 32 };
+            let most = side * side * for_pixel + 2 * side * for_line;
+            assert!(cost <= most && cost > most * 3 / 4, "{cmd:?}: {cost}");
+            let draw = |work: usize| {
+                let limits = Limits { open: 0, work };
+                rasterize_within(limits, &[cmd.clone()], 40, 40, &fonts(), &images)
+            };
+            let pm = draw(cost - 1);
+            assert_eq!([(5, 5), (7, 20), (20, 20)].map(|(x, y)| rgb(&pm, x, y)), want, "{cmd:?}");
+            assert!(draw(cost) != pm, "{cmd:?}");
+        }
+        let cost = |cmd: &PaintCmd| cost(cmd, page, &fonts(), &images);
+        assert_eq!([cost(&fill(around, RED)), cost(&run("Hi", 3.0))], [0, 0]);
+        let mut huge = run("Hi", 3.0);
+        if let PaintCmd::GlyphRun { font_size, .. } = &mut huge {
+            *font_size = 300.0;
+        }
+        // Two letters of some 200 x 220 px, though few of these are on the page.
+        assert!(cost(&huge) > 100_000, "{}", cost(&huge));
+        // Each has what those before it left.
+        let twice = [round_box(BLUE), round_box(BLUE)];
+        let draw = |work: usize| {
+            let pm = rasterize_within(Limits { open: 0, work }, &twice, 40, 40, &fonts(), &images);
+            rgb(&pm, 5, 5)
+        };
+        assert_eq!([draw(cost(&twice[0]) * 2), draw(cost(&twice[0]) * 2 - 1)], [white, blue]);
+    }
+
+    #[test]
+    fn narrow_round_boxes_reach_the_budget() {
+        // 1 x 20,000 px: what a mask takes for its rows, not for its pixels.
+        let r = rect(5.0, 0.0, 1.0, 20000.0);
+        let outer = rect(4.0, 0.0, 3.0, 20000.0);
+        let (corners, outer_corners) = (round(0.5), round(1.5));
+        let stops = vec![GradientStop { color: BLUE, pos: None }, GradientStop { color: RED, pos: None }];
+        let gradient = LinearGradient { line: GradientLine::Angle(90.0), stops };
+        let page = [0, 0, 800, 20000];
+        for (cmd, most) in [
+            (PaintCmd::FillRound { rect: r, corners, color: RED }, 2300),
+            (PaintCmd::FillRing { outer, outer_corners, inner: r, inner_corners: corners, color: RED }, 700),
+            (PaintCmd::Gradient { rect: r, corners, gradient }, 1600),
+            (PaintCmd::Shadow { rect: r, corners, color: RED, blur: 1.0, spread: 0.0, offset: (0.0, 0.0) }, 1100),
+        ] {
+            // How many of them a page can have.
+            let count = LIMITS.work / cost(&cmd, page, &fonts(), &ImageStore::new());
+            assert!((most * 3 / 4..=most).contains(&count), "{cmd:?}: {count}");
+        }
+        // An ordinary card still costs little more than its pixels.
+        let card = PaintCmd::FillRound { rect: rect(20.0, 20.0, 700.0, 300.0), corners: round(12.0), color: RED };
+        let cost = cost(&card, page, &fonts(), &ImageStore::new());
+        assert!(cost < 700 * 300 * 4 * 6 / 5, "{cost}");
+    }
+
+    #[test]
+    fn a_cheap_ring_has_all_its_sides() {
+        let ring = PaintCmd::FillRing {
+            outer: rect(5.0, 5.0, 30.0, 30.0),
+            outer_corners: round(9.0),
+            inner: rect(7.0, 8.0, 24.0, 22.0),
+            inner_corners: round(4.0),
+            color: BLUE,
+        };
+        let pm = rasterize_within(Limits { open: 0, work: 0 }, &[ring], 40, 40, &fonts(), &ImageStore::new());
+        for y in 0..40 {
+            for x in 0..40 {
+                let inside = (7..31).contains(&x) && (8..30).contains(&y);
+                let on_ring = (5..35).contains(&x) && (5..35).contains(&y) && !inside;
+                assert_eq!(rgb(&pm, x, y), if on_ring { [0, 0, 255] } else { [255; 3] }, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_of_its_own_size_costs_less() {
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(8, 6, vec![255; 8 * 6 * 4]).unwrap());
+        let cost = |width: f32, height: f32| {
+            let dest = rect(5.0, 5.0, width, height);
+            cost(&PaintCmd::Image { dest, image }, [0, 0, 40, 40], &fonts(), &images)
+        };
+        // With one more pixel on each side.
+        assert_eq!([cost(8.0, 6.0), cost(9.0, 6.0), cost(8.0, 7.0)], [10 * 8 * 8, 11 * 8 * 50, 10 * 9 * 50]);
+    }
+
+    #[test]
+    fn a_straight_gradient_with_a_stop_beyond_all_numbers_paints_nothing() {
+        // `f32::MAX` px on a line of half a pixel.
+        let stops = [0.0, f32::MAX].map(|at| GradientStop { color: RED, pos: Some(Length::Px(at)) });
+        let gradient = LinearGradient { line: GradientLine::Angle(90.0), stops: stops.to_vec() };
+        assert!(is_straight(&round(0.0), &gradient));
+        let cmd = PaintCmd::Gradient { rect: rect(1.0, 1.0, 0.5, 2.0), corners: round(0.0), gradient };
+        let pm = rasterize(&[cmd], 4, 4, &fonts(), &ImageStore::new());
+        assert_eq!(pm.data(), [255; 64]);
     }
 }

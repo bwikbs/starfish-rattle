@@ -249,7 +249,7 @@ fn outer_width(d: &Dimensions) -> f32 {
 
 /// Give the horizontal margins of a block, whose width is known, what is left of the containing
 /// block (CSS 2.1 §10.3.3).
-fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32) {
+pub(crate) fn share_margins(d: &mut Dimensions, auto: [bool; 2], cb_width: f32) {
     let total = outer_width(d);
     let left_over = cb_width - total;
     match auto {
@@ -328,9 +328,8 @@ fn layout_blocks<M: TextMeasurer>(
             // More than rounding.
             below(clear, at) > at + FITS
         };
-        let width = d.content.width;
         let adjoining = floats.adjoining();
-        let mut lead = leading(tree, child, width, cb_height, cx, adjoining, &cleared);
+        let mut lead = leading(tree, child, d.content, cb_height, cx, adjoining, &cleared);
         let alone = own_context(tree, child, cx.styled);
         // The top border edge, below the margins that meet there.
         let mut above = pending.join(lead.top);
@@ -344,7 +343,15 @@ fn layout_blocks<M: TextMeasurer>(
             at = below(lead.clear, from);
             // All that meets at its top edge does so there: nothing in it is cleared by its margin.
             let no = |_: Clear, _: Strut| false;
-            lead = leading(tree, child, width, cb_height, cx, Adjoining::default(), &no);
+            lead = leading(
+                tree,
+                child,
+                d.content,
+                cb_height,
+                cx,
+                Adjoining::default(),
+                &no,
+            );
             above = lead.top;
             (y, pending) = (at - above.sum(), Strut::default());
             (at_top, parted) = (false, true);

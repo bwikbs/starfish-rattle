@@ -49,6 +49,8 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 center { text-align: center }
 b, strong { font-weight: bold }
+small  { font-size: smaller }
+big    { font-size: larger }
 "#;
 
 /// Parse the UA default stylesheet.

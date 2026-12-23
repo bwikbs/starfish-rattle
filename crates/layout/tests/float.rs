@@ -476,6 +476,27 @@ fn a_formatting_context_beside_floats() {
 #[test]
 fn one_that_does_not_fit_leaves_its_margin() {
     check(&[
+        // Where the float is counts, not only how wide it is.
+        (
+            "<float:left;width:40px;height:40px></><width:28px><display:flex;width:12px;height:42px;margin:2px 0 0 5px></></>",
+            &[(0, 0, 40, 40), (0, 0, 28, 82), (5, 40, 12, 42)],
+        ),
+        (
+            "<float:right;width:40px;height:40px></><width:380px><display:flex;width:365px;height:42px;margin-top:2px></></>",
+            &[(360, 0, 40, 40), (0, 0, 380, 82), (0, 40, 365, 42)],
+        ),
+        (
+            "<float:right;width:40px;height:40px></><width:300px><display:flex;width:290px;height:42px;margin-top:2px></></>",
+            &[(360, 2, 40, 40), (0, 2, 300, 42), (0, 2, 290, 42)],
+        ),
+        (
+            "<float:left;width:40px;height:40px></><margin-left:50px><display:flex;width:340px;height:42px;margin-top:2px></></>",
+            &[(0, 2, 40, 40), (50, 2, 350, 42), (50, 2, 340, 42)],
+        ),
+        (
+            "<float:left;width:40px;height:40px></><float:left;width:90px;height:40px></><display:flex;width:290px;height:42px;margin-top:2px></>",
+            &[(0, 0, 40, 40), (40, 0, 90, 40), (0, 40, 290, 42)],
+        ),
         (
             "<float:left;width:350px;height:30px></><display:flex;width:90px;margin-top:60px;height:20px></>",
             &[(0, 0, 350, 30), (0, 30, 90, 20)],

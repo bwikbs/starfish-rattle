@@ -1316,3 +1316,25 @@ fn huge_factors_end() {
         }
     }
 }
+
+/// The width of a box around an image that is as high as it, whoever decides that height.
+#[test]
+fn images_as_high_as_what_holds_them() {
+    check(&[
+        // Its insets do.
+        (
+            "<position:relative;height:100px><abs;top:2px;bottom:5px><i height:100%></></>",
+            "0 0 400 100, 0 2 186 93, 0 2 186 93",
+        ),
+        // The line it is stretched to does.
+        (
+            "<flex;height:69px><flex;min-height:50px>a<i height:100%></></>",
+            "0 0 400 69, 0 0 148 69, 10 0 138 69",
+        ),
+        // A limit does, which was left out while the content of the row was measured.
+        (
+            "<height:100px><flex;flex-direction:column;border:2px solid;height:60%><inline-flex;height:80px;max-height:55px><float:left><i height:100%></></></></>",
+            "0 0 400 100, 2 2 396 60, 2 2 396 55, 2 2 110 55, 2 2 110 55",
+        ),
+    ]);
+}
