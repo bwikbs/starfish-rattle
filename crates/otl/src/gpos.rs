@@ -17,7 +17,8 @@ struct Adjustment {
 }
 
 pub(crate) fn position(gpos: &[u8], glyphs: &[GlyphInfo], positions: &mut [GlyphPosition]) {
-    if positions.len() != glyphs.len() {
+    // Most calls are for one letter, which has nothing to be kerned with.
+    if positions.len() != glyphs.len() || glyphs.len() < 2 {
         return;
     }
     let Some(lookups) = feature_lookups(gpos, b"kern") else { return };
