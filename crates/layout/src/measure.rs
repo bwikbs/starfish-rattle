@@ -37,9 +37,19 @@ impl<'a> FontQuery<'a> {
             family: &style.font_family,
             weight: style.font_weight,
             italic: style.italic,
-            size: style.font_size,
+            size: text_size(style.font_size),
             letter_spacing: style.letter_spacing,
         }
+    }
+}
+
+/// The size Chrome takes line metrics at: cut to 1/100 px. For widths it cuts that to 1/64 px, which
+/// is up to who measures.
+fn text_size(size: f32) -> f32 {
+    if size.abs() < 10_000.0 {
+        (size * 100.0).trunc() / 100.0
+    } else {
+        size
     }
 }
 
@@ -57,7 +67,9 @@ pub trait TextMeasurer {
 
     /// The width of each char of `text`, with kerning, a ligature's at its first char.
     fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32> {
-        text.chars().map(|c| self.measure(c.encode_utf8(&mut [0; 4]), font)).collect()
+        text.chars()
+            .map(|c| self.measure(c.encode_utf8(&mut [0; 4]), font))
+            .collect()
     }
 }
 
@@ -92,6 +104,20 @@ mod tests {
             size,
             letter_spacing: 0.0,
         }
+    }
+
+    /// As measured in Chrome.
+    #[test]
+    fn text_sizes_are_cut() {
+        for (size, want) in [
+            (16.0, 16.0),
+            (16.5, 16.5),
+            (18.703125, 18.7),
+            (17.129, 17.12),
+        ] {
+            assert_eq!(text_size(size), want, "{size}");
+        }
+        assert_eq!([0.0, 1e30].map(text_size), [0.0, 1e30]);
     }
 
     #[test]

@@ -18,12 +18,17 @@ pub use raster::rasterize;
 pub use starfish_font::{FontDb, GlyphBitmap};
 pub use starfish_raster::Pixmap;
 
-/// Lets layout measure with a `FontDb`, so that a measured width is what the painter's pen walks.
+/// Lets layout measure with a `FontDb`, so that a measured width is what the painter's pen walks, but for
+/// what Chrome cuts off the size.
 pub struct FontMeasurer<'a>(pub &'a FontDb);
 
 impl TextMeasurer for FontMeasurer<'_> {
     fn measure(&self, text: &str, font: &FontQuery) -> f32 {
-        self.0.advance_width(text, font.weight.0, font.size)
+        // Chrome takes widths at a size in whole 1/64 px. A heading of 18.72 px is 1/4 px narrower by that
+        // in 150 px, which can save a line.
+        let whole = font.size < 10_000.0;
+        let size = if whole { (font.size * 64.0).trunc() / 64.0 } else { font.size };
+        self.0.advance_width(text, font.weight.0, size)
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
@@ -107,6 +112,21 @@ mod tests {
         assert_eq!(FontMeasurer(&fonts).measure("AVfi", &q), pen);
         let want = LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 0.0 };
         assert_eq!(FontMeasurer(&fonts).line_metrics(&q), want);
+    }
+
+    #[test]
+    fn widths_are_at_a_size_in_64ths() {
+        let fonts = fonts();
+        let family = Vec::new();
+        let weight = starfish_style::FontWeight(400);
+        let measure = |size: f32| {
+            let q = FontQuery { family: &family, weight, italic: false, size, letter_spacing: 0.0 };
+            FontMeasurer(&fonts).measure("mm", &q)
+        };
+        for (size, in_64ths) in [(13.3, 851.0), (19.2, 1228.0), (18.73, 1198.0), (18.7, 1196.0)] {
+            assert_eq!(measure(size), fonts.advance_width("mm", 400, in_64ths / 64.0), "{size}");
+        }
+        assert_eq!(measure(12_345.677), fonts.advance_width("mm", 400, 12_345.677));
     }
 
     // From starfish-rs crates/paint/src/lib.rs @ 1a56606.

@@ -175,8 +175,8 @@ fn justify_content_space_evenly() {
     );
     let a = page.content("a");
     let b = page.content("b");
-    assert!((a.x - 200.0 / 3.0).abs() < 0.01);
-    assert!((b.x - (200.0 / 3.0 + 50.0 + 200.0 / 3.0)).abs() < 0.01);
+    assert!((a.x - 200.0 / 3.0).abs() < 1.0 / 64.0);
+    assert!((b.x - (200.0 / 3.0 + 50.0 + 200.0 / 3.0)).abs() < 1.0 / 64.0);
 }
 
 #[test]
@@ -1338,4 +1338,103 @@ fn images_as_high_as_what_holds_them() {
             "0 0 400 100, 2 2 396 60, 2 2 396 55, 2 2 110 55, 2 2 110 55",
         ),
     ]);
+}
+
+/// The first of each item's places and sizes on the axis across the page, in 1/64 px as in Chrome.
+#[test]
+fn shares_are_whole_64ths() {
+    let items = |n: usize, style: &str| format!("<p style='{style}'></p>").repeat(n);
+    let seven = "width:7px;flex:none";
+    for (style, inside, want) in [
+        // They add up to the width.
+        ("", items(3, "flex:1"), "0 2133, 2133 2134, 4267 2133"),
+        (
+            "",
+            ["70", "31", "50"]
+                .map(|w| items(1, &format!("width:{w}px")))
+                .concat(),
+            "0 2967, 2967 1314, 4281 2119",
+        ),
+        // Factors under 1 take a part, which is cut.
+        ("", items(1, "flex:.3333 0 0px"), "0 2133"),
+        (
+            "space-between",
+            items(4, seven),
+            "0 448, 1984 448, 3968 448, 5952 448",
+        ),
+        (
+            "space-around",
+            items(3, seven),
+            "842 448, 2975 448, 5109 448",
+        ),
+        (
+            "space-evenly",
+            items(5, seven),
+            "693 448, 1834 448, 2976 448, 4117 448, 5258 448",
+        ),
+        ("center", items(1, "width:7.02px"), "2975 449"),
+        // One that is very long takes nothing from the size of the next.
+        (
+            "",
+            items(1, "width:9000001px;flex:none") + &items(1, "width:7.02px;flex:none"),
+            "0 576000060, 576000060 449",
+        ),
+        (
+            "",
+            items(3, "width:7px;margin-left:auto"),
+            "1685 448, 3819 448, 5952 448",
+        ),
+    ] {
+        let css =
+            format!("body,p{{margin:0}} div{{display:flex;width:100px;justify-content:{style}}}");
+        let page = build(&format!("<div>{inside}</div>"), &css);
+        let boxes = page.tree.preorder().into_iter().map(|b| page.tree.get(b));
+        let own = boxes.filter(|b| page.doc.tag_name(b.style.node()) == Some("p"));
+        let got = own.map(|b| b.dimensions.content);
+        let got: Vec<String> = got
+            .map(|r| format!("{} {}", r.x * 64.0, r.width * 64.0))
+            .collect();
+        assert_eq!(got.join(", "), want, "{style} {inside}");
+    }
+}
+
+#[test]
+fn lines_and_middles_are_whole_64ths() {
+    // Tops and heights in 1/64 px.
+    for (css, p, n, want) in [
+        (
+            "flex-wrap:wrap;height:100px",
+            "width:100px",
+            3,
+            "0 2133, 2133 2134, 4267 2133",
+        ),
+        (
+            "align-items:center;height:21.02px",
+            "width:5px;height:4px",
+            1,
+            "544 256",
+        ),
+        (
+            "height:10px",
+            "margin:auto;width:5px;height:3.99px",
+            1,
+            "192 255",
+        ),
+        (
+            "flex-direction:column;justify-content:center;height:10px",
+            "height:3.99px",
+            1,
+            "192 255",
+        ),
+    ] {
+        let css = format!("body,p{{margin:0}} div{{display:flex;width:100px;{css}}} p{{{p}}}");
+        let page = build(&format!("<div>{}</div>", "<p></p>".repeat(n)), &css);
+        let boxes = page.tree.preorder().into_iter().map(|b| page.tree.get(b));
+        let own = boxes.filter(|b| page.doc.tag_name(b.style.node()) == Some("p"));
+        let got = own.map(|b| b.dimensions.content);
+        let got: Vec<String> = got
+            .map(|r| format!("{} {}", r.y * 64.0, r.height * 64.0))
+            .collect();
+        assert_eq!(got.join(", "), want, "{css}");
+    }
 }

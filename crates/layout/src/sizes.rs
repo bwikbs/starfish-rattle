@@ -5,12 +5,45 @@ use starfish_style::{BoxSizing, ComputedStyle, Length};
 
 use crate::dimensions::{Dimensions, EdgeSizes};
 
+/// From here on an `f32` has nothing below 1/64 px, and 64 times it can be too large for one.
+const LARGE: f32 = 131_072.0;
+
+/// `v` in whole 1/64 px, which is how Chrome has all lengths: toward 0. It does so with the lengths
+/// of a style, with parts and halves of a length, and with the other side of an image.
+pub(crate) fn cut(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0).trunc() / 64.0
+    } else {
+        v
+    }
+}
+
+/// As `cut`, but up, as Chrome has the widths of texts.
+pub(crate) fn cut_up(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0).ceil() / 64.0
+    } else {
+        v
+    }
+}
+
+/// As `cut`, but to the nearest, and a half up: places that are found by adding up parts.
+pub(crate) fn nearest(v: f32) -> f32 {
+    if v.abs() < LARGE {
+        (v * 64.0 + 0.5).floor() / 64.0
+    } else {
+        v
+    }
+}
+
 /// Resolve a `Length` against `basis`. `Auto` → `None`.
 pub(crate) fn resolve(len: Length, basis: f32) -> Option<f32> {
     match len {
-        Length::Px(v) => Some(v),
-        Length::Percent(p) => Some(p / 100.0 * basis),
-        Length::Calc { percent, px } => Some(basis * percent / 100.0 + px),
+        Length::Px(v) => Some(cut(v)),
+        // In this order: 29 % of 100 px are 29 px.
+        Length::Percent(p) => Some(cut(basis * p / 100.0)),
+        // The sum is cut, and not its parts.
+        Length::Calc { percent, px } => Some(cut(basis * percent / 100.0 + px)),
         Length::Auto => None,
     }
 }
@@ -129,6 +162,55 @@ fn limits(style: &ComputedStyle, lengths: [Length; 3], basis: Option<f32>, pb: f
 mod tests {
     use super::*;
 
+    /// In 1/64 px, as measured in Chrome.
+    #[test]
+    fn lengths_are_cut_to_64ths() {
+        use Length::{Percent, Px};
+        let calc = |percent: f32, px: f32| Length::Calc { percent, px };
+        for (length, basis, want) in [
+            (Px(10.009), 0.0, 640.0),
+            (Px(5.99), 0.0, 383.0),
+            (Px(-7.03), 0.0, -449.0),
+            (Px(0.01), 0.0, 0.0),
+            (Percent(33.333), 400.0, 8533.0),
+            (Percent(-3.333), 400.0, -853.0),
+            // Not a bit less, as with `p / 100.0` first.
+            (Percent(13.0), 225.0, 29.25 * 64.0),
+            (Percent(42.0), 75.0, 31.5 * 64.0),
+            (Percent(29.0), 100.0, 29.0 * 64.0),
+            // 2133.33 and 321.92 in 1/64 px, whose sum is cut once; with nothing to be a part of, too.
+            (calc(33.3333, 5.03), 100.0, 2455.0),
+            (calc(33.3333, 5.03), 0.0, 321.0),
+            (calc(33.3333, -33.35), 100.0, -1.0),
+        ] {
+            assert_eq!(resolve(length, basis), Some(want / 64.0), "{length:?}");
+        }
+        assert_eq!(gap(calc(33.3333, 5.03), Some(100.0)), 2455.0 / 64.0);
+        assert_eq!(gap(calc(33.3333, 5.03), None), 321.0 / 64.0);
+    }
+
+    #[test]
+    fn long_lengths_stay() {
+        for v in [
+            131_072.02,
+            262_143.98,
+            262_144.03,
+            1e9,
+            1e38,
+            f32::MAX,
+            f32::INFINITY,
+        ] {
+            for v in [v, -v] {
+                assert_eq!([cut(v), cut_up(v), nearest(v)], [v; 3]);
+            }
+        }
+        assert!(cut(f32::NAN).is_nan());
+        let some = [1.01, -1.01, 1.0, 0.0078125, -0.0078125].map(|v: f32| v);
+        assert_eq!(some.map(cut), [1.0, -1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(some.map(cut_up), [1.015625, -1.0, 1.0, 0.015625, 0.0]);
+        assert_eq!(some.map(nearest), [1.015625, -1.015625, 1.0, 0.015625, 0.0]);
+    }
+
     #[test]
     fn limits_of_the_content_box() {
         use BoxSizing::{BorderBox, ContentBox};
@@ -174,19 +256,34 @@ mod tests {
             ),
             (
                 ContentBox,
-                [(50.0, 5.0), (10.0, -30.0), (75.0, -10.0)].map(|(percent, px)| Calc { percent, px }),
+                [(50.0, 5.0), (10.0, -30.0), (75.0, -10.0)]
+                    .map(|(percent, px)| Calc { percent, px }),
                 (Some(105.0), 0.0, 140.0),
                 (None, 0.0, inf),
             ),
             (
                 ContentBox,
-                [Auto, Calc { percent: 10.0, px: 50.0 }, Auto],
+                [
+                    Auto,
+                    Calc {
+                        percent: 10.0,
+                        px: 50.0,
+                    },
+                    Auto,
+                ],
                 (None, 70.0, inf),
                 (None, 50.0, inf),
             ),
             (
                 BorderBox,
-                [Auto, Calc { percent: 10.0, px: 50.0 }, Auto],
+                [
+                    Auto,
+                    Calc {
+                        percent: 10.0,
+                        px: 50.0,
+                    },
+                    Auto,
+                ],
                 (None, 40.0, inf),
                 (None, 20.0, inf),
             ),
@@ -226,7 +323,11 @@ mod tests {
             (Length::Percent(10.0), 20.0, 0.0),
             (Length::Px(3.0), 3.0, 3.0),
         ] {
-            assert_eq!((gap(len, Some(200.0)), gap(len, None)), (known, unknown), "{len:?}");
+            assert_eq!(
+                (gap(len, Some(200.0)), gap(len, None)),
+                (known, unknown),
+                "{len:?}"
+            );
         }
     }
 
@@ -268,13 +369,25 @@ mod tests {
         style.margin_left = Length::Auto;
         style.padding_bottom = Length::Percent(5.0);
         style.border_right_width = 3.0;
-        style.margin_bottom = Length::Calc { percent: 10.0, px: -50.0 };
-        style.padding_top = Length::Calc { percent: 10.0, px: -50.0 };
-        style.padding_left = Length::Calc { percent: 10.0, px: 1.0 };
+        style.margin_bottom = Length::Calc {
+            percent: 10.0,
+            px: -50.0,
+        };
+        style.padding_top = Length::Calc {
+            percent: 10.0,
+            px: -50.0,
+        };
+        style.padding_left = Length::Calc {
+            percent: 10.0,
+            px: 1.0,
+        };
         let d = edges(&style, 200.0);
         assert_eq!((d.margin.top, d.margin.left), (20.0, 0.0));
         assert_eq!((d.padding.bottom, d.border.right), (10.0, 3.0));
-        assert_eq!((d.margin.bottom, d.padding.top, d.padding.left), (-30.0, 0.0, 21.0));
+        assert_eq!(
+            (d.margin.bottom, d.padding.top, d.padding.left),
+            (-30.0, 0.0, 21.0)
+        );
         assert_eq!(d.content, crate::Rect::default());
     }
 }
