@@ -271,6 +271,9 @@ pub(crate) fn apply_declaration(
 
         // `em` and `%` on font-size resolve against the *parent* font-size.
         "font-size" => set(&mut style.font_size, single(comps, |c| {
+            if let Some(size) = font_size_word(c, ctx.parent_font_size) {
+                return Some(size);
+            }
             let size = length_pct(c, ctx.parent_font_size, rem).filter(|_| !is_negative(c));
             match size? {
                 Length::Px(px) => Some(px),
@@ -290,6 +293,23 @@ pub(crate) fn apply_declaration(
         "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
         name => effects::apply(style, name, &decl.value, em, rem, pending),
     }
+}
+
+/// The keywords of `font-size`, as Chrome has them for a `medium` of 16 px.
+fn font_size_word(c: &Component, parent: f32) -> Option<f32> {
+    let words = [
+        ("smaller", in_range(parent / 1.2)),
+        ("larger", in_range(parent * 1.2)),
+        ("xx-small", 9.0),
+        ("x-small", 10.0),
+        ("small", 13.0),
+        ("medium", 16.0),
+        ("large", 18.0),
+        ("x-large", 24.0),
+        ("xx-large", 32.0),
+        ("xxx-large", 48.0),
+    ];
+    words.into_iter().find(|(word, _)| is_word(c, word)).map(|(_, size)| size)
 }
 
 pub(crate) fn set<T>(slot: &mut T, value: Option<T>) {

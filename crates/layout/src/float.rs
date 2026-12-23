@@ -26,19 +26,58 @@ pub(crate) struct FloatContext {
 }
 
 /// The floats that the next margin moves, along with the top edge they are at.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Adjoining {
     left: bool,
     right: bool,
-    /// The margin box of the widest one.
-    pub(crate) width: f32,
+    /// What they leave between them, across the page.
+    start: f32,
+    end: f32,
+}
+
+impl Default for Adjoining {
+    fn default() -> Adjoining {
+        Adjoining {
+            left: false,
+            right: false,
+            start: f32::NEG_INFINITY,
+            end: f32::INFINITY,
+        }
+    }
 }
 
 impl Adjoining {
-    pub(crate) fn add(&mut self, left: bool, width: f32) {
+    /// `x` and `width` are those of the margin box.
+    pub(crate) fn add(&mut self, left: bool, x: f32, width: f32) {
         self.left |= left;
         self.right |= !left;
-        self.width = self.width.max(width);
+        if width <= 0.0 {
+            return;
+        }
+        if left {
+            self.start = self.start.max(x + width);
+        } else {
+            self.end = self.end.min(x);
+        }
+    }
+
+    /// Add one in a box from `left` to `right`, next to the others if there is room. Else it is below
+    /// them and only counts for `clear`.
+    pub(crate) fn add_beside(&mut self, is_left: bool, left: f32, right: f32, width: f32) {
+        let (start, end) = (self.start.max(left), self.end.min(right));
+        let fits = width <= end - start + FITS || (start, end) == (left, right);
+        let x = if is_left { start } else { end - width };
+        self.add(is_left, x, if fits { width } else { 0.0 });
+    }
+
+    /// Whether a box that keeps clear of them fits beside them in `left..right`, where it is `width`
+    /// wide between its `margins`.
+    pub(crate) fn has_room(self, left: f32, right: f32, margins: [f32; 2], width: f32) -> bool {
+        if self.start <= left && self.end >= right {
+            return true;
+        }
+        let room = self.end.min(right - margins[1]) - self.start.max(left + margins[0]);
+        room > 0.0 && width <= room + FITS
     }
 
     /// Whether `clear` names one of them.
@@ -140,7 +179,8 @@ impl FloatContext {
         self.top = Some(self.lowest_top(margin_box.y));
         if let Some(adjoining) = &mut self.adjoining {
             let obstacle = is_obstacle(&margin_box);
-            adjoining.add(left, if obstacle { margin_box.width } else { 0.0 });
+            let width = if obstacle { margin_box.width } else { 0.0 };
+            adjoining.add(left, margin_box.x, width);
         }
     }
 }
