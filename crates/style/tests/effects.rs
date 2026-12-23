@@ -206,7 +206,7 @@ fn background_values() {
     for part in [
         "0 0", "0px 0em", "left top", "center", "30% 70%", "right 10% bottom 0", "no-repeat", "repeat-x", "repeat-y",
         "round", "repeat space", "scroll", "local", "0 0 / auto", "0 0 / cover", "0 0 / contain", "0 0 / 100%",
-        "left / 100% 100%", "0 0 / auto 100%", "center / cover no-repeat local",
+        "left / 100% 100%", "0 0 / auto 100%", "center / cover no-repeat local", "padding-box border-box",
     ] {
         assert_eq!(with(part), (NONE, None), "{part}");
         assert_eq!(with(&format!("url(x) {part} blue")), (BLUE, None), "{part}");
@@ -218,8 +218,8 @@ fn background_values() {
         "10px", "10px top", "left 10px", "0 1em", "left 10px top", "left top 10px", "top left 10px", "top 10px left",
         "center top 10px", "center left 10px", "left 10px center", "top 10px center", "center 10px",
         "left 10px top 10px", "top 10px left 10px", "calc(1px + 1%) -5px", "10px / cover", "0 0 / 10px auto",
-        "left/50%", "0 0 / 100% 50%", "0 0 / 0", "0 0 / calc(100%)", "fixed", "border-box", "border-box padding-box",
-        "border-box border-box", "text", "border-box text", "border-box fixed padding-box",
+        "left/50%", "0 0 / 100% 50%", "0 0 / 0", "0 0 / calc(100%)", "fixed", "border-box", "padding-box",
+        "border-box padding-box", "border-box border-box", "text", "border-box text", "border-box fixed padding-box",
         "center/cover no-repeat fixed",
     ] {
         assert_eq!(with(part), (NONE, None), "{part}");
@@ -227,11 +227,16 @@ fn background_values() {
         assert_eq!(with(&format!("{part} linear-gradient(red, blue) blue")), (BLUE, None), "{part}");
     }
     // Images that are not drawn.
+    let long = format!("linear-gradient({}blue)", "red, ".repeat(300));
     for image in [
         "url(x)", "url('x')", "url(x), url(y) top, none", "radial-gradient(red, blue)", "conic-gradient(red, blue)",
         "-webkit-linear-gradient(top, red, blue)", "repeating-linear-gradient(red, blue)", "image-set('x' 1x)",
         "linear-gradient(red, blue), none", "none, linear-gradient(red, blue)", "url(x), linear-gradient(red, blue)",
-        "linear-gradient(red, blue), linear-gradient(red, blue)",
+        "linear-gradient(red, blue), linear-gradient(red, blue)", "linear-gradient(red, 30%, blue)",
+        "linear-gradient(currentcolor, blue)", "linear-gradient(in oklab, red, blue)", "linear-gradient(red)",
+        "linear-gradient(red calc(1px), blue)", "linear-gradient(red 1vw, blue)", &long,
+        // Chrome drops this one with its color.
+        "linear-gradient(red, foo)",
     ] {
         assert_eq!(with(image), kept, "{image}");
         assert_eq!(with(&format!("{image} blue")), (BLUE, None), "{image} blue");
@@ -240,13 +245,14 @@ fn background_values() {
     for bad in [
         "blue bogus", "bogus", "none none", "blue blue", "blue red", "#12", "rgb(1, 2)", "blue, url(x)", "url(x),",
         ", blue",
-        "linear-gradient(red, blue) linear-gradient(red, blue)", "linear-gradient(red, foo) blue", "url(x) none",
+        "linear-gradient(red, blue) linear-gradient(red, blue)", "url(x) none", "red, linear-gradient(red, blue)",
         "left right", "left left", "top 10px", "10px left", "center 10px top", "left center 10px", "10px 10px 10px",
         "left top left", "left blue top", "left 1px top 1px 1px", "/ cover", "0 0 /", "0 0 / -5px", "0 0 / cover cover",
         "0 0 / auto auto auto", "0 0 / red", "5", "repeat-x repeat", "repeat repeat repeat", "fixed scroll", "red-box",
-        "border-box padding-box content-box", "text text", "1s", "'x'", "foo(x) blue", "blue inherit", "",
+        "border-box padding-box content-box", "padding-box border-box text", "text text", "1s", "'x'", "foo(x) blue", "blue inherit",
+        "",
         // Chrome takes these.
-        "currentcolor", "linear-gradient(red) blue", "oklch(0.5 0.1 90)", "1vw",
+        "currentcolor", "oklch(0.5 0.1 90)", "1vw",
     ] {
         assert_eq!(with(bad), kept, "{bad:?}");
     }

@@ -23,7 +23,7 @@ const MAX_STOPS: usize = 64;
 
 /// The longest gradient, in bytes, and the longest `background`, in components. Each element that a
 /// declaration applies to reads it again.
-// shortcut: a longer one is dropped; raise them, or parse once as for `font-family`, if a page needs more.
+// shortcut: a longer one is not read; raise them, or parse once as for `font-family`, if a page needs more.
 const MAX_GRADIENT: usize = 1024;
 const MAX_BACKGROUND: usize = 256;
 
@@ -124,8 +124,10 @@ fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
         } else if !image && is_word(c, "none") {
             image = true;
         } else if !image && let Component::Function { name, raw_args } = c && name == "linear-gradient" {
-            layer.gradient = Some(gradient_of(raw_args, em, rem)?);
             image = true;
+            // shortcut: an invalid one passes too, as `gradient_of` does not tell it from one that it can't read.
+            layer.gradient = gradient_of(raw_args, em, rem);
+            layer.lost = layer.gradient.is_none();
         } else if !image && is_other_image(c) {
             image = true;
             layer.lost = true;
@@ -138,6 +140,9 @@ fn layer_of(comps: &[Component], em: f32, rem: f32) -> Option<Layer> {
         } else if !attachment && ["scroll", "fixed", "local"].iter().any(|word| is_word(c, word)) {
             attachment = true;
             fills &= !is_word(c, "fixed");
+        } else if boxes == 0 && let [a, b, ..] = rest && is_word(a, "padding-box") && is_word(b, "border-box") {
+            // The initial values.
+            (boxes, len) = (2, 2);
         } else if boxes < 2 && ["border-box", "padding-box", "content-box"].iter().any(|word| is_word(c, word)) {
             boxes += 1;
             fills = false;
