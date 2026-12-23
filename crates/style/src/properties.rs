@@ -44,7 +44,8 @@ pub(crate) struct EmContext {
 }
 
 /// Applies `inherit`, `initial` or `unset`, if that is the value of `decl` and its property is one that the UA
-/// sheet or an attribute can set. `border_color` is as in [`apply_declaration`].
+/// sheet or an attribute can set, `background-image` or `border-radius`. `border_color` is as in
+/// [`apply_declaration`].
 // shortcut: other properties ignore these words like an invalid value, and all ignore `revert`; add a
 // property when a page needs it.
 pub(crate) fn apply_wide_keyword(
@@ -69,7 +70,9 @@ pub(crate) fn apply_wide_keyword(
     } else {
         return false;
     };
-    let width = |of_parent: f32| if from_parent { of_parent } else { MEDIUM };
+    // Without a style the parent's width is lost, so it counts as `medium`.
+    let keeps_width = from_parent && parent.border_style != BorderStyle::None;
+    let width = |of_parent: f32| if keeps_width { of_parent } else { MEDIUM };
     // Whether `name` is `prefix`, or the longhand of it for this side.
     let side = |prefix: &str, side: &str| {
         name.strip_prefix(prefix).is_some_and(|rest: &str| rest.is_empty() || rest.strip_prefix('-') == Some(side))
@@ -85,6 +88,8 @@ pub(crate) fn apply_wide_keyword(
             style.background_image = from.background_image.clone();
         }
         "background-color" => style.background_color = from.background_color,
+        "background-image" => style.background_image = from.background_image.clone(),
+        "border-radius" => style.border_radius = from.border_radius,
         "font-size" => style.font_size = from.font_size,
         "font-weight" => style.font_weight = from.font_weight,
         "font-family" => style.font_family = Rc::clone(&from.font_family),
@@ -324,11 +329,11 @@ pub(crate) fn length_pct(c: &Component, em: f32, rem: f32) -> Option<Length> {
     }
 }
 
-fn auto(c: &Component) -> Option<Length> {
+pub(crate) fn auto(c: &Component) -> Option<Length> {
     is_word(c, "auto").then_some(Length::Auto)
 }
 
-fn is_word(c: &Component, word: &str) -> bool {
+pub(crate) fn is_word(c: &Component, word: &str) -> bool {
     matches!(c, Component::Keyword(k) if k.eq_ignore_ascii_case(word))
 }
 
@@ -357,11 +362,11 @@ fn border_width_of(c: &Component, em: f32, rem: f32) -> Option<f32> {
     }
 }
 
-fn is_current_color(c: &Component) -> Option<()> {
+pub(crate) fn is_current_color(c: &Component) -> Option<()> {
     is_word(c, "currentcolor").then_some(())
 }
 
-fn as_color(comps: &[Component]) -> Option<Rgba> {
+pub(crate) fn as_color(comps: &[Component]) -> Option<Rgba> {
     match comps {
         [Component::Color(c)] => Some(*c),
         _ => None,
@@ -634,7 +639,7 @@ fn text_align_of(comps: &[Component]) -> Option<TextAlign> {
 }
 
 /// A comma list of strings and of names written as words. Read from the source
-/// text, because in the components a word such as `Red` is a color.
+/// text, because in the components a word such as `Red` is a color. A word that CSS reserves is no name.
 pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
     let mut tokens = Tokenizer::new(raw);
     let mut out = Vec::new();
@@ -654,6 +659,10 @@ pub(crate) fn font_family_of(raw: &str) -> Option<Vec<String>> {
                 name.push_str(&word);
             }
             end @ (Token::Comma | Token::Eof) if quoted || !name.is_empty() => {
+                let reserved = ["inherit", "initial", "unset", "revert", "revert-layer", "default"];
+                if !quoted && reserved.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+                    return None;
+                }
                 out.push(std::mem::take(&mut name));
                 quoted = false;
                 if end == Token::Eof {
@@ -727,14 +736,18 @@ pub(crate) fn border_color_of(c: &Component) -> Option<Option<Rgba>> {
 /// A math function, which may be a length. Its value is not computed, so it counts as `medium`.
 // shortcut: without a letter there is no unit, as in `calc(1%)`, but no other type error is found.
 fn math_width(c: &Component) -> Option<f32> {
-    let Component::Function { name, raw_args } = c else {
+    let Component::Function { raw_args, .. } = c else {
         return None;
     };
+    (is_math(c) && raw_args.contains(|c: char| c.is_ascii_alphabetic())).then_some(MEDIUM)
+}
+
+/// A math function, whose value is not computed.
+pub(crate) fn is_math(c: &Component) -> bool {
     let math = [
         "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "hypot", "random",
     ];
-    let length = math.contains(&name.as_str()) && raw_args.contains(|c: char| c.is_ascii_alphabetic());
-    length.then_some(MEDIUM)
+    matches!(c, Component::Function { name, .. } if math.contains(&name.as_str()))
 }
 
 /// Whether anything can take the place of `c`, so that it makes no declaration invalid.

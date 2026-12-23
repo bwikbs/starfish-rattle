@@ -47,8 +47,13 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
+  - `currentcolor`는 테두리와 `box-shadow`에서만 듣는다. `background`, `background-color`와 그라디언트에서는 선언을 버린다.
+  - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()` 위치는 선언을 버린다. 색 위치는 앞의 64개만 남기고, 4096바이트가 넘는 그라디언트는 버린다.
+  - `background`에 모르는 이미지나 위치, 반복이 섞이면 색만 남고, 색이 없으면 투명하다(앞에 적은 `background: red`로 돌아가지 않는다). `url()`이나 `radial-gradient()`의 인자가 틀린 것은 가려내지 못한다. `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
+  - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
+  - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
-  - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
+  - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)과 `background-image`, `border-radius`에서만 듣고, `box-shadow`는 `initial`과 `unset`만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
   - 높은 낱말이 float 아래로 밀려난 줄은 그 자리의 좁은 띠로 다시 나누지 않는다.
   - float 옆에 남은 폭이 0이면 폭이 auto인 서식 문맥 상자는 float 아래로 간다(Chrome은 폭 0으로 그 자리에 두어 보이지 않는다. starfish-rs와 같다).

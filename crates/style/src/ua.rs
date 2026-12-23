@@ -44,7 +44,7 @@ ul ol ul, ul ul dir, ul ul menu, ul ul ul { list-style-type: square }
 dl, pre, listing, plaintext, xmp { margin: 1em 0 }
 dd     { margin-left: 40px }
 blockquote, figure { margin: 1em 40px }
-hr     { margin: .5em auto; border: 1px solid gray }
+hr     { margin: .5em auto; color: gray; border: 1px solid }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 center { text-align: center }
