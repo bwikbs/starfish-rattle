@@ -21,7 +21,9 @@ STAND_IN = """#!/bin/bash
 html=$2; [ "$1" = render ] || html=$3
 name=$(awk -v html="$html" '$2 == html { print $1 }' tool/m2-pages.txt)
 case $1 in
-  render) from=out/test-gate/$name.png; [ -e "$from" ] || from=tests/golden/m2/$name.png
+  render) name=$(basename "$6" .png); from=out/test-gate/$name.png
+    if [[ $M2B && $html = */m2b/* && $name != cut ]]; then eval "$M2B"; fi
+    [ -e "$from" ] || from=tests/golden/m2b/$name.png; [ -e "$from" ] || from=tests/golden/m2/$name.png
     [ -e "$from" ] || from=tests/golden/$name.png; cp "$from" "$6" ;;
   dump) from=out/test-gate/$name.txt; [ -e "$from" ] || from=tests/vectors/m2/$name-display.txt
     [ -e "$from" ] || from=tests/vectors/$name-display.txt; cat "$from" ;;
@@ -52,7 +54,8 @@ def write_png(path, width, pixels):
 
 def changed(name, spots, by, to=OUT):
     """The golden with the green of the pixels `spots` changed by `by`."""
-    width, _, pixels = pngdiff.read_png(ROOT / f"tests/golden/m2/{name}.png")
+    golden = next(ROOT.glob(f"tests/golden/m2*/{name}.png"))
+    width, _, pixels = pngdiff.read_png(golden)
     for x, y in spots:
         r, g, b, a = pixels[y * width + x]
         pixels[y * width + x] = r, g - by if g >= by else g + by, b, a
@@ -70,7 +73,24 @@ OUT.mkdir(parents=True)
 (OUT / "starfish").write_text(STAND_IN)
 (OUT / "starfish").chmod(0o755)
 
-expect("every golden and vector passes", ["tool/gate-m2.sh"], 0)
+listed = [line.split() for table in ("m2-pages.txt", "m2b-pages.txt")
+          for line in (ROOT / "tool" / table).read_text().splitlines() if line and line[0] != "#"]
+names = [line[0] for line in listed if "skip" not in line]
+expect("every golden and vector passes", ["tool/gate-m2.sh", *names], 0)
+# A tree of its own with two pages, one of which waits.
+few = OUT / "few"
+(few / "tool").mkdir(parents=True)
+(few / "tests").symlink_to(ROOT / "tests")
+for name in ("gate-m2.sh", "pngdiff.py"):
+    (few / "tool" / name).write_bytes((ROOT / "tool" / name).read_bytes())
+(few / "tool/m2-pages.txt").write_text("page tests/fixtures/page.html 400 ref\n")
+(few / "tool/m2b-pages.txt").write_text("sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT\n")
+gate = ["bash", str(few / "tool/gate-m2.sh")]
+expect("a page that waits passes", gate, 1)
+expect("a page that waits is wrong", gate, 0, M2B="from=tests/golden/m2/page.png")
+expect("a page that waits is wrong, and it is asked for", [*gate, "sel"], 1, M2B="from=tests/golden/m2/page.png")
+expect("a page that waits needs a flag that there is not", gate, 0, M2B="echo unknown flag >&2; exit 1")
+expect("a page that waits crashes the program", gate, 1, M2B="exit 134")
 corner = [(0, 0)]
 picture("e2m2", "a pixel is off by 1", corner, 1, 1)
 picture("e2m1", "a pixel beside a marker is off by 1", [(38, 134)], 1, 1)
@@ -100,6 +120,20 @@ picture("fxmisc", "a pixel is off by 1", corner, 1, 1)
 picture("boxedimg", "a pixel of an image is off by 1", [(10, 45)], 1, 1)
 picture("opinl", "a pixel of the image is off by 1", [(20, 10)], 1, 0)
 picture("opinl", "a pixel of the image is off by 2", [(20, 10)], 2, 1)
+
+# Names win over `wait:`, so these stay when it goes.
+picture("sel", "a pixel is off by 1", corner, 1, 1)
+picture("over", "a pixel in a round corner is off by 80", [(9, 55)], 80, 0)
+picture("over", "a pixel in a round corner is off by 81", [(9, 55)], 81, 1)
+picture("over", "a pixel outside of them is off by 1", [(50, 60)], 1, 1)
+picture("rimg", "a pixel between the round corners is off by 2", [(120, 45)], 2, 0)
+picture("rimg", "a pixel between the round corners is off by 3", [(120, 45)], 3, 1)
+picture("glyphs", "a pixel is off by 48", corner, 48, 0)
+picture("glyphs", "a pixel is off by 49", corner, 49, 1)
+picture("form", "a check box looks different", [(18, 420)], 200, 0)
+picture("form", "a pixel beside it is off by 1", [(18, 412)], 1, 1)
+picture("table2", "12 pixels are off", [(x, 0) for x in range(12)], 200, 0)
+picture("table2", "13 pixels are off", [(x, 0) for x in range(13)], 200, 1)
 
 (OUT / "e2m3.png").write_bytes((ROOT / "tests/golden/m2/e2m2.png").read_bytes())
 expect("e2m3: a picture of another size", ["tool/gate-m2.sh", "e2m3"], 1)
@@ -134,6 +168,7 @@ empty = OUT / "empty"
 (empty / "tool/gate-m2.sh").write_bytes((ROOT / "tool/gate-m2.sh").read_bytes())
 (empty / "tool/m2-pages.txt").write_text("# no page\n")
 expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
+(empty / "tool/m2b-pages.txt").write_text("")
 (empty / "tool/m2-pages.txt").unlink()
 expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 expect("chrome-diff: there is no Chrome", ["tool/chrome-diff.sh", "--write", "neg"], 1, CHROME="no-such-chrome")
@@ -147,4 +182,9 @@ expect("pngdiff: it is outside --rows 300", [*diff, "--rows", "300"], 0)
 expect("pngdiff: it is in --rows 301", [*diff, "--rows", "301"], 1)
 expect("pngdiff: more rows than there are", [*diff, "--rows", "901"], 2)
 expect("pngdiff: --far alone", [*diff, "--far", "2"], 2)
+expect("pngdiff: --outside-delta alone", [*diff, "--outside-delta", "9"], 2)
+
+expect("check-letters: the pages", ["tool/check-letters.py"], 0)
+(OUT / "letters.html").write_text("<p>a &#xd55c;", encoding="utf-8")
+expect("check-letters: a letter that DejaVu Sans has not", ["tool/check-letters.py", str(OUT / "letters.html")], 1)
 sys.exit(failed)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tool/chrome-diff.sh [--write] NAME..
-# Takes a screenshot of pages of m2-pages.txt with Chrome, and says how far the golden and our own picture are from it.
+# Takes a screenshot of pages of m2-pages.txt and m2b-pages.txt with Chrome, and says how far the golden and our own picture are from it.
 # With --write the screenshot becomes the golden, which is only for the pages where starfish-rs is wrong.
 # Chrome is $CHROME (google-chrome), and ours is $STARFISH (the release build of cargo, skipped if there is none).
 # Text looks different in Chrome, so most pages have it transparent. The pictures stay in out/chrome-diff.
@@ -46,9 +46,10 @@ compare() {
 
 failed=0
 for wanted; do
-  line=$(grep "^$wanted " tool/m2-pages.txt) || { echo "error: no page $wanted in tool/m2-pages.txt" >&2; exit 2; }
+  line=$(grep -h "^$wanted " tool/m2-pages.txt tool/m2b-pages.txt) || { echo "error: no page $wanted in the lists" >&2; exit 2; }
   read -r name html width from _ <<< "$line"
   golden=tests/golden/m2/$name.png
+  [[ $html != */m2b/* ]] || golden=tests/golden/m2b/$name.png
   [ "$name" != demo ] || golden=tests/golden/demo.png
   options=()
   if [ "$write" ]; then

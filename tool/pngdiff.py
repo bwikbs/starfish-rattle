@@ -138,6 +138,8 @@ def main():
                         help="A has this opaque color there")
     parser.add_argument("--region", type=region, action="append", default=[], metavar="X0,Y0,X1,Y1",
                         help="pixels differ only inside the regions (corners included)")
+    parser.add_argument("--outside-delta", type=natural, default=0, metavar="D",
+                        help="with --region: outside of them, a channel may still differ by D")
     parser.add_argument("--ink-tolerance", type=tolerance, metavar="T",
                         help="in each region, the ink of A / that of B is in 1-T ..= 1/(1-T)")
     parser.add_argument("--write-diff", metavar="OUT.ppm", help="write a picture with the differing pixels in red")
@@ -145,6 +147,8 @@ def main():
     args = parser.parse_args()
     if args.ink_tolerance is not None and not args.region:
         parser.error("--ink-tolerance needs a --region")
+    if args.outside_delta and not args.region:
+        parser.error("--outside-delta needs a --region")
     if (args.far is None) != (args.max_far_pixels is None):
         parser.error("--far and --max-far-pixels need each other")
 
@@ -204,7 +208,7 @@ def main():
         expect(found == color, f"probe {x},{y} is {bytes(found).hex()}, not {bytes(color).hex()}")
     if args.region:
         outside = sum(not any(x0 <= i % width <= x1 and y0 <= i // width <= y1 for x0, y0, x1, y1 in args.region)
-                      for i in differing)
+                      for i in differing if any(abs(p - q) > args.outside_delta for p, q in zip(a[i], b[i])))
         print(f"outside_regions {outside}")
         expect(outside == 0, "pixels differ outside the regions")
     for x0, y0, x1, y1 in args.region:
