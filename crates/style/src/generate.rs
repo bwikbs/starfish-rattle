@@ -6,16 +6,17 @@
 use std::rc::Rc;
 
 use starfish_css::tokenizer::{Token, Tokenizer};
-use starfish_css::{Component, Specificity, parse_components};
+use starfish_css::{Component, Declaration, Specificity, parse_components};
 use starfish_dom::{Document, NodeId};
 
 use crate::cascade::PlacedRule;
 use crate::computed::ComputedStyle;
+use crate::vars::{CustomProps, VarCache};
 
 /// The most bytes of the text of one box. What is longer is cut.
 const MAX_TEXT: usize = 64 * 1024;
 /// The same for all texts of a page.
-const MAX_TEXTS: usize = 16 * 1024 * 1024;
+const MAX_TEXTS: usize = 4 * 1024 * 1024;
 
 /// A part of `content`.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,26 +34,39 @@ pub(crate) enum Item {
 /// `None` is for `none` and all else that makes no box.
 type Content = Option<Rc<Vec<Item>>>;
 
+/// A valid `content` of a rule.
+enum Declared<'a> {
+    Known(Content),
+    /// With a `var()`: valid, whatever comes out. `place` is its id for the `VarCache`, and `read` the last result.
+    Var { place: usize, declaration: &'a Declaration, read: Option<(Rc<Declaration>, Content)> },
+}
+
 /// The valid `content` of each rule for a pseudo-element: the normal one and the `!important` one.
-pub(crate) struct Contents {
+pub(crate) struct Contents<'a> {
     // Not a map: a look at one for each rule that matches took far longer than the cascade.
-    of_rules: Vec<[Option<Content>; 2]>,
+    of_rules: Vec<[Option<Declared<'a>>; 2]>,
     /// Those before it are of the UA sheet.
     first_author: usize,
 }
 
-impl Contents {
-    pub(crate) fn new(rules: &[PlacedRule], first_author: usize) -> Contents {
-        let mut of_rules = vec![[None, None]; rules.len()];
-        for (placed, of_rule) in rules.iter().zip(&mut of_rules) {
-            if placed.rule.selectors.iter().all(|s| s.pseudo.is_none()) {
-                continue;
-            }
-            for d in placed.rule.declarations.iter().filter(|d| d.name == "content") {
-                if let Some(content) = content_of(&d.value.components) {
-                    of_rule[usize::from(d.important)] = Some(content);
+impl<'a> Contents<'a> {
+    pub(crate) fn new(rules: &[PlacedRule<'a>], first_author: usize) -> Contents<'a> {
+        let mut of_rules = Vec::with_capacity(rules.len());
+        for placed in rules {
+            let mut of_rule = [None, None];
+            if placed.rule.selectors.iter().any(|s| s.pseudo.is_some()) {
+                for (i, declaration) in placed.rule.declarations.iter().enumerate().filter(|(_, d)| d.name == "content") {
+                    let declared = if placed.vars[i] {
+                        Some(Declared::Var { place: placed.source_order + i, declaration, read: None })
+                    } else {
+                        content_of(&declaration.value.components).map(Declared::Known)
+                    };
+                    if declared.is_some() {
+                        of_rule[usize::from(declaration.important)] = declared;
+                    }
                 }
             }
+            of_rules.push(of_rule);
         }
         Contents { of_rules, first_author }
     }
@@ -61,21 +75,43 @@ impl Contents {
         self.of_rules[rule].iter().any(|c| c.is_some())
     }
 
-    /// The `content` that the cascade of the rules `matched` gives.
+    /// The `content` that wins in the cascade of the rules `matched`, for [`Contents::read`]. `None` if it makes no box.
     // `cascade()` does not read it, because it is of no use in a `ComputedStyle`.
-    pub(crate) fn of(&self, matched: &[(usize, Specificity)]) -> Content {
+    pub(crate) fn winner(&self, matched: &[(usize, Specificity)]) -> Option<(usize, bool)> {
         let mut best = None;
         for &(rule, specificity) in matched {
             for important in [false, true] {
-                if let Some(content) = &self.of_rules[rule][usize::from(important)] {
-                    let key = (important, rule >= self.first_author, specificity, rule);
-                    if best.as_ref().is_none_or(|(k, _)| *k < key) {
-                        best = Some((key, content));
-                    }
+                if self.of_rules[rule][usize::from(important)].is_some() {
+                    best = best.max(Some((important, rule >= self.first_author, specificity, rule)));
                 }
             }
         }
-        best.and_then(|(_, content)| content.clone())
+        let (important, _, _, rule) = best?;
+        let none = matches!(self.of_rules[rule][usize::from(important)], Some(Declared::Known(None)));
+        (!none).then_some((rule, important))
+    }
+
+    /// The content of a winner, where `props` are the custom properties of the pseudo-element.
+    pub(crate) fn read(
+        &mut self,
+        (rule, important): (usize, bool),
+        props: Option<&Rc<CustomProps>>,
+        vars: &mut VarCache,
+    ) -> Content {
+        match self.of_rules[rule][usize::from(important)].as_mut()? {
+            Declared::Known(content) => content.clone(),
+            Declared::Var { place, declaration, read } => {
+                let found = vars.declaration(Some(*place), declaration, props)?;
+                if let Some((last, content)) = read
+                    && Rc::ptr_eq(last, &found)
+                {
+                    return content.clone();
+                }
+                let content = content_of(&found.value.components).flatten();
+                *read = Some((found, content.clone()));
+                content
+            }
+        }
     }
 }
 
@@ -86,11 +122,6 @@ fn content_of(components: &[Component]) -> Option<Content> {
         if words.iter().any(|w| word.eq_ignore_ascii_case(w)) {
             return Some(None);
         }
-    }
-    // Only known for an element, but valid whatever it is.
-    // shortcut: no box; read what `VarCache` makes of it when there are custom properties.
-    if components.iter().any(|c| matches!(c, Component::Function { name, raw_args } if name == "var" && !raw_args.is_empty())) {
-        return Some(None);
     }
     let read = |list: &[Component]| -> Option<Vec<Option<Item>>> { list.iter().map(item).collect() };
     // After a slash there is a text for screen readers.

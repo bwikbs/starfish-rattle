@@ -113,7 +113,7 @@ fn cascade_tree(
 
     let (mut families, mut vars) = (FontFamilies::new(), VarCache::default());
     let rules = place_rules(&sheets);
-    let contents = Contents::new(&rules, ua.rules.len());
+    let mut contents = Contents::new(&rules, ua.rules.len());
     let (mut made, mut texts) = (Vec::new(), Texts::default());
     let mut matcher = Matcher::new();
     for (i, placed) in rules.iter().enumerate() {
@@ -170,10 +170,14 @@ fn cascade_tree(
                     let any = matcher.any_pseudo_rule(&hits, |rule: usize| contents.has_rule(rule));
                     let mut of = |pseudo: PseudoElement| -> PseudoBox {
                         let matched = matcher.matched_rules(&hits, Some(pseudo));
-                        let items = contents.of(&matched)?;
+                        let winner = contents.winner(&matched)?;
                         let units = Units::new(style.font_size, rem, media);
                         let style = cascade(&rules, &matched, &[], &style, units, &mut families, &mut vars);
-                        (style.display != Display::None).then(|| (Rc::new(style), items))
+                        if style.display == Display::None {
+                            return None;
+                        }
+                        let items = contents.read(winner, style.custom.as_ref(), &mut vars)?;
+                        Some((Rc::new(style), items))
                     };
                     let mut boxes = (None, None);
                     if any {

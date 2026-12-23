@@ -27,9 +27,9 @@ pub(crate) struct PlacedRule<'a> {
     origin: Origin,
     pub rule: &'a Rule,
     /// How many declarations all rules before it have, which makes an id for each declaration.
-    source_order: usize,
+    pub source_order: usize,
     /// For each declaration, whether it has a `var()`.
-    vars: Vec<bool>,
+    pub vars: Vec<bool>,
 }
 
 /// The rules of `sheets`, in precedence-base order.

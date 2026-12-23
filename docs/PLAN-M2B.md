@@ -182,6 +182,11 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
 - 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
+- `content`의 `counter()`, `counters()`와 그림(`url()`, 그라디언트)은 아무것도 보이지 않는다. 상자는 남는다.
+- 따옴표는 언제나 “ ” ‘ ’이다: `quotes`와 `lang`을 보지 않는다.
+- `attr()`에 형(`type()`, `px` 등)을 적으면 상자가 없다. `raw-string`과 글자열로 된 대체값은 읽고, 다른 대체값(`attr(a, attr(b))`, `attr(a, open-quote)`)은 상자를 없앤다. 대체값의 `var()`는 쓰이지 않아도 값이 있어야 한다. `--x: attr(a)`는 `--x`를 정한 요소가 아니라 상자를 가진 요소의 속성을 읽는다.
+- `<input>` 가운데 `checkbox`와 `radio`에만 `::before`와 `::after`가 있다. Chrome은 날짜, `range`, `color`, `file`에도 만든다.
+- `::before`와 `::after`의 글이 페이지에서 4 MiB를 넘으면 그 뒤의 상자는 비어 있다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
 
 ## 3. 인터페이스
@@ -746,7 +751,7 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 **PSEUDO** (약 500줄) — 생성된 내용
 - 소유: `crates/style/src/{generate,lib,matching,ua}.rs`, `crates/style/tests/generated.rs`
 - 의존: SELECT, VALUES(`lib.rs`)
-- 내용: 3.3절의 생성. 바꿔 끼우는 요소(`img`, `input`, `br` …)에는 만들지 않는다. 글은 하나에 64 KiB, 페이지에 16 MiB까지
+- 내용: 3.3절의 생성. 바꿔 끼우는 요소(`img`, `input`, `br` …)에는 만들지 않는다. 글은 하나에 64 KiB, 페이지에 4 MiB까지
 - 테스트: `pseudo_*`(style의 17 가운데 `url()`과 여기 없는 의사 요소를 뺀 것), `q_before_after_use_quotes`
 - 확인: `G gen`
 

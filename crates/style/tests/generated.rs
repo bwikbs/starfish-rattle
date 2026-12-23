@@ -121,6 +121,32 @@ fn pseudo_content_mixed_order() {
 }
 
 #[test]
+fn content_with_custom_properties() {
+    let of = |css: &str| page("<p title=T><b title=t></b></p>", css);
+    assert_eq!(of("p { --i: '\\2014' } b::before { content: var(--i) }"), "[\u{2014}]");
+    assert_eq!(of("b::before { content: var(--x, 'a') attr(title) }"), "[at]");
+    assert_eq!(of("b::before { content: '<' attr(none, var(--x, 'f')) '>' }"), "[<f>]");
+    // Those of the box itself count, but not for the element.
+    let css = "b { --i: 'e' } b::before { --i: 'p' } b::before, b::after { content: var(--i) }";
+    assert_eq!(of(css), "[p][e]");
+    assert_eq!(of("b::before { --i: 'x' attr(title); --j: var(--i) '!'; content: var(--j) }"), "[xt!]");
+    // A wrong one has won before it is known to be wrong.
+    for css in ["--i: 5", "--i: none", "--i: 'a', 'b'", "--i: ", "--i: inherit", "--i: attr(none, 5)", "--j: 'a'"] {
+        assert_eq!(of(&format!("b::before {{ {css}; content: 'F'; content: var(--i) }}")), "", "{css}");
+    }
+    assert_eq!(of("b::before { content: 'F'; content: var(5) }"), "[F]");
+    // In the cascade it is like any other.
+    assert_eq!(of("b::before { content: 'a' !important; content: var(--x, 'b') }"), "[a]");
+    assert_eq!(of("p b::before { content: var(--x, 'b') } b::before { content: 'a' }"), "[b]");
+    // Each declaration has its own result.
+    let css = "p { --a: 'a'; --b: blue } b::before { content: var(--a); color: var(--b) } b::after { content: var(--b) }";
+    assert_eq!(of(css), "[a]");
+    // Two elements, and two values of one declaration.
+    let css = "b { --i: attr(title) } b + b { --i: 'z' } b::before { content: var(--i) }";
+    assert_eq!(page("<b title=1></b><b></b><b></b><p><b title=2></b></p>", css), "[1][z][z][2]");
+}
+
+#[test]
 fn pseudo_content_invalid() {
     for bad in [
         "a", "'a', 'b'", "'a' none", "none 'a'", "5", "'a' b", "attr()", "attr(5)", "attr('data-x')", "attr(*|data-x)",
@@ -290,7 +316,7 @@ fn long_texts_are_cut() {
         NodeKind::Text(t) => t.len(),
         _ => 0,
     }).sum();
-    assert_eq!((bytes, boxes(&doc)), (16 * 1024 * 1024, 300));
+    assert_eq!((bytes, boxes(&doc)), (4 * 1024 * 1024, 300));
 }
 
 #[test]
