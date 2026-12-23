@@ -456,6 +456,10 @@ pub(crate) fn font_of(value: &Value) -> Option<Font<'_>> {
         let mut len = 1;
         if is_word(c, "normal") {
             normals += 1;
+            // Not to read a long value to its end for each element.
+            if normals > 4 {
+                return None;
+            }
         } else if !italic && let Some((is_italic, n)) = font_style_of(rest) {
             (italic, font.italic, len) = (true, is_italic, n);
         } else if !weight && let Some(w) = font_weight_of(c) {
@@ -987,6 +991,10 @@ pub(crate) fn font_family_of(raw: &str) -> Option<Families> {
 
 /// 1–4 values → [top, right, bottom, left]. If one is invalid, all are.
 pub(crate) fn four_sides<T: Copy>(comps: &[Component], parse: impl Fn(&Component) -> Option<T>) -> Option<[T; 4]> {
+    // Each element reads the value again, so a long one is not read to its end.
+    if comps.len() > 4 {
+        return None;
+    }
     let mut vals = Vec::with_capacity(4);
     for c in comps {
         vals.push(parse(c)?);
