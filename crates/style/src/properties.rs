@@ -355,6 +355,10 @@ pub(crate) fn apply_declaration(
             // shortcut: a percentage is invalid; it needs to be inherited as one.
             px(c, units)
         })),
+        // Of the UA sheet for <th>. No other text-align is applied before it, so this is the inherited one.
+        "text-align" if decl.value.raw.trim() == "-internal-center" => {
+            style.text_align == TextAlign::Start && set(&mut style.text_align, Some(TextAlign::Center))
+        }
         "text-align" => set(&mut style.text_align, text_align_of(comps)),
         "text-indent" => set(&mut style.text_indent, single(comps, any)),
         "text-transform" => set(&mut style.text_transform, text_transform_of(comps)),
@@ -938,7 +942,7 @@ pub(crate) fn line_height_of(c: &Component, units: &Units) -> Option<LineHeight>
 fn text_align_of(comps: &[Component]) -> Option<TextAlign> {
     one_of(comps, &[
         // Text goes from left to right.
-        ("start", TextAlign::Left),
+        ("start", TextAlign::Start),
         ("left", TextAlign::Left),
         ("end", TextAlign::Right),
         ("right", TextAlign::Right),

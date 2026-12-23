@@ -115,7 +115,12 @@ fn cascade_tree(doc: &Document, author_sheets: &[Stylesheet], share: bool) -> St
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
                     let own = hints::own_declarations(&subject);
                     let matched = matcher.matched_rules(&hits.unwrap_or_default());
-                    Rc::new(cascade(&rules, &matched, &own, parent, root_font_size, &mut families))
+                    let mut style = cascade(&rules, &matched, &own, parent, root_font_size, &mut families);
+                    // <center> and `align` around a table are not for the text in it (as in Chrome).
+                    if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
+                        style.text_align = TextAlign::Start;
+                    }
+                    Rc::new(style)
                 }
             };
             matcher.enter(marks, &subject);

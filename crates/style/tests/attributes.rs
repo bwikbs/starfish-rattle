@@ -243,6 +243,31 @@ fn align_of_blocks() {
     assert_eq!(with("span", "align", "center"), plain("span"));
 }
 
+#[test]
+fn text_align_of_tables() {
+    let align = |html: &str, css: &str, tag: &str| last(html, css, tag).text_align;
+    // <center> and `align` are not for what is in a table, but the property is.
+    for (around, want) in [
+        ("<center>", TextAlign::Start), ("<div align=right>", TextAlign::Start), ("<div align=left>", TextAlign::Start),
+        ("<div style='text-align:right'>", TextAlign::Right), ("<div style='text-align:left'>", TextAlign::Left),
+        ("<div style='text-align:center'>", TextAlign::Center), ("", TextAlign::Start),
+    ] {
+        let cell = align(&format!("{around}<table><tr><td>x</table>"), "", "td");
+        assert_eq!(cell, want, "{around}");
+        let header = align(&format!("{around}<table><tr><th>x</table>"), "", "th");
+        assert_eq!(header, if want == TextAlign::Start { TextAlign::Center } else { want }, "{around}");
+    }
+    assert_eq!(align("<center><table>", "table { text-align: inherit }", "table"), TextAlign::Start);
+    assert_eq!(align("<center><p>", "p { display: table }", "p"), TextAlign::CenterBlocks);
+    // In the row, all count but the initial one.
+    let header = |row: &str, css: &str| align(&format!("<table><tr {row}><th>x</table>"), css, "th");
+    assert_eq!(header("style='text-align:start'", ""), TextAlign::Center);
+    assert_eq!(header("style='text-align:right'", ""), TextAlign::Right);
+    assert_eq!(header("align=left", ""), TextAlign::LeftBlocks);
+    assert_eq!(header("", "th { text-align: start }"), TextAlign::Start);
+    assert_eq!(header("align=right", "th { text-align: left }"), TextAlign::Left);
+}
+
 /// The style of a cell in `<table TABLE>`.
 fn cell(table: &str, cell: &str) -> ComputedStyle {
     last(&format!("<table {table}><tr><td {cell}>x</table>"), "", "td")
@@ -319,7 +344,7 @@ fn alignment_in_tables() {
     assert_eq!(align("<table><tbody valign=top><tr><td>x</table>"), VerticalAlign::Top);
     for (value, want) in [
         ("right", TextAlign::RightBlocks), ("middle", TextAlign::CenterBlocks), ("justify", TextAlign::Justify),
-        ("char", TextAlign::Left),
+        ("char", TextAlign::Start),
     ] {
         assert_eq!(cell("", &format!("align={value}")).text_align, want, "{value}");
         let row = last(&format!("<table><tr align={value}><td>x</table>"), "", "td");
@@ -410,7 +435,7 @@ fn wide_keywords() {
         ("border-left-width", "9px", "medium", false), ("color", "#010203", "black", true),
         ("background", "blue", "transparent", false), ("background-color", "blue", "transparent", false),
         ("font-size", "20px", "medium", true), ("font-weight", "300", "400", true),
-        ("text-align", "right", "left", true), ("text-decoration", "overline", "none", false),
+        ("text-align", "right", "start", true), ("text-decoration", "overline", "none", false),
         ("text-decoration-line", "overline", "none", false), ("list-style", "square", "disc", true),
         ("list-style-type", "square", "disc", true),
     ] {

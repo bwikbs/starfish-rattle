@@ -155,7 +155,7 @@ impl Line {
         match align {
             TextAlign::Right | TextAlign::RightBlocks => slack,
             TextAlign::Center | TextAlign::CenterBlocks => cut(slack / 2.0),
-            TextAlign::Left | TextAlign::Justify | TextAlign::LeftBlocks => 0.0,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify | TextAlign::LeftBlocks => 0.0,
         }
     }
 }

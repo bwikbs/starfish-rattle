@@ -63,7 +63,7 @@ b, strong { font-weight: bold }
 a:link { color: #0000ee; text-decoration: underline }
 dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
 [hidden], dialog:not([open]) { display: none }
-th     { font-weight: bold; text-align: center }
+th     { font-weight: bold; text-align: -internal-center }
 small, sub, sup { font-size: smaller }
 big    { font-size: larger }
 i, em, cite, var, dfn, address { font-style: italic }

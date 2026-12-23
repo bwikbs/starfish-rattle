@@ -213,10 +213,12 @@ pub enum BorderStyle {
     Solid,
 }
 
-/// The last three are of `<center>` and `align`, `-webkit-center` and so on in Chrome: text goes where it
-/// does with the first three, and so do blocks that leave room and have no `auto` margin.
+/// The `Blocks` are of `<center>` and `align`, `-webkit-center` and so on in Chrome: text goes where it
+/// does with the others, and so do blocks that leave room and have no `auto` margin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
+    /// The initial value: as `Left`, but a `<th>` in it is centered.
+    Start,
     Left,
     Right,
     Center,
@@ -224,6 +226,12 @@ pub enum TextAlign {
     LeftBlocks,
     RightBlocks,
     CenterBlocks,
+}
+
+impl TextAlign {
+    pub(crate) fn moves_blocks(self) -> bool {
+        matches!(self, TextAlign::LeftBlocks | TextAlign::RightBlocks | TextAlign::CenterBlocks)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,7 +503,7 @@ impl ComputedStyle {
             monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             font_family: Rc::new(Vec::new()),
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
@@ -607,7 +615,7 @@ mod tests {
             monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             font_family: Rc::new(Vec::new()),
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,

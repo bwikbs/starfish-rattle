@@ -319,7 +319,7 @@ fn values_of_one_word() {
     // Not supported: two words, and `preserve`.
     check("white-space", "pre", |s| s.white_space, &[], &["pre pre", "wrap", "preserve nowrap"]);
     let aligns = [
-        ("start", TextAlign::Left), ("END", TextAlign::Right), ("-webkit-left", TextAlign::LeftBlocks),
+        ("start", TextAlign::Start), ("END", TextAlign::Right), ("-webkit-left", TextAlign::LeftBlocks),
         ("-webkit-right", TextAlign::RightBlocks), ("-webkit-center", TextAlign::CenterBlocks),
     ];
     check("text-align", "justify", |s| s.text_align, &aligns, &["middle", "match-parent", "left right"]);
