@@ -1090,6 +1090,8 @@ mod tests {
             ("<li><div><p>a", "", "B(B(B(B('•''a'))))"),
             ("<li><b></b> <p>a", "", "B(B(A(i' ')B('•''a')))"),
             ("<li><u></u><p>a", "", "B(B(FB('•''a')))"),
+            // An inline box that takes room makes a line.
+            ("<li><b></b> <p>a", "b{padding:1px}", "B(B(A('•'i' ')B('a')))"),
             // Not in an empty one before it, unless there is no other.
             ("<li><div></div>a", "", "B(B(BA('•''a')))"),
             ("<li><p></p><p>a", "", "B(B(BB('•''a')))"),

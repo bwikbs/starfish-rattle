@@ -91,12 +91,27 @@ fn nowrap_does_not_wrap() {
 
 #[test]
 fn nowrap_inline_does_not_wrap() {
-    check(&[(
-        "<span class=n>a b c</span> d",
-        "",
-        30.0,
-        &["a@0 b@20 c@40", "d@0"],
-    )]);
+    check(&[
+        // A block in which no line ends has them beside the floats, room or not.
+        (
+            "<u class=f></u>aaaaaaaa",
+            "class=n",
+            100.0,
+            &["#@0 aaaaaaaa@30"],
+        ),
+        (
+            "<u class=f></u><b class=n>aaaaaaaa</b>",
+            "",
+            100.0,
+            &["#@0 aaaaaaaa@0"],
+        ),
+        (
+            "<span class=n>a b c</span> d",
+            "",
+            30.0,
+            &["a@0 b@20 c@40", "d@0"],
+        ),
+    ]);
 }
 
 #[test]
@@ -394,6 +409,20 @@ fn spaces_that_stay_go_over_the_end_of_a_line() {
             60.0,
             &["aa   @40", "bb @30"],
         ),
+        // They do if a space after them is dropped.
+        (
+            "<b class=w>aa  </b> bb",
+            "align=right",
+            50.0,
+            &["aa  @10", "bb@30"],
+        ),
+        // A space before them that is dropped does not.
+        (
+            "aa <b class=w>  </b>bb",
+            "align=right",
+            40.0,
+            &["aa@20   @50", "bb@20"],
+        ),
         (
             "aaa   \nbbb",
             "class=w align=right",
@@ -535,6 +564,11 @@ fn an_empty_inline_box_that_takes_room_makes_a_line() {
     ] {
         assert_eq!(height(html, "", 100.0), want, "{html}");
     }
+    // Then the margin of a block after it is not that of the block around both.
+    let html = "<b class=e></b><p style=margin-top:30px>a</p>";
+    let (tree, p) = page(html, "", "", 100.0);
+    let r = tree.get(tree.box_for(p).unwrap()).dimensions.content;
+    assert_eq!((r.y, r.height), (0.0, 70.0));
     // Then margins do not go through the block it is in.
     let of = |inside: &str| {
         height(
