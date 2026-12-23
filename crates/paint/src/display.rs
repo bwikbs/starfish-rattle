@@ -1,19 +1,21 @@
 // Ported from starfish-rs crates/paint/src/display.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 // The canvas background and the rounding of borders are from the same file @ 8866dd1.
-// Images are from the same file @ 1a56606, and the order is in order.rs.
+// Images are from the same file @ 1a56606, and the order is in order.rs. What is not a plain rect or
+// text is in effects.rs.
 //! The display list: what to paint, from back to front.
 
 use starfish_dom::{Document, NodeId};
 use starfish_font::FontDb;
 use starfish_layout::{BoxKind, BoxTree, LayoutBox, Rect};
-use starfish_style::{BorderStyle, ComputedStyle, Display, FontWeight, LinearGradient, Rgba, StyledTree};
+use starfish_style::{ComputedStyle, Display, FontWeight, LinearGradient, Rgba, StyledTree};
 
+use crate::effects::{emit_box, emit_marker};
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
-use crate::raster::round_half_up;
 
 /// The radii of the corners in px, `x` across and `y` down: top left, top right, bottom right, bottom
-/// left. They fit the sides: who makes a command scales them down as `RoundRect` does.
+/// left. Those of an element fit its sides: who makes a command scales them down as `RoundRect` does.
+/// Those inside its border are what is left of them there, and may not.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Corners {
     pub x: [f32; 4],
@@ -66,19 +68,29 @@ pub fn build_display_list(
             // Here, as the opacity of the root is that of the canvas, too.
             if let (true, Some(style)) = (id == tree.root(), source.and_then(|n| styled.get(n))) {
                 let rect = Rect { x: 0.0, y: 0.0, width: canvas.0, height: canvas.1 };
-                out.push(PaintCmd::FillRect { rect, color: style.background_color });
+                if style.background_color.a != 0 {
+                    out.push(PaintCmd::FillRect { rect, color: style.background_color });
+                }
+                // shortcut: one gradient over all of the canvas, where CSS repeats that of the root
+                // element's box; repeat it when a page has a root that is lower than the canvas.
+                if let Some(gradient) = style.background_image.as_deref() {
+                    let corners = Corners::default();
+                    out.push(PaintCmd::Gradient { rect, corners, gradient: gradient.clone() });
+                }
             }
             if let Some(style) = own_style(b, styled) {
-                if source != Some(b.style.node()) {
-                    emit_background(b, style, &mut out);
-                }
-                emit_borders(b, style, &mut out);
+                emit_box(b, style, source != Some(b.style.node()), &mut out);
                 if b.kind == BoxKind::Image {
                     emit_image(b, images, &mut out);
                 }
-            } else if let (BoxKind::TextRun, Some(style)) = (b.kind, styled.get(b.style.node())) {
-                // shortcut: no markers; the package FX draws them.
-                emit_text(b, style, opacity, fonts, &mut out);
+            } else if let Some(style) = styled.get(b.style.node()) {
+                match b.kind {
+                    BoxKind::TextRun => emit_text(b, style, opacity, fonts, &mut out),
+                    BoxKind::Marker if !emit_marker(b, style, fonts, &mut out) => {
+                        emit_text(b, style, opacity, fonts, &mut out)
+                    }
+                    _ => {}
+                }
             }
         }
     });
@@ -89,45 +101,15 @@ pub fn build_display_list(
 /// the root, or the `<body>` of an HTML root that has none.
 fn canvas_source(doc: &Document, styled: &StyledTree, root: NodeId) -> Option<NodeId> {
     let shown = |n: NodeId| styled.get(n).filter(|s| s.display != Display::None);
-    if shown(root)?.background_color.a != 0 {
+    let paints = |s: &ComputedStyle| s.background_color.a != 0 || s.background_image.is_some();
+    if paints(shown(root)?) {
         return Some(root);
     }
     if doc.tag_name(root) != Some("html") {
         return None;
     }
     let body = doc.children(root).into_iter().find(|&n| doc.tag_name(n) == Some("body"))?;
-    if shown(body)?.background_color.a != 0 { Some(body) } else { None }
-}
-
-fn emit_background(b: &LayoutBox, style: &ComputedStyle, out: &mut Vec<PaintCmd>) {
-    if style.background_color.a != 0 {
-        out.push(PaintCmd::FillRect { rect: b.dimensions.border_box(), color: style.background_color });
-    }
-}
-
-fn emit_borders(b: &LayoutBox, style: &ComputedStyle, out: &mut Vec<PaintCmd>) {
-    let color = style.border_color;
-    if style.border_style != BorderStyle::Solid || color.a == 0 {
-        return;
-    }
-    let edges = b.dimensions.border;
-    let bb = b.dimensions.border_box();
-    // The outer box goes to whole pixels first, so that the sides meet.
-    let (l, t) = (round_half_up(bb.x), round_half_up(bb.y));
-    let (r, bot) = (round_half_up(bb.x + bb.width), round_half_up(bb.y + bb.height));
-    let (width, height) = (r - l, bot - t);
-    let side_height = height - edges.top - edges.bottom;
-    let sides = [
-        (edges.top, Rect { x: l, y: t, width, height: edges.top }),
-        (edges.bottom, Rect { x: l, y: bot - edges.bottom, width, height: edges.bottom }),
-        (edges.left, Rect { x: l, y: t + edges.top, width: edges.left, height: side_height }),
-        (edges.right, Rect { x: r - edges.right, y: t + edges.top, width: edges.right, height: side_height }),
-    ];
-    for (side_width, rect) in sides {
-        if side_width > 0.0 {
-            out.push(PaintCmd::FillRect { rect, color });
-        }
-    }
+    if paints(shown(body)?) { Some(body) } else { None }
 }
 
 /// The image, or a thin gray frame for a broken one.
@@ -176,6 +158,7 @@ mod tests {
 
     const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
     const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
+    const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
 
     fn list(html: &str, css: &str) -> Vec<PaintCmd> {
         let fonts = fonts();
@@ -426,5 +409,86 @@ mod tests {
     fn corners_with_a_radius_of_zero_are_square() {
         let corners = |x: f32, y: f32| Corners { x: [0.0, 0.0, x, 0.0], y: [5.0, 0.0, y, -1.0] };
         assert_eq!([corners(1.0, 0.0), corners(-1.0, 2.0), corners(1.0, 2.0)].map(|c| c.is_square()), [true, true, false]);
+    }
+
+    // From starfish-rs crates/paint/src/display.rs @ 1a56606.
+
+    #[test]
+    fn marker_emits_bullet_glyph() {
+        // A shape and not a glyph, as in starfish-rs @ 8866dd1.
+        let markers = |css: &str| {
+            let cmds = list("<ul><li>a</li></ul>", &format!("body{{margin:0}} {css}"));
+            assert!(matches!(&cmds[1], PaintCmd::GlyphRun { text, .. } if text == "a"), "{cmds:?}");
+            assert_eq!(cmds.len(), 2);
+            cmds[0].clone()
+        };
+        let at = rect(23.0, 23.0, 5.0, 5.0);
+        let round = |r: f32| Corners { x: [r; 4], y: [r; 4] };
+        assert_eq!(markers(""), PaintCmd::FillRound { rect: at, corners: round(2.5), color: BLACK });
+        assert_eq!(markers("ul{list-style:square;color:#ff0000}"), PaintCmd::FillRect { rect: at, color: RED });
+        let ring = PaintCmd::FillRing {
+            outer: at,
+            outer_corners: round(2.5),
+            inner: rect(24.0, 24.0, 3.0, 3.0),
+            inner_corners: round(1.5),
+            color: BLACK,
+        };
+        assert_eq!(markers("ul{list-style:circle}"), ring);
+        let PaintCmd::FillRound { rect, .. } = markers("li{font-size:32px}") else { panic!() };
+        assert_eq!((rect.width, rect.height), (10.0, 10.0));
+    }
+
+    #[test]
+    fn decimal_marker_emits_number_glyph() {
+        let cmds = list("<html><body><ol><li>x</li></ol></body></html>", "body{margin:0}");
+        assert!(cmds.iter().any(|c| matches!(c, PaintCmd::GlyphRun { text, .. } if text == "1.")), "{cmds:?}");
+    }
+
+    #[test]
+    fn gradient_div_emits_gradient_rect_not_fillrect_bg() {
+        let cmds = list(
+            "<html><body><div id='d'></div></body></html>",
+            "body{margin:0} #d{width:100px;height:50px;background:linear-gradient(to right, #ff0000, #0000ff)}",
+        );
+        let [PaintCmd::Gradient { rect: r, corners, gradient }] = &cmds[..] else { panic!("{cmds:?}") };
+        assert_eq!((*r, corners.is_square(), gradient.stops.len()), (rect(0.0, 0.0, 100.0, 50.0), true, 2));
+    }
+
+    #[test]
+    fn box_shadow_emitted_before_background() {
+        let cmds = list(
+            "<html><body><div id='d'></div></body></html>",
+            "body{margin:0} #d{width:50px;height:50px;background:#ff0000;box-shadow:5px 5px 0 0 #000000}",
+        );
+        assert!(matches!(cmds[0], PaintCmd::Shadow { .. }), "{cmds:?}");
+        assert_eq!((first_fill(&cmds, RED), cmds.len()), (1, 2));
+    }
+
+    #[test]
+    fn rounded_bg_emits_fillrect_with_radius() {
+        let cmds = list(
+            "<html><body><div id='d'></div></body></html>",
+            "body{margin:0} #d{width:50px;height:50px;background:#ff0000;border-radius:10px}",
+        );
+        let corners = Corners { x: [10.0; 4], y: [10.0; 4] };
+        assert_eq!(cmds, [PaintCmd::FillRound { rect: rect(0.0, 0.0, 50.0, 50.0), corners, color: RED }]);
+    }
+
+    // Not from there.
+
+    #[test]
+    fn gradients_give_the_canvas_background() {
+        let is_canvas = |c: &PaintCmd| matches!(c, PaintCmd::Gradient { rect: r, .. } if *r == rect(0.0, 0.0, 800.0, 600.0));
+        let gradient = "linear-gradient(#ff0000,#0000ff)";
+        let page = |css: &str| list("<body></body>", &format!("body{{margin:9px;height:30px;border-radius:5px}} {css}"));
+        for of in ["html", "body"] {
+            let cmds = page(&format!("{of}{{background:{gradient}}}"));
+            assert!(is_canvas(&cmds[0]) && cmds.len() == 1, "{of}: {cmds:?}");
+        }
+        // Over the color, and the body keeps its own if the root has one.
+        let cmds = page(&format!("body{{background:{gradient} #ff0000}}"));
+        assert!(first_fill(&cmds, RED) == 0 && is_canvas(&cmds[1]) && cmds.len() == 2, "{cmds:?}");
+        let cmds = page(&format!("html{{background:{gradient}}} body{{background:#ff0000}}"));
+        assert!(is_canvas(&cmds[0]) && matches!(cmds[1], PaintCmd::FillRound { .. }), "{cmds:?}");
     }
 }

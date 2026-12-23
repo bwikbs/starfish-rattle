@@ -268,16 +268,10 @@ fn grown(r: &Rect, corners: &Corners, spread: f32) -> RoundRect {
 fn draw_gradient(pixmap: &mut Pixmap, rect: &Rect, corners: &Corners, gradient: &LinearGradient) {
     let mut shape = round_rect(rect, corners);
     if corners.is_square() {
-        // The pixels that `fill_rect` takes.
-        let snap = |start: f32, size: f32| {
-            let first = round_half_up(start);
-            (first, (round_half_up(start + size) - first).max(1.0))
-        };
-        if rect.width <= 0.0 || rect.height <= 0.0 || rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0 {
+        if rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0 {
             return;
         }
-        (shape.x, shape.width) = snap(rect.x, rect.width);
-        (shape.y, shape.height) = snap(rect.y, rect.height);
+        shape = round_rect(&snapped(rect), corners);
     }
     let Some(mask) = Mask::new(&shape, None, pixmap.clip()) else { return };
     let (width, height) = (rect.width as f64, rect.height as f64);
@@ -347,6 +341,16 @@ fn sin_cos(degrees: f32) -> (f64, f64) {
         3 => (-cos, sin),
         _ => (sin, cos),
     }
+}
+
+/// The whole pixels that `fill_rect` takes for `r`, which are none if it is empty.
+pub(crate) fn snapped(r: &Rect) -> Rect {
+    let snap = |start: f32, size: f32| {
+        let first = round_half_up(start);
+        (first, if size > 0.0 { (round_half_up(start + size) - first).max(1.0) } else { 0.0 })
+    };
+    let ((x, width), (y, height)) = (snap(r.x, r.width), snap(r.y, r.height));
+    Rect { x, y, width, height }
 }
 
 /// `v.round()`, but halves below 0 go up as those above 0 do. A box or a line of text then moves as

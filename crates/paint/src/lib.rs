@@ -2,6 +2,7 @@
 //! Paints a laid-out page: box tree → display list → pixels.
 
 mod display;
+mod effects;
 mod images;
 mod order;
 mod raster;
@@ -128,6 +129,76 @@ mod tests {
         let pm = painted("<div></div>", "body{margin:0} div{width:100px;height:50px;background:#ff0000}");
         assert_eq!(pm.pixel(10, 10), Some([255, 0, 0, 255]));
         assert_eq!(pm.pixel(150, 10), Some([255, 255, 255, 255]));
+    }
+
+    fn rgb(pm: &Pixmap, x: u32, y: u32) -> [u8; 3] {
+        let [r, g, b, _] = pm.pixel(x, y).unwrap();
+        [r, g, b]
+    }
+
+    /// One `<div>` on a page of 200 x 200.
+    fn div(css: &str) -> Pixmap {
+        let fonts = fonts();
+        let (doc, styled, tree) = page("<div></div>", &format!("body{{margin:0}} div{{{css}}}"), 200.0, &fonts);
+        paint(&tree, &doc, &styled, &fonts, &ImageStore::new(), 200, 200)
+    }
+
+    #[test]
+    fn gradient_to_bottom_varies_top_to_bottom() {
+        let pm = div("width:100px;height:100px;background:linear-gradient(to bottom, #ff0000, #0000ff)");
+        let ([rt, _, bt], [rb, _, bb]) = (rgb(&pm, 50, 2), rgb(&pm, 50, 97));
+        assert!(rt > bt && bb > rb && rb < rt && bt < bb);
+    }
+
+    #[test]
+    fn gradient_to_right_varies_left_to_right() {
+        let pm = div("width:100px;height:100px;background:linear-gradient(to right, #ff0000, #0000ff)");
+        let ([rl, _, bl], [rr, _, br]) = (rgb(&pm, 2, 50), rgb(&pm, 97, 50));
+        assert!(rl > bl && br > rr);
+    }
+
+    #[test]
+    fn rounded_corner_is_background_through() {
+        let pm = div("width:100px;height:100px;background:#ff0000;border-radius:30px");
+        assert_eq!([(1, 1), (50, 50), (50, 1)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0], [255, 0, 0]]);
+    }
+
+    #[test]
+    fn box_shadow_paints_dark_pixels_at_offset() {
+        let pm = div("width:50px;height:50px;background:#ffffff;box-shadow:10px 10px 0 0 #000000");
+        assert_eq!([(58, 58), (25, 25), (110, 110)].map(|(x, y)| rgb(&pm, x, y)), [[0; 3], [255; 3], [255; 3]]);
+    }
+
+    #[test]
+    fn box_shadow_blur_is_a_gradient() {
+        let pm = div("width:50px;height:50px;background:#ffffff;box-shadow:0px 0px 8px 0 #000000");
+        assert!((50..70).any(|x| (21..235).contains(&rgb(&pm, x, 25)[0])));
+    }
+
+    #[test]
+    fn rounded_border_no_bg_interior_is_canvas() {
+        let pm = div("width:100px;height:100px;border:10px solid #ff0000;border-radius:20px");
+        assert_eq!([(50, 50), (50, 5)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0]]);
+    }
+
+    #[test]
+    fn rounded_border_opaque_bg_interior_is_bg() {
+        let pm = div("width:100px;height:100px;background:#00ff00;border:10px solid #0000ff;border-radius:20px");
+        assert_eq!([(50, 50), (50, 5)].map(|(x, y)| rgb(&pm, x, y)), [[0, 255, 0], [0, 0, 255]]);
+    }
+
+    #[test]
+    fn thick_border_on_small_box_no_panic() {
+        let pm = div("width:50px;height:50px;border:40px solid #ff0000;border-radius:20px");
+        assert_eq!(rgb(&pm, 65, 10), [255, 0, 0]);
+    }
+
+    #[test]
+    fn huge_box_shadow_blur_does_not_panic() {
+        let start = std::time::Instant::now();
+        let pm = div("width:50px;height:50px;background:#ffffff;box-shadow:0 0 99999999px #000000");
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!((pm.width(), pm.height()), (200, 200));
     }
 
     // Not from there.
