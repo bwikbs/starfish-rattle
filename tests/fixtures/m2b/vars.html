@@ -1,0 +1,15 @@
+<!DOCTYPE html><style>body{margin:8px;font:14px/20px "DejaVu Sans";color:transparent}:root{--c:green;--w:80px;--b:1px solid var(--c);--Case:20px;--case:200px;--empty:;--bad:10px} div{height:10px;margin:3px 0;width:var(--w);background:var(--c)} .a{--c:blue} .d{--x:var(--y);--y:var(--x);background:red;background:var(--x)} .e{background:red;background:var(--bad)} .f{--w:calc(var(--n)*2);--n:30px} .g{--c:initial;background:var(--c,orange)} .h{--w:120px!important} .h{--w:9px}</style>
+<div></div>
+<div class=a><div style="width:20px"></div></div>
+<div style="width:calc(var(--w) * 2)"></div>
+<div style="width:var(--no,120px)"></div>
+<div style="width:var(--no,var(--Case))"></div>
+<div style="width:var(--no)"></div>
+<div style="border:var(--b);background:none"></div>
+<div class=d></div>
+<div class=e></div>
+<div class=f></div>
+<div class=g></div>
+<div class=h></div>
+<div style="width:60px var(--empty)"></div>
+<div style="background:linear-gradient(90deg,var(--c) 50%,blue 50%)"></div>
