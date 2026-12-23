@@ -252,7 +252,7 @@ fn background_values() {
         "border-box padding-box content-box", "padding-box border-box text", "text text", "1s", "'x'", "foo(x) blue", "blue inherit",
         "",
         // Chrome takes these.
-        "currentcolor", "oklch(0.5 0.1 90)", "1cap", "min(1%, 2px)",
+        "oklch(0.5 0.1 90)", "1cap", "min(1%, 2px)",
     ] {
         assert_eq!(with(bad), kept, "{bad:?}");
     }
@@ -271,11 +271,31 @@ fn background_color_values() {
         ("blue", BLUE), ("transparent", NONE), ("hsla(120, 100%, 50%, .5)", rgba(0, 255, 0, 128)),
         ("r\\65 d x", LIME), ("blue bogus", LIME), ("blue blue", LIME), ("none", LIME), ("url(x)", LIME),
         ("linear-gradient(red, blue)", LIME), ("5", LIME), ("", LIME),
-        // Chrome has the color of the text.
-        ("currentcolor", LIME),
+        ("CurrentColor", BLACK), ("currentcolor blue", LIME),
     ] {
         let s = div(&format!("background-color: lime; background-color: {value}"));
         assert_eq!(s.background_color, want, "{value}");
+    }
+}
+
+/// It is the color of the element itself, whatever comes after it or from its parent.
+#[test]
+fn a_background_can_have_the_color_of_the_text() {
+    for (css, want) in [
+        ("div { color: red } p { background-color: currentcolor }", RED),
+        ("p { background-color: currentcolor; color: red }", RED),
+        ("p { background: linear-gradient(red, blue) currentcolor; color: red }", RED),
+        ("p { background: currentcolor currentcolor; color: red }", NONE),
+        ("p { background: currentcolor; background-color: blue; color: red }", BLUE),
+        ("p { background-color: currentcolor; background: none; color: red }", NONE),
+        ("p { background-color: currentcolor; background-color: initial; color: red }", NONE),
+        ("div { background: currentcolor; color: red } p { color: blue }", NONE),
+        ("div { background: currentcolor; color: red } p { color: blue; background: inherit }", BLUE),
+        ("div { background: currentcolor; color: red } p { color: blue; background-color: inherit }", BLUE),
+        ("div { background: red } p { background: currentcolor; background: inherit }", RED),
+        ("div { background: red } p { background: currentcolor; background-color: inherit }", RED),
+    ] {
+        assert_eq!(of("<div><p>x</p></div>", css, "p").background_color, want, "{css}");
     }
 }
 

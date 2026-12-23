@@ -7,7 +7,7 @@ use starfish_css::{Component, Rgba, Value, parse_components};
 
 use crate::computed::{BoxShadow, ComputedStyle, GradientLine, GradientStop, Length, LinearGradient};
 use crate::properties::{
-    Pending, as_color, auto, four_sides, in_range, is_current_color, is_math, is_slash, is_word, set, single,
+    Pending, auto, color_or_current, four_sides, in_range, is_math, is_slash, is_word, set, single,
 };
 use crate::values::{Units, is_negative, length, positive_length};
 
@@ -33,7 +33,11 @@ pub(crate) fn apply(
 ) -> bool {
     let comps = &value.components[..];
     match name {
-        "background-color" => set(&mut style.background_color, as_color(comps)),
+        "background-color" => {
+            let Some(color) = single(comps, color_or_current) else { return false };
+            set_background_color(style, color);
+            true
+        }
         "background-image" => {
             let image = match comps {
                 [c] if is_word(c, "none") => Some(None),
@@ -46,7 +50,7 @@ pub(crate) fn apply(
         }
         "background" => {
             let Some((color, image)) = background_of(comps, units) else { return false };
-            style.background_color = color.unwrap_or(TRANSPARENT);
+            set_background_color(style, color.unwrap_or(Some(TRANSPARENT)));
             style.background_image = image.map(Rc::new);
             true
         }
@@ -65,9 +69,15 @@ pub(crate) fn apply(
     }
 }
 
-/// The color and the gradient of `background`. A valid value with an image that is not drawn has only its
-/// color. Without one it is dropped, so that the fallback before it stays.
-fn background_of(comps: &[Component], units: &Units) -> Option<(Option<Rgba>, Option<LinearGradient>)> {
+/// `None` is currentColor, for [`finish`] to fill in.
+fn set_background_color(style: &mut ComputedStyle, color: Option<Rgba>) {
+    style.background_color = color.unwrap_or(TRANSPARENT);
+    style.background_is_current_color = color.is_none();
+}
+
+/// The color, as in [`color_or_current`], and the gradient of `background`. A valid value with an image that is
+/// not drawn has only its color. Without one it is dropped, so that the fallback before it stays.
+fn background_of(comps: &[Component], units: &Units) -> Option<(Option<Option<Rgba>>, Option<LinearGradient>)> {
     if comps.len() > MAX_BACKGROUND {
         return None;
     }
@@ -91,7 +101,7 @@ fn background_of(comps: &[Component], units: &Units) -> Option<(Option<Rgba>, Op
 
 #[derive(Default)]
 struct Layer {
-    color: Option<Rgba>,
+    color: Option<Option<Rgba>>,
     gradient: Option<LinearGradient>,
     /// Whether there is an image that is not drawn.
     lost: bool,
@@ -110,8 +120,8 @@ fn layer_of(comps: &[Component], units: &Units) -> Option<Layer> {
     let mut rest = comps;
     while let Some(c) = rest.first() {
         let mut len = 1;
-        if layer.color.is_none() && let Component::Color(rgba) = c {
-            layer.color = Some(*rgba);
+        if layer.color.is_none() && let Some(color) = color_or_current(c) {
+            layer.color = Some(color);
         } else if !image && is_word(c, "none") {
             image = true;
         } else if !image && let Component::Function { name, raw_args } = c && name == "linear-gradient" {
@@ -295,13 +305,9 @@ pub(crate) fn angle_of(c: &Component) -> Option<f32> {
 /// `<color>? && <length>{2,4}`, and whether its color is currentColor, for [`finish`] to fill in.
 // shortcut: `inset` and a list are invalid; upgrade when `ComputedStyle` has them.
 fn shadow_of(comps: &[Component], units: &Units) -> Option<(BoxShadow, bool)> {
-    let color = |c: &Component| match c {
-        Component::Color(rgba) => Some(Some(*rgba)),
-        _ => is_current_color(c).map(|()| None),
-    };
     let (color, lengths) = match comps {
-        [c, rest @ ..] if let Some(rgba) = color(c) => (rgba, rest),
-        [rest @ .., c] if let Some(rgba) = color(c) => (rgba, rest),
+        [c, rest @ ..] if let Some(rgba) = color_or_current(c) => (rgba, rest),
+        [rest @ .., c] if let Some(rgba) = color_or_current(c) => (rgba, rest),
         _ => (None, comps),
     };
     if !(2..=4).contains(&lengths.len()) || lengths.get(2).is_some_and(is_negative) {
@@ -323,6 +329,9 @@ fn shadow_of(comps: &[Component], units: &Units) -> Option<(BoxShadow, bool)> {
 pub(crate) fn finish(style: &mut ComputedStyle, pending: &Pending) {
     if pending.shadow_is_current_color && let Some(shadow) = &mut style.box_shadow {
         shadow.color = style.color;
+    }
+    if style.background_is_current_color {
+        style.background_color = style.color;
     }
 }
 

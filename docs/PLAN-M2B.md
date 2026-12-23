@@ -148,6 +148,12 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `overflow: auto`와 `scroll`은 `hidden`으로 그린다. 스크롤바가 없고 자리도 차지하지 않는다(Chrome의 `--hide-scrollbars`와 같다. starfish-rs는 막대를 그린다).
 - `<html>`의 `overflow`와, `<html>`이 `visible`일 때 `<body>`의 것은 뷰포트의 것이므로 아무것도 자르지 않는다. 그림은 언제나 페이지 전체다.
 - `hover`와 `pointer`는 `none`이다(headless Chrome과 같다). `prefers-color-scheme`은 `light`, `prefers-reduced-motion`은 `no-preference`다. 뷰포트의 높이는 지금처럼 폭의 3/4다.
+- `@media (scripting: enabled)`는 거짓이고 `none`이 참이다: 스크립트를 돌리지 않는다. Chrome은 거꾸로다.
+- 미디어 쿼리 안의 `calc()`는 읽지 않는다. 그 쿼리는 거짓이다.
+- 참인 `@media` 안의 `<!--`와 `-->`는 건너뛴다. Chrome은 그 뒤의 규칙을 버린다.
+- `font-weight: calc(10 - .25)`는 정수로 자른다.
+- 여러 순환이 얽힌 사용자 정의 속성은 Chrome이 순환 밖의 것까지 무효로 할 때가 있다. 여기서는 순환에 든 것만 무효다.
+- `calc(9px +var(--n))`을 받는다(Chrome은 `+` 뒤에 공백이 없어 무효다). `var()`로 만든 글과 컴포넌트가 페이지에서 16 MiB를 넘으면 그 뒤의 것은 `unset`이다.
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
 - 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선으로 나누지만, 대각선 위의 픽셀에서 Chrome은 두 색을 섞고 여기서는 한 색이다. 둥근 테두리의 색이 변마다 다르면 색마다 고리를 하나씩 그려서, 색이 만나는 곳에서 두 색이 함께 가늘어진다.
@@ -177,6 +183,22 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
 - 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
+- `content`의 `counter()`, `counters()`와 그림(`url()`, 그라디언트)은 아무것도 보이지 않는다. 상자는 남는다.
+- 따옴표는 언제나 “ ” ‘ ’이다: `quotes`와 `lang`을 보지 않는다.
+- `attr()`에 형(`type()`, `px` 등)을 적으면 상자가 없다. `raw-string`과 글자열로 된 대체값은 읽고, 다른 대체값(`attr(a, attr(b))`, `attr(a, open-quote)`)은 상자를 없앤다. 대체값의 `var()`는 쓰이지 않아도 값이 있어야 한다. `--x: attr(a)`는 `--x`를 정한 요소가 아니라 상자를 가진 요소의 속성을 읽는다.
+- `<input>` 가운데 `checkbox`와 `radio`에만 `::before`와 `::after`가 있다. Chrome은 날짜, `range`, `color`, `file`에도 만든다.
+- `::before`와 `::after`의 글이 페이지에서 4 MiB를 넘으면 그 뒤의 상자는 비어 있다.
+- `border` 속성의 `outset`·`inset` 색은 검은 글자일 때의 Chrome 색으로 고정한다. 글자색이나 `border-color`가 다른 표에서는 밝은 변과 어두운 변이 다르다.
+- 행이나 묶음의 그라디언트는 셀마다 처음부터 되풀이한다. Chrome은 행 전체에 하나를 칠한다.
+- `<col>`과 `<colgroup>`의 배경은 칠하지 않는다.
+- 셀이 시작하지 않는 열에 있는 `<col min-width>`는 세지 않는다. Chrome은 합쳐진 열의 것을 표의 폭에 더한다.
+- `overflow: hidden`인 표의 캡션은 표의 테두리 폭만큼 잘린다.
+- `height`가 있는 빈 셀의 기준선이 Chrome과 다르다.
+- `display: table-row`에서 셀 뒤에 오는 `absolute` 상자의 정적 위치가 Chrome과 다르다.
+- `<tr>`의 `overflow: hidden`은 자르지 않는다.
+- `rules`, `frame`, `bordercolor` 속성과 `empty-cells`는 읽지 않는다.
+- `position: relative`인 인라인 요소 안의 `absolute` 상자는 그 인라인이 아니라 바깥 상자를 기준으로 놓인다(생성된 말풍선과 밑줄에 흔하다).
+- `<col style="min-width:40px" span=2>` 옆에 `%` 폭의 `<col>`이 있으면 auto 표의 폭이 Chrome보다 좁다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
 
 ## 3. 인터페이스
@@ -297,6 +319,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
+pub background_is_current_color: bool,  // false. 배경을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
 pub overflow: Overflow,                 // Visible
@@ -334,13 +357,19 @@ impl CustomProps { pub fn get(&self, name: &str) -> Option<&str>; }
 /// 값 하나와 그 안의 치환 결과의 한도(바이트).
 pub(crate) const MAX_VALUE: usize = 64 * 1024;
 /// `raw`의 `var()`를 모두 푼다. `None`은 "계산할 때 무효": 그 속성은 `unset`이 된다.
-/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다.
+/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다. 값마다 처음 64바이트는 세지 않는다:
+/// 요소 10만 개가 저마다 짧은 값을 가질 수 있다.
 pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, spent: &mut usize) -> Option<String>;
-/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 결과. 페이지에 하나이고 `spent`도 여기 있다.
+/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 푼 선언. 페이지에 하나이고 `spent`도 여기 있다. 컴포넌트만이
+/// 아니라 선언인 것은 `font`와 `font-family`에 글이 필요해서다(`Red`는 컴포넌트에서 색이다). `spent`는 글과 컴포넌트를
+/// 다 센다. `var()`가 없는 선언은 여기 오지 않고 베끼지도 않는다.
 #[derive(Default)]
-pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Vec<Component>>>)>, spent: usize }
+pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Declaration>>)>, spent: usize, .. }
 impl VarCache {
-    pub(crate) fn components(&mut self, place: Option<usize>, raw: &str, props: Option<&Rc<CustomProps>>) -> Option<Rc<Vec<Component>>>;
+    pub(crate) fn declaration(&mut self, place: Option<usize>, decl: &Declaration, props: Option<&Rc<CustomProps>>) -> Option<Rc<Declaration>>;
+    /// 요소의 목록. `declared`는 그 요소의 `--*` 선언들이고 이름마다 마지막 것이 이긴다. `places`(그 번호들)와 `around`가
+    /// 같은 요소는 같은 `Rc`를 받으므로, 같은 클래스가 변수를 정하는 요소들도 `declaration`의 기억을 나눠 쓴다.
+    pub(crate) fn custom(&mut self, places: Option<Vec<usize>>, declared: &[&Declaration], around: Option<&Rc<CustomProps>>) -> Option<Rc<CustomProps>>;
 }
 // cascade.rs의 `cascade()`: `root_font_size: f32` 대신 `units: Units`를, 그리고 `families` 뒤에 `vars: &mut VarCache`를 받는다.
 // VALUES가 둘 다 배선한다(VARS 전에는 `VarCache`를 쓰지 않는다).
@@ -567,10 +596,11 @@ pub(crate) struct Inline {
 
 // ---- table.rs ----
 /// 표 격자의 `(min, max)` 폭. `content_widths`가 부른다. 배치하지 않는다.
-/// `height`는 `content_widths`의 것과 같은 뜻이다. `Memo::reads_height`는 표, 묶음, 행, 셀을 지나 전해진다.
-pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, height: Option<f32>, cx: &Cx<M>) -> ContentWidths;
+/// 처음 계획과 달리 `height`가 없다(셀의 폭은 셀 자신의 높이만 본다). `ignores_percent`: 셀이나 flex 아이템 안의 표라서 열의 `%`를 세지 않는다.
+pub(crate) fn table_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, ignores_percent: bool, cx: &Cx<M>) -> ContentWidths;
 /// `layout_flex`와 같은 자리에서 같은 뜻으로 부른다. content x, y, 폭은 정해져 있다.
-pub(crate) fn layout_table<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, limits: Limits, pass: Pass, cx: &Cx<M>) -> Content;
+/// 처음 계획과 달리 `with_captions`를 함께 받는다: flex 컨테이너가 준 높이라 캡션의 높이가 들어 있다.
+pub(crate) fn layout_table<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, (limits, with_captions): (Limits, bool), pass: Pass, cx: &Cx<M>) -> Content;
 // ---- block.rs ----
 // `Given`에 한 필드가 는다. `Default`가 `None`이라 다른 곳은 그대로다.
 //     /// 안의 `%` 높이의 기준(content 상자의 높이). 상자의 높이는 정하지 않는다. 있으면 `limits.size` 대신 자식의 `cb_height`가 된다.
@@ -581,13 +611,14 @@ pub(crate) fn box_size<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cb_width:
 pub(crate) fn align_content(tree: &mut BoxTree, id: BoxId, dy: f32);
 // ---- table/collapse.rs ----
 /// 붙은 테두리를 다투어 셀마다 `borders`를 채운다. 표를 만든 직후, 폭을 재기 전에 한 번.
+/// 배치는 이미 듣는다: `LayoutBox::edges`가 `borders`가 있으면 스타일의 테두리 대신 쓰고, `block.rs`, `table.rs`, `table/columns.rs`가 셀에 그것을 부른다. 남은 것은 채우기와 페인트다.
 pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &StyledTree);
 ```
 
 약속(PLAN-M2.md 3.4절의 1~13에 이어서):
 
 14. **표는 셀을 한 번 재고 한 번 놓는다.** 열의 폭은 `content_widths`만으로 정하고, 정해진 폭에서 셀마다 `layout_block`을 `Given { pass: MeasureContent, width, basis }`로 한 번(높이와 첫 기준선이 같이 나온다), `Place`에서 `Given { width, basis }`로 한 번 부른 뒤 `content.height`에 행의 높이를 적는다. `Memo::measured`는 쓰지 않는다. 그래서 약속 3의 상한(잰 상자 ≤ 상자 × 깊이)이 표에도 그대로다. starfish-rs는 셀을 세 번 배치하고 겹침을 깊이로 막는다. 여기서는 그 한도가 필요 없다.
-15. **셀 안의 `%` 높이는 셀에 px `height`가 있거나 표에 정해진 높이가 있을 때만 푼다.** 행과 행 묶음의 `height`, 셀의 `%` `height`로는 풀지 않는다(auto). Chrome에서 측정: 안의 `height: 50%`가 셀 80px에서 40, `rowspan=2`인 셀에서도 40, 표 80px에서는 늘어난 셀의 절반(패딩과 간격이 없으면 40), 행이나 묶음만 80px이면 0. 셀의 `height`는 최소일 뿐이라 `Given::height`로 넘길 수 없다: `<td style="height:80px;padding:0"><img style="height:100%"></td>`는 이미지 80, 셀 85다. 그래서 `Given`에 `basis`를 더한다. 잴 때는 셀의 `height`(표만 높이가 있으면 `None`), 놓을 때는 늘어난 높이다. `vertical-align`은 놓은 뒤 `align_content`로 한다.
+15. **셀 안의 `%` 높이는 셀에 px `height`가 있거나 표에 정해진 높이가 있을 때만 푼다.** 행과 행 묶음의 `height`, 셀의 `%` `height`로는 풀지 않는다(auto). Chrome에서 측정: 안의 `height: 50%`가 셀 80px에서 40, `rowspan=2`인 셀에서도 40, 표 80px에서는 늘어난 셀의 절반(패딩과 간격이 없으면 40), 행이나 묶음만 80px이면 0. 셀의 `height`는 최소일 뿐이라 `Given::height`로 넘길 수 없다: `<td style="height:80px;padding:0"><img style="height:100%"></td>`는 이미지 80, 셀 85다. 그래서 `Given`에 `basis`를 더한다. 잴 때는 언제나 `None`이다(셀 안의 `%` 높이는 auto다. Chrome에서 측정). 놓을 때는 늘어난 높이인데, 셀에 px `height`가 있거나, 표에 `height`가 있고 행이 셀을 잰 높이보다 늘렸을 때만이다. 셀에 바로 든 이미지만 잴 때도 놓을 때도 셀의 px `height`를 본다(`Memo::cell_height`). `vertical-align`은 놓은 뒤 `align_content`로 한다.
 16. **폭이 auto인 표는 블록이어도 가득 채우지 않는다.** `box_size`가 `table_widths(..).fit(남은 폭)`을 지정된 폭처럼 쓰고 나머지(auto 마진, 한도)는 블록과 같다. 지정한 폭도 `min`보다 작아지지 않는다.
 17. **표 부분의 상자.** `Table`의 자식은 `Caption`, `Group`, `Row`와 위치 지정된 상자뿐이고 `Group`의 자식은 `Row`, `Row`의 자식은 `Cell`이다. 없는 것은 `Anonymous`로 만든다(CSS 2.1 §17.2.1). 열은 상자를 만들지 않고 DOM에서 읽는다. 행과 묶음의 배경은 셀마다 그 셀의 자리에만 칠한다(Chrome. starfish-rs는 셀 사이의 틈에도 칠한다, 측정). **캡션은 표의 테두리 밖에 있지만 상자는 `Table`의 자식이다:** `Table`의 `dimensions.content.height`는 캡션의 높이를 포함하고, 페인트는 맨 위에서 `Caption` 자식들의 높이를 뺀 사각형에 배경과 테두리를 그린다(`effects.rs`).
 18. **조각은 그릴 것이 있는 인라인에만 만든다**(배경, 그라디언트, 테두리, 그림자). 폭만 있는 것은 자리만 차지한다. 줄을 놓을 때 아직 닫히지 않은 인라인의 목록에서 만들고, 한 페이지에 500,000개를 넘으면 더 만들지 않는다(약 75 MB). 블록이 쪼갠 인라인의 처음과 끝은 상자를 만들 때 남긴 빈 `InlineBox`(`ends`)로 안다. DOM에서 앞뒤를 찾으면 블록 10만 개가 쪼갠 `<b>` 하나에서 제곱이 된다. 가운데 조각은 약속 7처럼 DOM의 조상에서 온다.
@@ -735,7 +766,7 @@ pub(crate) fn collapse_borders(tree: &mut BoxTree, table: BoxId, styled: &Styled
 **PSEUDO** (약 500줄) — 생성된 내용
 - 소유: `crates/style/src/{generate,lib,matching,ua}.rs`, `crates/style/tests/generated.rs`
 - 의존: SELECT, VALUES(`lib.rs`)
-- 내용: 3.3절의 생성. 바꿔 끼우는 요소(`img`, `input`, `br` …)에는 만들지 않는다. 글은 하나에 64 KiB, 페이지에 16 MiB까지
+- 내용: 3.3절의 생성. 바꿔 끼우는 요소(`img`, `input`, `br` …)에는 만들지 않는다. 글은 하나에 64 KiB, 페이지에 4 MiB까지
 - 테스트: `pseudo_*`(style의 17 가운데 `url()`과 여기 없는 의사 요소를 뺀 것), `q_before_after_use_quotes`
 - 확인: `G gen`
 

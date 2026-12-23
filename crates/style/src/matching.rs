@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use starfish_css::{AttrOp, AttrTest, Combinator, Compound, Pseudo, Selector, SelectorPart, Specificity};
+use starfish_css::{
+    AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorPart, Specificity,
+};
 use starfish_dom::{Document, NodeId, NodeKind};
 
 use crate::hints;
@@ -31,7 +33,7 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
                 matcher.visit(doc, sibling);
                 let subject = matcher.subject(doc, sibling);
                 let hits = matcher.hits(doc, sibling, &subject);
-                hit = !matcher.matched_rules(&hits).is_empty();
+                hit = !matcher.matched_rules(&hits, None).is_empty();
                 matcher.enter(matcher.marks(&hits), &subject);
                 if sibling == node {
                     break;
@@ -118,6 +120,8 @@ struct Step<'a> {
     combinator: Option<&'a Combinator>,
     /// The rule and the specificity of the selector, if this is its last compound.
     ends: Option<(usize, Specificity)>,
+    /// What the selector styles instead of the element.
+    pseudo: Option<PseudoElement>,
 }
 
 /// Something that an element needs to match a compound, and by which the compound is found.
@@ -244,7 +248,7 @@ impl<'a> Matcher<'a> {
             SelectorPart::Compound(c) => c.pseudos.iter().any(|p| matches!(p, Pseudo::Never)),
             SelectorPart::Combinator(_) => false,
         };
-        if selector.pseudo.is_some() || selector.parts.iter().any(never) {
+        if selector.parts.iter().any(never) {
             return;
         }
         let mut combinator = None;
@@ -270,10 +274,11 @@ impl<'a> Matcher<'a> {
             let parts = compound.ids.len() + compound.classes.len() + usize::from(compound.tag.is_some());
             let more = parts > 1 || !compound.attrs.is_empty() || !compound.pseudos.is_empty();
             steps.push(self.steps.len());
-            self.steps.push(Step { compound: more.then_some(compound), combinator, ends: None });
+            self.steps.push(Step { compound: more.then_some(compound), combinator, ends: None, pseudo: None });
         }
         if let Some(last) = self.steps.last_mut() {
             last.ends = Some((rule, selector.specificity));
+            last.pseudo = selector.pseudo;
         }
     }
 
@@ -389,7 +394,8 @@ impl<'a> Matcher<'a> {
         // neighbors are next to each other in memory.
         of_classes.sort();
         let candidate = Candidate { doc, element, subject, place: self.place };
-        let mut hits = Vec::new();
+        // To grow it for a reset with `*::before` took a third more time for all styles.
+        let mut hits = Vec::with_capacity(16);
         self.collect(&candidate, &of_classes, &mut hits);
         self.collect(&candidate, &self.others, &mut hits);
         let tag = self.by_tag.get(subject.tag);
@@ -426,10 +432,17 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// The rules of the selectors that end in `hits`, with the highest specificity of each. Sorted.
-    pub(crate) fn matched_rules(&self, hits: &[usize]) -> Vec<(usize, Specificity)> {
+    /// Whether one of the selectors that end in `hits` is for a pseudo-element, and `counts` is true of its rule.
+    pub(crate) fn any_pseudo_rule(&self, hits: &[usize], counts: impl Fn(usize) -> bool) -> bool {
+        let steps = hits.iter().map(|i| &self.steps[*i]);
+        steps.filter(|s| s.pseudo.is_some()).any(|s| s.ends.is_some_and(|(rule, _)| counts(rule)))
+    }
+
+    /// The rules for `pseudo` of the selectors that end in `hits`, with the highest specificity of each. Sorted.
+    /// `None` is for the element itself.
+    pub(crate) fn matched_rules(&self, hits: &[usize], pseudo: Option<PseudoElement>) -> Vec<(usize, Specificity)> {
         let mut rules: Vec<(usize, Specificity)> = Vec::new();
-        for &i in hits {
+        for &i in hits.iter().filter(|i| self.steps[**i].pseudo == pseudo) {
             // The steps are in the order of the rules.
             match (self.steps[i].ends, rules.last_mut()) {
                 (Some((rule, specificity)), Some(last)) if last.0 == rule => last.1 = last.1.max(specificity),

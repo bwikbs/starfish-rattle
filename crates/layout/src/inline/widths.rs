@@ -6,7 +6,7 @@ use super::align::Inlines;
 use super::run::{Piece, Run, What, Word};
 use super::{Pen, tab_width, text_indent};
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
@@ -178,7 +178,7 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let b = tree.get(id);
-    let (limits, outside, height) = {
+    let (mut limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
         let d = edges(&style, 0.0);
         let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
@@ -206,6 +206,10 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
         };
         (width_limits(&style, None, pb), outside, height)
     };
+    if tree.get(id).part == Some(TablePart::Table) {
+        // It is no narrower than its columns.
+        limits.min = limits.min.max(content_widths(tree, id, height, cx).min);
+    }
     let (min, max) = match limits.size {
         Some(size) => (size, size),
         None => {

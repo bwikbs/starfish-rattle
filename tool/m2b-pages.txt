@@ -17,12 +17,12 @@ spacing tests/fixtures/m2b/spacing.html 400 chrome
 glyphs tests/fixtures/m2b/glyphs.html 400 picture --far 48 --max-far-pixels 6
 fallback tests/fixtures/m2b/fallback.html 400 chrome
 monofall tests/fixtures/m2b/fallback.html 400 chrome
-foster tests/fixtures/m2b/foster.html 400 chrome wait:TABLE
-table1 tests/fixtures/m2b/table1.html 400 chrome wait:TABLE
-table3 tests/fixtures/m2b/table3.html 400 chrome wait:TABLE
-table4 tests/fixtures/m2b/table4.html 400 chrome wait:TABLE --region 8,304,27,363 --max-channel-delta 2
-cols tests/fixtures/m2b/cols.html 400 chrome wait:TABLE
-center tests/fixtures/m2b/center.html 400 chrome wait:TABLE
+foster tests/fixtures/m2b/foster.html 400 chrome
+table1 tests/fixtures/m2b/table1.html 400 chrome
+table3 tests/fixtures/m2b/table3.html 400 chrome
+table4 tests/fixtures/m2b/table4.html 400 chrome --region 8,304,27,363 --max-channel-delta 2
+cols tests/fixtures/m2b/cols.html 400 chrome
+center tests/fixtures/m2b/center.html 400 chrome
 over tests/fixtures/m2b/over.html 400 chrome --region 8,54,20,66 --region 100,54,112,66 --region 100,86,112,98 --region 8,86,20,98 --region 8,324,24,340 --region 92,348,108,364 --region 13,329,25,341 --region 201,329,213,341 --region 201,357,213,369 --region 13,357,25,369 --outside-delta 2 --max-channel-delta 80
 rimg tests/fixtures/m2b/rimg.html 400 chrome --region 12,12,42,42 --region 42,12,72,42 --region 42,42,72,72 --region 12,42,42,72 --region 80,22,88,30 --region 162,22,170,30 --region 162,64,170,72 --region 80,64,88,72 --region 8,81,20,93 --region 86,81,98,93 --region 86,119,98,131 --region 8,119,20,131 --outside-delta 2 --max-channel-delta 80
 zidx tests/fixtures/m2b/zidx.html 400 chrome
@@ -31,10 +31,10 @@ calc tests/fixtures/m2b/calc.html 400 chrome --region 8,239,57,246 --max-channel
 media tests/fixtures/m2b/media.html 400 chrome
 ibox tests/fixtures/m2b/ibox.html 400 chrome --region 103,13,109,19 --region 128,13,134,19 --region 128,29,134,35 --region 103,29,109,35 --region 68,47,74,53 --region 68,63,74,69 --region 104,67,110,73 --region 104,83,110,89 --region 126,244,129,245 --outside-delta 2 --max-channel-delta 80
 iblk tests/fixtures/m2b/iblk.html 400 chrome --region 29,87,48,96 --max-channel-delta 2
-ua tests/fixtures/m2b/ua.html 400 chrome wait:TABLE
+ua tests/fixtures/m2b/ua.html 400 chrome
 brk tests/fixtures/m2b/brk.html 400 chrome
-vars tests/fixtures/m2b/vars.html 400 chrome wait:VARS
-gen tests/fixtures/m2b/gen.html 400 chrome wait:PSEUDO
+vars tests/fixtures/m2b/vars.html 400 chrome
+gen tests/fixtures/m2b/gen.html 400 chrome
 valign tests/fixtures/m2b/valign.html 400 chrome wait:VALIGN
 table2 tests/fixtures/m2b/table2.html 400 chrome wait:COLLAPSE --max-diff-pixels 12
 form tests/fixtures/m2b/form.html 400 chrome wait:FORM --control 11,429,25,443 --control 42,429,56,443 --control 74,429,88,443

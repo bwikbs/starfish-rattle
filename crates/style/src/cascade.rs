@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use starfish_css::{Declaration, Rule, Specificity, Stylesheet};
+use starfish_css::{Component, Declaration, Rule, Specificity, Stylesheet, Value};
 
 use crate::computed::{
     BorderStyle, ComputedStyle, Decoration, Display, Float, FontSizeKind, FontWeight, LineHeight, Overflow, Position,
@@ -11,10 +11,10 @@ use crate::computed::{
 use crate::effects;
 use crate::properties::{
     Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths, fit_font_size,
-    font_family_of, font_of, font_size_of, line_height_of, single,
+    font_family_of, font_of, font_size_of, is_word, line_height_of, single, unset,
 };
 use crate::values::Units;
-use crate::vars::VarCache;
+use crate::vars::{VarCache, has_var};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -27,7 +27,9 @@ pub(crate) struct PlacedRule<'a> {
     origin: Origin,
     pub rule: &'a Rule,
     /// How many declarations all rules before it have, which makes an id for each declaration.
-    source_order: usize,
+    pub source_order: usize,
+    /// For each declaration, whether it has a `var()`.
+    pub vars: Vec<bool>,
 }
 
 /// The rules of `sheets`, in precedence-base order.
@@ -36,7 +38,8 @@ pub(crate) fn place_rules<'a>(sheets: &[(Origin, &'a Stylesheet)]) -> Vec<Placed
     let mut source_order = 0;
     for (origin, sheet) in sheets {
         for rule in &sheet.rules {
-            out.push(PlacedRule { origin: *origin, rule, source_order });
+            let vars = rule.declarations.iter().map(|d| has_var(&d.value)).collect();
+            out.push(PlacedRule { origin: *origin, rule, source_order, vars });
             source_order += rule.declarations.len();
         }
     }
@@ -56,6 +59,7 @@ struct MatchedDecl<'a> {
     /// `None` for an element's own, which come before all rules of their origin and specificity.
     source_order: Option<usize>,
     declaration: &'a Declaration,
+    has_var: bool,
 }
 
 /// Origin × importance rank, low→high precedence:
@@ -79,12 +83,13 @@ pub(crate) fn cascade(
     parent: &ComputedStyle,
     of_parent: Units,
     families: &mut FontFamilies,
-    _vars: &mut VarCache,
+    vars: &mut VarCache,
 ) -> ComputedStyle {
     let mut matched: Vec<MatchedDecl> = Vec::new();
     for OwnDecls { origin, specificity, declarations } in own {
         for declaration in declarations {
-            matched.push(MatchedDecl { origin: *origin, specificity: *specificity, source_order: None, declaration });
+            let has_var = has_var(&declaration.value);
+            matched.push(MatchedDecl { origin: *origin, specificity: *specificity, source_order: None, declaration, has_var });
         }
     }
     for &(index, specificity) in matched_rules {
@@ -95,6 +100,7 @@ pub(crate) fn cascade(
                 specificity,
                 source_order: Some(placed.source_order + i),
                 declaration,
+                has_var: placed.vars[i],
             });
         }
     }
@@ -114,6 +120,25 @@ pub(crate) fn cascade(
     let mut result = parent.inherit_from();
     let style = &mut result;
     let mut pending = Pending::default();
+    let custom: Vec<&MatchedDecl> = matched.iter().filter(|m| m.declaration.name.starts_with("--")).collect();
+    if !custom.is_empty() {
+        let places: Option<Vec<usize>> = custom.iter().map(|m| m.source_order).collect();
+        let declared: Vec<&Declaration> = custom.iter().map(|m| m.declaration).collect();
+        style.custom = vars.custom(places, &declared, parent.custom.as_ref());
+        matched.retain(|m| !m.declaration.name.starts_with("--"));
+    }
+    let read: Vec<Option<Rc<Declaration>>> = matched
+        .iter()
+        .map(|m| m.has_var.then(|| {
+            let found = vars.declaration(m.source_order, m.declaration, style.custom.as_ref());
+            found.unwrap_or_else(|| Rc::new(unset_declaration(&m.declaration.name)))
+        }))
+        .collect();
+    for (m, read) in matched.iter_mut().zip(&read) {
+        if let Some(read) = read {
+            m.declaration = read;
+        }
+    }
     for m in &matched {
         let Declaration { name, value, .. } = m.declaration;
         let (sets_size, sets_family) = match name.as_str() {
@@ -128,10 +153,16 @@ pub(crate) fn cascade(
             continue;
         }
         let (size, family) = match name.as_str() {
-            "font" => read_font(m, &of_parent, &of_parent, families).map(|font| (font.size, font.family)).unzip(),
+            "font" => read_font(m, &of_parent, &of_parent, families, vars).map(|font| (font.size, font.family)).unzip(),
             "font-size" => (single(&value.components, |c| font_size_of(c, &of_parent)), None),
-            _ => (None, read_family(m, &value.raw, families)),
+            _ => (None, read_family(m, &value.raw, families, vars)),
         };
+        if m.has_var && sets_size && size.is_none() {
+            unset(style, "font-size", parent, &mut pending);
+        }
+        if m.has_var && sets_family && family.is_none() {
+            unset(style, "font-family", parent, &mut pending);
+        }
         if let Some(size) = size {
             (style.font_size, style.font_size_kind) = size;
         }
@@ -150,17 +181,21 @@ pub(crate) fn cascade(
         if apply_wide_keyword(style, name, value, parent, &mut pending) {
             continue;
         }
-        match name.as_str() {
+        let taken = match name.as_str() {
             "font" => {
-                if let Some(font) = read_font(m, &units, &of_parent, families) {
+                let font = read_font(m, &units, &of_parent, families, vars);
+                if let Some(font) = &font {
                     style.italic = font.italic;
                     style.font_weight = font.weight;
                     style.line_height = font.line_height;
                 }
+                font.is_some()
             }
-            _ => {
-                apply_declaration(style, m.declaration, &units, &mut pending);
-            }
+            _ => apply_declaration(style, m.declaration, &units, &mut pending),
+        };
+        // It has won over the declarations before it, when its value was not known yet.
+        if m.has_var && !taken {
+            unset(style, name, parent, &mut pending);
         }
     }
     let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
@@ -168,9 +203,21 @@ pub(crate) fn cascade(
     result
 }
 
+/// What a declaration is whose `var()` has no value.
+fn unset_declaration(name: &str) -> Declaration {
+    let value = Value { raw: "unset".to_string(), components: vec![Component::Keyword("unset".to_string())] };
+    Declaration { name: name.to_string(), value, important: false }
+}
+
 /// `raw` is the list of families in the declaration `m`.
-fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies) -> Option<Families> {
-    let parse = || font_family_of(raw);
+fn read_family(m: &MatchedDecl, raw: &str, families: &mut FontFamilies, vars: &mut VarCache) -> Option<Families> {
+    // As in Chrome, where `initial x` is a name, but not if it comes from a `var()`.
+    let is_wide = |c: &Component| ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|w| is_word(c, w));
+    let parse = || match m.declaration.value.components.first() {
+        Some(c) if m.has_var && is_wide(c) => None,
+        _ => font_family_of(raw),
+    };
+    let families = if m.has_var { &mut vars.families } else { families };
     match m.source_order {
         Some(place) => families.entry(place).or_insert_with(parse).clone(),
         None => parse(),
@@ -187,7 +234,13 @@ struct ReadFont {
 }
 
 /// The `em` of the size is that of `of_parent`, and the one of the line height that of `units`.
-fn read_font(m: &MatchedDecl, units: &Units, of_parent: &Units, families: &mut FontFamilies) -> Option<ReadFont> {
+fn read_font(
+    m: &MatchedDecl,
+    units: &Units,
+    of_parent: &Units,
+    families: &mut FontFamilies,
+    vars: &mut VarCache,
+) -> Option<ReadFont> {
     let Font { italic, weight, size, line_height, family } = font_of(&m.declaration.value)?;
     let Some(size) = size else {
         // shortcut: a system font is the initial one, but for its size, which is in px; upgrade if a page needs it.
@@ -208,7 +261,7 @@ fn read_font(m: &MatchedDecl, units: &Units, of_parent: &Units, families: &mut F
             Some(c) => line_height_of(c, units)?,
             None => LineHeight::Normal,
         },
-        family: read_family(m, family, families)?,
+        family: read_family(m, family, families, vars)?,
     })
 }
 

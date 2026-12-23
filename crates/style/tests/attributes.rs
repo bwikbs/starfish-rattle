@@ -101,7 +101,8 @@ fn values_add_no_declarations() {
     let all = [
         ("img", "width"), ("img", "height"), ("img", "border"), ("img", "hspace"), ("img", "vspace"),
         ("img", "align"), ("div", "align"), ("body", "bgcolor"), ("body", "text"), ("font", "color"),
-        ("font", "size"), ("font", "face"), ("ul", "type"), ("li", "type"), ("a", "href"),
+        ("font", "size"), ("font", "face"), ("ul", "type"), ("li", "type"), ("a", "href"), ("table", "width"),
+        ("table", "border"), ("table", "cellspacing"), ("table", "align"), ("td", "valign"), ("td", "bgcolor"),
     ];
     let mut doc = Document::new();
     for (tag, name) in all {
@@ -243,6 +244,117 @@ fn align_of_blocks() {
 }
 
 #[test]
+fn text_align_of_tables() {
+    let align = |html: &str, css: &str, tag: &str| last(html, css, tag).text_align;
+    // <center> and `align` are not for what is in a table, but the property is.
+    for (around, want) in [
+        ("<center>", TextAlign::Start), ("<div align=right>", TextAlign::Start), ("<div align=left>", TextAlign::Start),
+        ("<div style='text-align:right'>", TextAlign::Right), ("<div style='text-align:left'>", TextAlign::Left),
+        ("<div style='text-align:center'>", TextAlign::Center), ("", TextAlign::Start),
+    ] {
+        let cell = align(&format!("{around}<table><tr><td>x</table>"), "", "td");
+        assert_eq!(cell, want, "{around}");
+        let header = align(&format!("{around}<table><tr><th>x</table>"), "", "th");
+        assert_eq!(header, if want == TextAlign::Start { TextAlign::Center } else { want }, "{around}");
+    }
+    assert_eq!(align("<center><table>", "table { text-align: inherit }", "table"), TextAlign::Start);
+    assert_eq!(align("<center><p>", "p { display: table }", "p"), TextAlign::CenterBlocks);
+    // In the row, all count but the initial one.
+    let header = |row: &str, css: &str| align(&format!("<table><tr {row}><th>x</table>"), css, "th");
+    assert_eq!(header("style='text-align:start'", ""), TextAlign::Center);
+    assert_eq!(header("style='text-align:right'", ""), TextAlign::Right);
+    assert_eq!(header("align=left", ""), TextAlign::LeftBlocks);
+    assert_eq!(header("", "th { text-align: start }"), TextAlign::Start);
+    assert_eq!(header("align=right", "th { text-align: left }"), TextAlign::Left);
+}
+
+/// The style of a cell in `<table TABLE>`.
+fn cell(table: &str, cell: &str) -> ComputedStyle {
+    last(&format!("<table {table}><tr><td {cell}>x</table>"), "", "td")
+}
+
+#[test]
+fn tables() {
+    let table = |name, value| with("table", name, value);
+    assert_eq!(table("width", "50%").width, Length::Percent(50.0));
+    assert_eq!(table("height", "0").height, Length::Px(0.0));
+    for zero in ["0", "0%", "x"] {
+        assert_eq!(table("width", zero).width, Length::Auto, "{zero}");
+        assert_eq!(cell("", &format!("width={zero} height={zero}")).width, Length::Auto, "{zero}");
+        assert_eq!(cell("", &format!("width={zero} height={zero}")).height, Length::Auto, "{zero}");
+    }
+    assert_eq!(with("table", "bgcolor", "red").background_color, rgb(0xff0000));
+    assert_eq!(table("cellspacing", "3").border_spacing, [3.0, 3.0]);
+    assert_eq!(table("cellspacing", "").border_spacing, [2.0, 2.0]);
+    assert_eq!(table("align", " Right").float, Float::Right);
+    let center = table("align", "center");
+    assert_eq!([center.margin_left, center.margin_right], [Length::Auto; 2]);
+    assert_eq!(center.float, Float::None);
+    for (tag, name) in [("tr", "height"), ("tbody", "height"), ("col", "width"), ("colgroup", "width")] {
+        let s = last(&format!("<table><{tag} {name}=30></table>"), "", tag);
+        assert!([s.width, s.height].contains(&Length::Px(30.0)), "{tag}");
+    }
+}
+
+#[test]
+fn borders_and_padding_of_cells() {
+    // The attributes of the nearest table count. The one of a table in a cell is another one.
+    let sides = |s: &ComputedStyle| [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width];
+    for (value, table, cells) in [("", 1.0, 1.0), ("x", 1.0, 1.0), ("4", 4.0, 1.0), ("0", 0.0, 0.0), ("3%", 3.0, 1.0)] {
+        assert_eq!(sides(&with("table", "border", value)), [table; 4], "{value}");
+        assert_eq!(sides(&cell(&format!("border='{value}'"), "")), [cells; 4], "{value}");
+    }
+    assert_eq!(cell("", "").padding_left, Length::Px(1.0));
+    for (value, padding) in [("7", 7.0), ("0", 0.0), ("x", 0.0), ("5%", 5.0)] {
+        assert_eq!(cell(&format!("cellpadding='{value}'"), "").padding_top, Length::Px(padding), "{value}");
+    }
+    let nested = last("<table border=1 cellpadding=9><tr><td><table><tr><td>x</table></table>", "", "td");
+    assert_eq!((sides(&nested), nested.padding_left), ([0.0; 4], Length::Px(1.0)));
+    let direct = last("<table border=1><thead><tr><th>x</table>", "", "th");
+    assert_eq!(sides(&direct), [1.0; 4]);
+    // Rules of the page are above these.
+    let html = "<table border=1 cellpadding=9><tr><td>x</table>";
+    let s = last(html, "td { padding: 2px; border: 0 }", "td");
+    assert_eq!((sides(&s), s.padding_left), ([0.0; 4], Length::Px(2.0)));
+}
+
+#[test]
+fn cells_that_share_a_style() {
+    // Rows that are alike share theirs; the attributes of a table around them make a difference.
+    let row = "<tr><td width=9>x</td></tr>";
+    let html = format!("<div><table border=1>{row}{row}</table><table>{row}</table></div>");
+    let (doc, t) = style(&html, "");
+    let cells = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("td"));
+    let widths: Vec<f32> = cells.map(|n| t.computed(n).border_top_width).collect();
+    assert_eq!(widths, [1.0, 1.0, 0.0]);
+}
+
+#[test]
+fn alignment_in_tables() {
+    let align = |html: &str| last(html, "", "td").vertical_align;
+    assert_eq!(align("<table><tr><td>x</table>"), VerticalAlign::Middle);
+    for (value, want) in [
+        ("TOP", VerticalAlign::Top), (" bottom", VerticalAlign::Bottom), ("center", VerticalAlign::Middle),
+        ("baseline", VerticalAlign::Baseline), ("x", VerticalAlign::Middle),
+    ] {
+        for (tr, td) in [("", value), (value, "")] {
+            assert_eq!(align(&format!("<table><tr valign='{tr}'><td valign='{td}'>x</table>")), want, "{value}");
+        }
+    }
+    assert_eq!(align("<table><tbody valign=top><tr><td>x</table>"), VerticalAlign::Top);
+    for (value, want) in [
+        ("right", TextAlign::RightBlocks), ("middle", TextAlign::CenterBlocks), ("justify", TextAlign::Justify),
+        ("char", TextAlign::Start),
+    ] {
+        assert_eq!(cell("", &format!("align={value}")).text_align, want, "{value}");
+        let row = last(&format!("<table><tr align={value}><td>x</table>"), "", "td");
+        assert_eq!(row.text_align, want, "{value}");
+    }
+    assert_eq!(cell("", "nowrap=no").white_space, WhiteSpace::Nowrap);
+    assert_eq!(last("<table><caption>x</table>", "", "caption").text_align, TextAlign::CenterBlocks);
+}
+
+#[test]
 fn list_types() {
     use ListStyleType::{Circle, Decimal, Disc, None, Square};
     for (value, ul, ol, li) in [
@@ -323,7 +435,7 @@ fn wide_keywords() {
         ("border-left-width", "9px", "medium", false), ("color", "#010203", "black", true),
         ("background", "blue", "transparent", false), ("background-color", "blue", "transparent", false),
         ("font-size", "20px", "medium", true), ("font-weight", "300", "400", true),
-        ("text-align", "right", "left", true), ("text-decoration", "overline", "none", false),
+        ("text-align", "right", "start", true), ("text-decoration", "overline", "none", false),
         ("text-decoration-line", "overline", "none", false), ("list-style", "square", "disc", true),
         ("list-style-type", "square", "disc", true),
     ] {

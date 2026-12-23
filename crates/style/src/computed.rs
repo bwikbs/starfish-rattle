@@ -213,10 +213,12 @@ pub enum BorderStyle {
     Solid,
 }
 
-/// The last three are of `<center>` and `align`, `-webkit-center` and so on in Chrome: text goes where it
-/// does with the first three, and so do blocks that leave room and have no `auto` margin.
+/// The `Blocks` are of `<center>` and `align`, `-webkit-center` and so on in Chrome: text goes where it
+/// does with the others, and so do blocks that leave room and have no `auto` margin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
+    /// The initial value: as `Left`, but a `<th>` in it is centered.
+    Start,
     Left,
     Right,
     Center,
@@ -224,6 +226,12 @@ pub enum TextAlign {
     LeftBlocks,
     RightBlocks,
     CenterBlocks,
+}
+
+impl TextAlign {
+    pub(crate) fn moves_blocks(self) -> bool {
+        matches!(self, TextAlign::LeftBlocks | TextAlign::RightBlocks | TextAlign::CenterBlocks)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +376,8 @@ pub struct ComputedStyle {
     // color / background
     pub color: Rgba,
     pub background_color: Rgba,
+    /// For a child that inherits the background, which is then in the color of the child.
+    pub background_is_current_color: bool,
     pub background_image: Option<Rc<LinearGradient>>,
 
     // effects
@@ -486,6 +496,7 @@ impl ComputedStyle {
             border_color: [BLACK; 4], // currentColor = initial color
             color: BLACK,
             background_color: TRANSPARENT,
+            background_is_current_color: false,
             background_image: None,
             border_radius: [Length::Px(0.0); 4],
             box_shadow: None,
@@ -495,7 +506,7 @@ impl ComputedStyle {
             monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             font_family: Rc::new(Vec::new()),
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
@@ -598,6 +609,7 @@ mod tests {
             border_color: [Rgba { r: 0, g: 0, b: 0, a: 255 }; 4],
             color: Rgba { r: 0, g: 0, b: 0, a: 255 },
             background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
+            background_is_current_color: false,
             background_image: None,
             border_radius: [zero; 4],
             box_shadow: None,
@@ -607,7 +619,7 @@ mod tests {
             monospace: false,
             font_weight: FontWeight(400),
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             font_family: Rc::new(Vec::new()),
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,

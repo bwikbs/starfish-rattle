@@ -20,6 +20,10 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => &["align"],
         "font" => &["color", "size", "face"],
         "img" => &["width", "height", "border", "hspace", "vspace", "align"],
+        "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing"],
+        "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
+        "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
+        "col" | "colgroup" => &["width"],
         "ul" | "ol" | "li" => &["type"],
         _ => &[],
     };
@@ -27,6 +31,19 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
     for &name in names {
         if let Some(value) = doc.get_attribute(element, name) {
             out.push((name, value));
+        }
+    }
+    if matches!(tag, "td" | "th") {
+        // The parser puts no more than a row and its group between a cell and its table.
+        let mut around = doc.parent(element);
+        for _ in 0..3 {
+            let Some(table) = around.filter(|n| doc.tag_name(*n) != Some("table")) else { break };
+            around = doc.parent(table);
+        }
+        for (name, of_table) in [("border", "cell-border"), ("cellpadding", "cellpadding")] {
+            if let Some(value) = around.and_then(|table| doc.get_attribute(table, name)) {
+                out.push((of_table, value));
+            }
         }
     }
     out
@@ -61,7 +78,15 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
 /// The CSS of one attribute, `None` if its value is invalid.
 fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
     Some(match name {
-        "width" | "height" => format!("{name}: {}", dimension(value)?),
+        "width" | "height" => {
+            let size = dimension(value)?;
+            // HTML, "maps to the dimension property (ignoring zero)".
+            let needs_size = matches!(tag, "td" | "th") || tag == "table" && name == "width";
+            if needs_size && matches!(size.as_str(), "0px" | "0%") {
+                return None;
+            }
+            format!("{name}: {size}")
+        }
         "hspace" => {
             let v = dimension(value)?;
             format!("margin-left: {v}; margin-right: {v}")
@@ -70,16 +95,36 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
             let v = dimension(value)?;
             format!("margin-top: {v}; margin-bottom: {v}")
         }
+        // shortcut: `outset` and `inset`, with the colors that Chrome makes of black; add these styles for texts of other
+        // colors, and for a table with a `border-color`.
+        "border" if tag == "table" => format!(
+            "border-style: solid; border-width: {}px; border-color: #a8a8a8 #545454 #545454 #a8a8a8",
+            table_border(value)
+        ),
+        "cell-border" if table_border(value) > 0 => {
+            "border: 1px solid; border-color: #545454 #a8a8a8 #a8a8a8 #545454".to_string()
+        }
         "border" => format!("border: {}px solid", integer(value).unwrap_or(0)),
+        "cellpadding" => format!("padding: {}px", integer(value).unwrap_or(0)),
+        "cellspacing" => format!("border-spacing: {}px", integer(value)?),
+        "nowrap" => "white-space: nowrap".to_string(),
+        "valign" => {
+            let word = keyword(trim(value), &["top", "middle", "center", "bottom", "baseline"])?;
+            format!("vertical-align: {}", if word == "center" { "middle" } else { word })
+        }
         // shortcut: the other values align the image in its line; add them with `vertical-align`.
         "align" if tag == "img" => format!("float: {}", keyword(value, &["left", "right"])?),
+        "align" if tag == "table" => match keyword(trim(value), &["left", "right", "center"])? {
+            "center" => "margin-left: auto; margin-right: auto".to_string(),
+            side => format!("float: {side}"),
+        },
         "align" => {
             let word = match keyword(trim(value), &["left", "right", "center", "middle", "justify"])? {
                 "middle" => "center",
                 word => word,
             };
-            // The blocks inside a <div> or <p> align too, but not those in a heading, as in Chrome.
-            let blocks = matches!(tag, "div" | "p") && word != "justify";
+            // The blocks inside a <div>, <p> or cell align too, but not those in a heading, as in Chrome.
+            let blocks = !tag.starts_with('h') && word != "justify";
             format!("text-align: {}{word}", if blocks { "-webkit-" } else { "" })
         }
         "bgcolor" => format!("background-color: {}", legacy_color(value)?),
@@ -92,6 +137,11 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// The width of a `<table border>`, which is 1 if it has no number.
+fn table_border(value: &str) -> u32 {
+    integer(value).unwrap_or(1)
 }
 
 /// The one of `words` that `value` is, in any case.

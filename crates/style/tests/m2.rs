@@ -530,7 +530,9 @@ fn text_decoration_values() {
             ("wavy red 2px underline line-through", set(&[under, through])), ("underline currentcolor", under),
             ("underline papayawhip", under), ("underline hsl(1 2% 3%)", under), ("underline auto", under),
             ("underline from-font", under), ("underline 10%", under), ("underline -2px", under),
-            ("underline 0", under), ("underline calc(1px)", under), ("underline var(--x)", under),
+            ("underline 0", under), ("underline calc(1px)", under),
+            // Without a value it is `unset`.
+            ("underline var(--x)", none), ("underline var(--x, red)", under),
         ],
         &[
             "underline red overline", "underline solid dotted", "underline red blue", "underline 2px 3px",
