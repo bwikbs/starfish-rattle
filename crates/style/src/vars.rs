@@ -1,6 +1,9 @@
 //! Custom properties.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use starfish_css::Component;
 
 /// The `--name` values of an element: its own, and those it inherits along `around`.
 #[derive(Debug, PartialEq)]
@@ -21,6 +24,26 @@ impl CustomProps {
         }
         None
     }
+}
+
+/// The most bytes that a value has, and all that is put in for a `var()` in it.
+#[allow(dead_code)] // For VARS.
+pub(crate) const MAX_VALUE: usize = 64 * 1024;
+
+/// `raw` with the values of its `var()`s in their place. `None` makes the property `unset`.
+/// Adds what it makes to `spent`.
+// shortcut: always `None`, and nothing calls it; VARS fills it in.
+#[allow(dead_code)]
+pub(crate) fn substitute(_raw: &str, _props: Option<&CustomProps>, _spent: &mut usize) -> Option<String> {
+    None
+}
+
+/// The last properties and result for each declaration with a `var()`, by its place in the cascade.
+#[derive(Default)]
+#[allow(dead_code)]
+pub(crate) struct VarCache {
+    read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Vec<Component>>>)>,
+    spent: usize,
 }
 
 #[cfg(test)]
