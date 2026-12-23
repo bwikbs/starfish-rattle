@@ -148,6 +148,12 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `overflow: auto`와 `scroll`은 `hidden`으로 그린다. 스크롤바가 없고 자리도 차지하지 않는다(Chrome의 `--hide-scrollbars`와 같다. starfish-rs는 막대를 그린다).
 - `<html>`의 `overflow`와, `<html>`이 `visible`일 때 `<body>`의 것은 뷰포트의 것이므로 아무것도 자르지 않는다. 그림은 언제나 페이지 전체다.
 - `hover`와 `pointer`는 `none`이다(headless Chrome과 같다). `prefers-color-scheme`은 `light`, `prefers-reduced-motion`은 `no-preference`다. 뷰포트의 높이는 지금처럼 폭의 3/4다.
+- `@media (scripting: enabled)`는 거짓이고 `none`이 참이다: 스크립트를 돌리지 않는다. Chrome은 거꾸로다.
+- 미디어 쿼리 안의 `calc()`는 읽지 않는다. 그 쿼리는 거짓이다.
+- 참인 `@media` 안의 `<!--`와 `-->`는 건너뛴다. Chrome은 그 뒤의 규칙을 버린다.
+- `font-weight: calc(10 - .25)`는 정수로 자른다.
+- 여러 순환이 얽힌 사용자 정의 속성은 Chrome이 순환 밖의 것까지 무효로 할 때가 있다. 여기서는 순환에 든 것만 무효다.
+- `calc(9px +var(--n))`을 받는다(Chrome은 `+` 뒤에 공백이 없어 무효다). `var()`로 만든 글과 컴포넌트가 페이지에서 16 MiB를 넘으면 그 뒤의 것은 `unset`이다.
 - `min(100%, 600px)`처럼 `%`와 px가 다투는 것은 선언을 버린다.
 - `ex`는 글꼴과 상관없이 0.547em, `ch`는 0.636em이다(DejaVu Sans의 값). 고정폭 글꼴에서 `ch`가 5 % 크다.
 - 테두리는 모양에 상관없이 실선이다. 색이 다른 두 변이 만나는 모서리는 대각선으로 나누지만, 대각선 위의 픽셀에서 Chrome은 두 색을 섞고 여기서는 한 색이다. 둥근 테두리의 색이 변마다 다르면 색마다 고리를 하나씩 그려서, 색이 만나는 곳에서 두 색이 함께 가늘어진다.
@@ -163,7 +169,8 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 색이 다른 테두리로 만든 삼각형에 `border-radius`가 있으면 네모로 나온다.
 - 대체 글꼴에는 굵은 면이 없다. 굵은 한글은 보통 굵기다. 대체 면은 하나라 한글 글꼴에 없는 글자는 빈 네모다.
 - 낱말은 자르지 않은 자리에 그린다(자르면 `deco`에서 글리프 하나가 옮겨 간다. INLINEBOX가 자른 자리를 쓸 때 다시 본다). 고르지 않게 나눈 flex의 몫은 남은 1/64px이 Chrome과 다른 아이템에 갈 수 있다.
-- 투명하거나 `z-index`가 있는 인라인은 PLAN-M2.md 3.6절대로 낱말과 조각마다 따로 그린다.
+- 투명한 인라인은 배경, 테두리나 그림자가 있으면 줄마다 한 그림이고(줄끼리 겹친 곳은 비친다), 없으면 PLAN-M2.md 3.6절대로 낱말마다 따로 그린다. `z-index`가 있는 인라인도 낱말과 조각마다 따로 그린다.
+- `box-shadow`만 있는 빈 `<span>`이 줄에 혼자 있으면 그리지 않는다(줄이 생기지 않는다).
 - float 바로 앞에서 열리는 인라인에 `edge`가 있고 뒤의 글이 float 옆에 들어가지 않으면, 줄이나 float의 자리가 다를 수 있다(Chrome은 줄을 내리면서 float를 다시 놓는다). 닫히는 인라인 끝의 보존된 공백, 들여쓰기와 float가 함께일 때의 최소 폭도 그렇다.
 - 줄 끝을 넘은 곳에서 만난 `absolute` 상자의 정적 위치는 다를 수 있다: 공백만 넘쳤을 때, 또는 자리를 차지하는 빈 인라인 바로 뒤일 때.
 - 줄 끝의 음수 마진은 최대 폭을 줄이지 않는다(Chrome은 그만큼 좁다).
@@ -305,6 +312,7 @@ pub struct CustomProps { own: Vec<(String, Option<String>)>, around: Option<Rc<C
 pub border_style: [BorderStyle; 4],     // 위, 오른쪽, 아래, 왼쪽. None (M2: 하나). `BorderStyle`은 M2 그대로 `None`, `Solid`
 pub border_color: [Rgba; 4],            // 글자색 (M2: 하나)
 // 상속 안 함
+pub background_is_current_color: bool,  // false. 배경을 `inherit`하는 자식은 자기 글자색을 쓴다
 pub vertical_align: VerticalAlign,      // Baseline
 pub z_index: Option<i32>,               // None (`auto`)
 pub overflow: Overflow,                 // Visible
@@ -342,13 +350,19 @@ impl CustomProps { pub fn get(&self, name: &str) -> Option<&str>; }
 /// 값 하나와 그 안의 치환 결과의 한도(바이트).
 pub(crate) const MAX_VALUE: usize = 64 * 1024;
 /// `raw`의 `var()`를 모두 푼다. `None`은 "계산할 때 무효": 그 속성은 `unset`이 된다.
-/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다.
+/// 만든 바이트를 `spent`에 더하고, 페이지 전체에 16 MiB를 넘으면 `None`이다. 값마다 처음 64바이트는 세지 않는다:
+/// 요소 10만 개가 저마다 짧은 값을 가질 수 있다.
 pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, spent: &mut usize) -> Option<String>;
-/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 결과. 페이지에 하나이고 `spent`도 여기 있다.
+/// 푼 것의 기억: 선언의 번호마다 마지막에 쓴 목록과 푼 선언. 페이지에 하나이고 `spent`도 여기 있다. 컴포넌트만이
+/// 아니라 선언인 것은 `font`와 `font-family`에 글이 필요해서다(`Red`는 컴포넌트에서 색이다). `spent`는 글과 컴포넌트를
+/// 다 센다. `var()`가 없는 선언은 여기 오지 않고 베끼지도 않는다.
 #[derive(Default)]
-pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Vec<Component>>>)>, spent: usize }
+pub(crate) struct VarCache { read: BTreeMap<usize, (Option<Rc<CustomProps>>, Option<Rc<Declaration>>)>, spent: usize, .. }
 impl VarCache {
-    pub(crate) fn components(&mut self, place: Option<usize>, raw: &str, props: Option<&Rc<CustomProps>>) -> Option<Rc<Vec<Component>>>;
+    pub(crate) fn declaration(&mut self, place: Option<usize>, decl: &Declaration, props: Option<&Rc<CustomProps>>) -> Option<Rc<Declaration>>;
+    /// 요소의 목록. `declared`는 그 요소의 `--*` 선언들이고 이름마다 마지막 것이 이긴다. `places`(그 번호들)와 `around`가
+    /// 같은 요소는 같은 `Rc`를 받으므로, 같은 클래스가 변수를 정하는 요소들도 `declaration`의 기억을 나눠 쓴다.
+    pub(crate) fn custom(&mut self, places: Option<Vec<usize>>, declared: &[&Declaration], around: Option<&Rc<CustomProps>>) -> Option<Rc<CustomProps>>;
 }
 // cascade.rs의 `cascade()`: `root_font_size: f32` 대신 `units: Units`를, 그리고 `families` 뒤에 `vars: &mut VarCache`를 받는다.
 // VALUES가 둘 다 배선한다(VARS 전에는 `VarCache`를 쓰지 않는다).

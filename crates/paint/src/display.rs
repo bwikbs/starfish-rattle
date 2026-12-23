@@ -69,6 +69,7 @@ pub fn build_display_list(
     let mut decorations = Decorations::new(tree, fonts, canvas);
     let source = canvas_source(doc, styled, tree.get(tree.root()).style.node());
     let clips = Clips::new(tree, doc, styled);
+    let mut clip = PaintCmd::Clip { rect: None, round: Vec::new() };
     let is_visible = |b: &LayoutBox| styled.get(b.style.node()).is_none_or(|s| s.visible);
     walk(tree, doc, styled, &clips, |step| match step {
         Step::Clip(by) => {
@@ -76,7 +77,8 @@ pub fn build_display_list(
             if matches!(out.last(), Some(PaintCmd::Clip { .. })) {
                 out.pop();
             }
-            out.push(clips.command(by));
+            clip = clips.command(by);
+            out.push(clip.clone());
         }
         Step::Open(opacity) => out.push(PaintCmd::PushLayer { opacity }),
         Step::Close => out.push(PaintCmd::PopLayer),
@@ -105,9 +107,10 @@ pub fn build_display_list(
                 return;
             }
             if let Some(style) = own_style(b, styled) {
-                emit_box(tree, b, style, source != Some(b.style.node()), &mut out);
+                emit_box(tree, b, style, source != Some(b.style.node()), &clip, &mut out);
             } else if let Some(style) = styled.get(b.style.node()) {
                 match b.kind {
+                    BoxKind::InlineBox => emit_box(tree, b, style, source != Some(b.style.node()), &clip, &mut out),
                     BoxKind::TextRun => {
                         decorations.draw(id, style, opacity, &UNDER_TEXT, &mut out);
                         emit_text(b, style, opacity, fonts, &mut out);
@@ -471,6 +474,21 @@ mod tests {
         let cmds = list("one", "body{visibility:hidden;background:#ff0000}");
         assert_eq!(fills(&cmds), [(rect(0.0, 0.0, 800.0, 600.0), RED)]);
         assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn inline_elements_have_a_background_below_their_words() {
+        let css = "body,p{margin:0} b{font-weight:400;background:#ff0000;padding:1px 2px}";
+        let cmds = list("<p>a <b>b</b> <b style='visibility:hidden'>c</b></p>", css);
+        let [PaintCmd::GlyphRun { .. }, PaintCmd::FillRect { rect: r, color: RED }, PaintCmd::GlyphRun { origin, .. }] = &cmds[..]
+        else {
+            panic!("{cmds:?}")
+        };
+        assert_eq!((r.y, r.height, r.x), (-1.0, 21.0, 14.890625));
+        assert!((origin.0 - r.x - 2.0).abs() < 1.0 / 64.0);
+        // That of the canvas is not painted twice.
+        let cmds = list("<body>a", "body{display:inline;background:#ff0000}");
+        assert_eq!(fills(&cmds), [(rect(0.0, 0.0, 800.0, 600.0), RED)]);
     }
 
     #[test]

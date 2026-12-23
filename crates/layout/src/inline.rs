@@ -102,8 +102,8 @@ impl Pen {
             self.end_text();
         }
         // shortcut: a word is where the plain widths put it, less than 1/64 px for each text off from
-        // Chrome, so that no glyph of the pages of M2 moves; use `start + text` for all when boxes
-        // are drawn around words.
+        // Chrome and the boxes around it, so that no glyph of the pages of M2 moves; use
+        // `start + text` for all when their display lists are made anew.
         if let Piece::Text(_) = word.piece {
             let x = self.drawn;
             self.text += width;
@@ -117,13 +117,31 @@ impl Pen {
     }
 }
 
+/// Something between the words of a line.
+struct Met {
+    /// The index of the word after it.
+    word: usize,
+    /// How far from the start of the line it is.
+    x: f32,
+    what: Mark,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    /// A box out of the flow.
+    Out(BoxId),
+    /// The start of the margin box of a painted inline box, in `Inlines::all`.
+    Open(usize),
+    /// The end of the last one that is open.
+    Close,
+}
+
 #[derive(Default)]
 struct Line {
     /// Indices in `Run::words`.
     words: Range<usize>,
-    /// The boxes out of the flow met on it, each with the index of the word after it, and how far
-    /// from the start of the line it was met.
-    outs: Vec<(usize, BoxId, f32)>,
+    /// What was met on it between the words.
+    met: Vec<Met>,
     /// From the top of the container's content box.
     top: f32,
     /// The band that floats leave: from the left of the content box, and its width.
@@ -387,7 +405,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                     }
                     break;
                 }
-                after_space = after_space.or(Some((next, self.line.outs.len(), self.line.pen)));
+                after_space = after_space.or(Some((next, self.line.met.len(), self.line.pen)));
             } else if self.opens_too_wide(next) {
                 self.end_line(Clear::None);
             }
@@ -455,8 +473,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         if space && same_line {
             let moved = spaced.end() - self.line.pen.end();
             if let Some((_, from, _)) = after_space {
-                for out in &mut self.line.outs[from..] {
-                    out.2 += moved;
+                for met in &mut self.line.met[from..] {
+                    met.x += moved;
                 }
             }
             self.line.pen = spaced;
@@ -640,6 +658,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     /// Take the aside `k` at the end of the line so far.
     fn meet(&mut self, k: usize) {
         let Aside { word, what, .. } = self.run.asides[k];
+        let left = self.line.pen.end();
         if what.edge() != 0.0 {
             self.line.pen.edge(what.edge());
             self.line.has_edge = true;
@@ -648,13 +667,21 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
                 self.include(inline);
+                if self.inlines.all[inline].is_painted {
+                    self.mark(word, left, Mark::Open(inline));
+                }
             }
-            What::Close { .. } => {}
+            What::Close { node, .. } => {
+                let inline = self.inlines.find(node, self.cx);
+                if self.inlines.all[inline].is_painted {
+                    self.mark(word, self.line.pen.end(), Mark::Close);
+                }
+            }
             What::Out(id) => {
                 // The inline box it is in is on this line, too, even if none of its words are.
                 let around = self.inlines.around(self.tree.get(id).style, self.cx);
                 self.include(around);
-                self.line.outs.push((word, id, self.line.pen.end()));
+                self.mark(word, self.line.pen.end(), Mark::Out(id));
                 if self.tree.get(id).level == Level::Float {
                     let ends: f32 = self.run.asides[k + 1..]
                         .iter()
@@ -665,6 +692,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 }
             }
         }
+    }
+
+    fn mark(&mut self, word: usize, x: f32, what: Mark) {
+        self.line.met.push(Met { word, x, what });
     }
 
     /// Make the line as high as the inline box `i` needs.
@@ -832,6 +863,20 @@ mod tests {
             .iter()
             .filter(|c| tree.get(**c).kind == BoxKind::LineBox);
         (laid, b.dimensions.content.height, lines.count())
+    }
+
+    #[test]
+    fn a_page_has_a_limit_of_inline_boxes() {
+        let html = "<b>a<br>b</b><b>c</b>";
+        let count = |left: usize| {
+            on_a(html, "b{background:red}", |tree, a, cx| {
+                tree.fragments = 500_000 - left;
+                lay(tree, a, Pass::Place, 100.0, cx);
+                let boxes = tree.preorder().into_iter().map(|b| tree.get(b).kind);
+                boxes.filter(|k| *k == BoxKind::InlineBox).count()
+            })
+        };
+        assert_eq!([count(9), count(2), count(1), count(0)], [3, 2, 1, 0]);
     }
 
     fn all(tree: &BoxTree) -> Vec<String> {

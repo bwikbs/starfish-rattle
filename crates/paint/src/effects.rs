@@ -4,18 +4,21 @@
 
 use starfish_font::FontDb;
 use starfish_layout::{BoxStyleRef, BoxTree, EdgeSizes, LayoutBox, Rect, TablePart, marker_symbol};
-use starfish_style::{ComputedStyle, Length, ListStyleType, Rgba};
+use starfish_style::{BoxShadow, ComputedStyle, Length, ListStyleType, Rgba};
 
+use crate::clip::overlap;
 use crate::display::{Corners, PaintCmd};
 use crate::font_of;
 use crate::raster::{round_half_up, snapped};
 
-/// `background`: not if it is that of the canvas. `tree` is for the parts of tables, which look at other boxes.
+/// `background`: not if it is that of the canvas. `clip` is the last `PaintCmd::Clip`. `tree` is for the parts of
+/// tables, which look at other boxes.
 pub(crate) fn emit_box(
     tree: &BoxTree,
     b: &LayoutBox,
     style: &ComputedStyle,
     background: bool,
+    clip: &PaintCmd,
     out: &mut Vec<PaintCmd>,
 ) {
     // An anonymous table in a line has the style of the element around it.
@@ -32,14 +35,23 @@ pub(crate) fn emit_box(
     }
     // Whole pixels, so that the sides of the border meet each other and what is inside.
     let outer = snapped(&border_box);
-    let corners = used_corners(&style.border_radius, &border_box, &outer);
-    let edges = b.dimensions.border;
+    let mut radii = style.border_radius;
+    // Where an inline element goes on in another line, it is cut straight.
+    for (has_end, corners) in b.ends.iter().zip([[0, 3], [1, 2]]) {
+        if !has_end {
+            corners.iter().for_each(|&i| radii[i] = Length::Px(0.0));
+        }
+    }
+    let corners = used_corners(&radii, &border_box, &outer);
+    let mut edges = b.dimensions.border;
+    // Negative margins in an inline element can leave it narrower than its border.
+    edges.left = edges.left.min(outer.width);
+    edges.right = edges.right.min(outer.width);
     let sides = Side::all(&edges, &style.border_color);
     let (inner, inner_corners) = inside(&outer, &corners, &edges);
 
     if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
-        let offset = (s.offset_x, s.offset_y);
-        out.push(PaintCmd::Shadow { rect: outer, corners, color: s.color, blur: s.blur, spread: s.spread, offset });
+        emit_shadow(&s, outer, corners, b.ends, clip, out);
     }
     if matches!(b.part, Some(TablePart::Group | TablePart::Row)) {
         emit_cells(tree, b, style, out);
@@ -59,6 +71,8 @@ pub(crate) fn emit_box(
         }
         // shortcut: nothing under the border, where CSS repeats the gradient; that shows only if the
         // border is translucent. Draw tiles there when images have them.
+        // shortcut: each line of an inline element has the gradient anew, where in Chrome one goes through all of
+        // them; that shows if it is not vertical. Lay the lines side by side if a page needs it.
         if let Some(gradient) = style.background_image.as_deref().filter(|_| inner.width > 0.0 && inner.height > 0.0) {
             out.push(PaintCmd::Gradient { rect: inner, corners: inner_corners, gradient: gradient.clone() });
         }
@@ -105,6 +119,46 @@ fn emit_cells(tree: &BoxTree, b: &LayoutBox, style: &ComputedStyle, out: &mut Ve
             out.push(PaintCmd::Gradient { rect, corners, gradient: gradient.clone() });
         }
     }
+}
+
+/// `ends`: whether the box `rect` has its left and its right end, as in `LayoutBox`. The shadow is cut where it has not.
+fn emit_shadow(
+    s: &BoxShadow,
+    mut rect: Rect,
+    corners: Corners,
+    ends: [bool; 2],
+    clip: &PaintCmd,
+    out: &mut Vec<PaintCmd>,
+) {
+    let offset = (s.offset_x, s.offset_y);
+    let shadow = |rect| PaintCmd::Shadow { rect, corners, color: s.color, blur: s.blur, spread: s.spread, offset };
+    if ends == [true; 2] {
+        out.push(shadow(rect));
+        return;
+    }
+    let PaintCmd::Clip { rect: around, round } = clip else { return };
+    // Further than the shadow goes, but not so far that it would lose the pixel.
+    let reach = |by: f32| (by.abs() + s.offset_x.abs() + 2.0 * s.blur).ceil().min(65_536.0);
+    let mut cut = Rect { y: rect.y - reach(s.spread) - s.offset_y.abs().ceil(), ..rect };
+    cut.height += 2.0 * (rect.y - cut.y);
+    // The box goes on there, so that there is no corner of its shadow.
+    let (wide, more) = (reach(s.spread), reach(0.0));
+    if ends[0] {
+        cut.x -= wide;
+        cut.width += wide;
+    } else {
+        rect.x -= more;
+        rect.width += more;
+    }
+    if ends[1] {
+        cut.width += wide;
+    } else {
+        rect.width += more;
+    }
+    let cut = around.as_ref().map_or(cut, |r| overlap(r, &cut));
+    out.push(PaintCmd::Clip { rect: Some(cut), round: round.clone() });
+    out.push(shadow(rect));
+    out.push(clip.clone());
 }
 
 /// The padding box of `b` on whole pixels, and its corners: what `overflow` cuts to.
@@ -493,6 +547,75 @@ mod tests {
         assert_eq!(background("border-top:none"), rect(2.0, 0.0, 20.0, 10.0));
         assert_eq!(background("border-color:#00f8"), all);
         assert_eq!(background("border-top-color:lime"), all);
+    }
+
+    /// Of `<b>a<br>a</b>`, the first with its left end only, and the second with its right end.
+    fn parts(css: &str) -> Vec<PaintCmd> {
+        let css = format!("p{{margin:0}} b{{font-weight:400;color:transparent;{css}}}");
+        let cmds = list("<p style=line-height:40px><b>a<br>a</b></p>", &css);
+        cmds.into_iter().filter(|c| !matches!(c, PaintCmd::GlyphRun { .. })).collect()
+    }
+
+    // The letter is 9.8 px wide.
+    #[test]
+    fn an_inline_element_is_round_only_at_its_ends() {
+        let [PaintCmd::FillRound { rect: a, corners: left, .. }, PaintCmd::FillRound { rect: b, corners: right, .. }] =
+            parts("background:red;border-radius:4px;padding:0 3px")[..]
+        else {
+            panic!()
+        };
+        assert_eq!([a, b], [rect(0.0, 10.0, 13.0, 19.0), rect(0.0, 50.0, 13.0, 19.0)]);
+        let of = |r: [f32; 4]| Corners { x: r, y: r };
+        assert_eq!([left, right], [of([4.0, 0.0, 0.0, 4.0]), of([0.0, 4.0, 4.0, 0.0])]);
+        // The other end takes no room from them.
+        let cmds = parts("background:red;border-radius:9px 9px 0 0");
+        let PaintCmd::FillRound { corners, .. } = cmds[0] else { panic!() };
+        assert_eq!(corners, of([9.0, 0.0, 0.0, 0.0]));
+        // Nor has it a border.
+        let cmds = parts("border:2px solid red");
+        let sides: Vec<Rect> = cmds.iter().map(|c| if let PaintCmd::FillRect { rect, .. } = c { *rect } else { panic!() }).collect();
+        assert_eq!(sides[..3], [rect(0.0, 8.0, 12.0, 2.0), rect(0.0, 29.0, 12.0, 2.0), rect(0.0, 10.0, 2.0, 19.0)]);
+        assert_eq!(sides[3..], [rect(0.0, 48.0, 12.0, 2.0), rect(0.0, 69.0, 12.0, 2.0), rect(10.0, 50.0, 2.0, 19.0)]);
+    }
+
+    #[test]
+    fn the_border_of_an_inline_element_is_not_wider_than_it() {
+        let widths = |margin: &str| -> Vec<f32> {
+            let html = format!("<b><i style='margin-right:{margin}'></i></b>");
+            let cmds = list(&html, "b{border:solid red;border-width:0 5px 0 1px}");
+            cmds.iter().map(|c| if let PaintCmd::FillRect { rect, .. } = c { rect.width } else { panic!() }).collect()
+        };
+        assert_eq!([widths("0"), widths("-4px")], [[1.0, 5.0], [1.0, 2.0]]);
+        assert!(widths("-9px").iter().all(|w| *w == 0.0));
+    }
+
+    #[test]
+    fn a_shadow_is_cut_where_an_inline_element_goes_on() {
+        let cmds = parts("box-shadow:3px 2px 4px 1px red;border-radius:4px");
+        let [
+            PaintCmd::Clip { rect: Some(first), .. },
+            PaintCmd::Shadow { rect: a, corners, .. },
+            PaintCmd::Clip { rect: None, .. },
+            PaintCmd::Clip { rect: Some(last), .. },
+            PaintCmd::Shadow { rect: b, .. },
+            PaintCmd::Clip { rect: None, .. },
+        ] = &cmds[..]
+        else {
+            panic!("{cmds:?}")
+        };
+        // 12 px at the end that is there: 3 + 1 and twice the blur. The box itself goes on by 11 px.
+        assert_eq!([*first, *last], [rect(-12.0, -4.0, 22.0, 47.0), rect(0.0, 36.0, 22.0, 47.0)]);
+        assert_eq!([*a, *b], [rect(0.0, 10.0, 21.0, 19.0), rect(-11.0, 50.0, 21.0, 19.0)]);
+        assert_eq!(corners.x, [4.0, 0.0, 0.0, 4.0]);
+        // In what cuts it anyway, which goes on after it.
+        let html = "<div style='width:9px;height:60px;overflow:hidden'><b>a<br>a</b></div>";
+        let cmds = list(html, "b{box-shadow:0 0 red}");
+        let clips: Vec<Option<Rect>> =
+            cmds.iter().filter_map(|c| if let PaintCmd::Clip { rect, .. } = c { Some(*rect) } else { None }).collect();
+        let all = Some(rect(0.0, 0.0, 9.0, 60.0));
+        assert_eq!(clips, [all, Some(rect(0.0, 0.0, 9.0, 19.0)), all, Some(rect(0.0, 19.0, 9.0, 19.0)), all]);
+        // One that is whole is not cut.
+        assert!(matches!(list("<b>a</b>", "b{box-shadow:0 0 red}")[..], [PaintCmd::Shadow { .. }, _]));
     }
 
     #[test]
