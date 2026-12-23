@@ -12,6 +12,12 @@ crates/raster follows the rectangle blending and the demultiplying of tiny-skia 
 Copyright (c) 2011 Google Inc., Copyright (c) 2020 Yevhenii Reizner.
 crates/inflate follows the bit-by-bit Huffman decoding of zlib 1.3.1's contrib/puff, zlib License,
 Copyright (C) 2002-2013 Mark Adler. It is rewritten in Rust and is not the original software.
+crates/jpeg is based in part on the work of the Independent JPEG Group. It follows libjpeg-turbo 2.1.5, IJG License,
+Copyright (C) 1991-2020 Thomas G. Lane, Guido Vollbeding, and others: the inverse DCT (jidctint.c), upsampling
+(jdsample.c, jdmainct.c), color (jdcolor.c, jdapimin.c), Huffman decoding (jdhuff.c, jdphuff.c, jutils.c), and the
+markers, scans and damaged data (jdmarker.c, jdinput.c). What wraps around in 16 bits follows its vector code
+(simd/x86_64/jidctint-avx2.asm), zlib License. All of it is rewritten in Rust and changed, and is not the original
+software. The full README of the IJG with the terms is crates/jpeg/README.ijg.
 crates/html/src/references.rs has the named character references of the HTML standard
 (https://html.spec.whatwg.org/), and crates/style/src/ua.rs follows its "Rendering" section, BSD-3-Clause,
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
@@ -176,6 +182,93 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 Mark Adler    madler@alumni.caltech.edu
+
+----------------------------------------------------------------
+libjpeg-turbo 2.1.5
+
+The terms of the files in C are in crates/jpeg/README.ijg. Their copyright notices:
+
+jidctint.c
+  Copyright (C) 1991-1998, Thomas G. Lane.
+  Modification developed 2002-2018 by Guido Vollbeding.
+  Copyright (C) 2015, 2020, D. R. Commander.
+jdsample.c
+  Copyright (C) 1991-1996, Thomas G. Lane.
+  Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+  Copyright (C) 2010, 2015-2016, D. R. Commander.
+  Copyright (C) 2014, MIPS Technologies, Inc., California.
+  Copyright (C) 2015, Google, Inc.
+  Copyright (C) 2019-2020, Arm Limited.
+jdmainct.c
+  Copyright (C) 1994-1996, Thomas G. Lane.
+  Copyright (C) 2010, 2016, D. R. Commander.
+jdcolor.c
+  Copyright (C) 1991-1997, Thomas G. Lane.
+  Modified 2011 by Guido Vollbeding.
+  Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+  Copyright (C) 2009, 2011-2012, 2014-2015, D. R. Commander.
+  Copyright (C) 2013, Linaro Limited.
+jdapimin.c
+  Copyright (C) 1994-1998, Thomas G. Lane.
+  Copyright (C) 2016, 2022, D. R. Commander.
+jdhuff.c
+  Copyright (C) 1991-1997, Thomas G. Lane.
+  Copyright (C) 2009-2011, 2016, 2018-2019, D. R. Commander.
+  Copyright (C) 2018, Matthias Räncker.
+jdphuff.c
+  Copyright (C) 1995-1997, Thomas G. Lane.
+  Copyright (C) 2015-2016, 2018-2022, D. R. Commander.
+jutils.c
+  Copyright (C) 1991-1996, Thomas G. Lane.
+  Copyright (C) 2022, D. R. Commander.
+jdmarker.c
+  Copyright (C) 1991-1998, Thomas G. Lane.
+  Copyright (C) 2012, 2015, 2022, D. R. Commander.
+jdinput.c
+  Copyright (C) 1991-1997, Thomas G. Lane.
+  Copyright (C) 2010, 2016, 2018, 2022, D. R. Commander.
+  Copyright (C) 2015, Google, Inc.
+
+The head of simd/x86_64/jidctint-avx2.asm:
+
+jidctint.asm - accurate integer IDCT (64-bit AVX2)
+
+Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+Copyright (C) 2009, 2016, 2018, 2020, D. R. Commander.
+Copyright (C) 2018, Matthias Räncker.
+
+Based on the x86 SIMD extension for IJG JPEG library
+Copyright (C) 1999-2006, MIYASAKA Masaru.
+For conditions of distribution and use, see copyright notice in jsimdext.inc
+
+The head of simd/nasm/jsimdext.inc:
+
+jsimdext.inc - common declarations
+
+Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+Copyright (C) 2010, 2016, 2018-2019, D. R. Commander.
+Copyright (C) 2018, Matthieu Darbois.
+Copyright (C) 2018, Matthias Räncker.
+
+Based on the x86 SIMD extension for IJG JPEG library - version 1.02
+
+Copyright (C) 1999-2006, MIYASAKA Masaru.
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
 
 ----------------------------------------------------------------
 HTML standard

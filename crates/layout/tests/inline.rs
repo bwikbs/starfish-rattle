@@ -567,6 +567,40 @@ fn a_float_in_the_middle_of_a_word_stays_with_it() {
             "aaaaaaaaaa <i><u class=L></u>bbbbbbb</i>",
             &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 bbbbbbb@30"],
         ),
+        // It ends the line if it fits only without the space there.
+        (
+            "aaaaaaaaaa <i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@95 L@0,0", "20 20: b@0"],
+        ),
+        (
+            "aaaaaaaaaa <i><u class=L></u><u class=R style=width:65px></u><s class=A></s>b</i>",
+            &["0 20: aaaaaaaaaa@30 L@0,0 R@135,0", "20 20: A@0,20 b@0"],
+        ),
+        (
+            "aaaaaaaaaa <i><u class=L style=width:90px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@90"],
+        ),
+        // That space has to be in the same text as the word before it.
+        (
+            "<b>aaaaaaaaaa</b> <i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "<b><i>aaaaaaaaaa</i> </b><i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "aaaaaaaaaa<b></b> <i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: L@0,20 b@95"],
+        ),
+        (
+            "<b>aaaaaaaaaa</b> <i><u class=R style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@0", "20 20: R@105,20 b@0"],
+        ),
+        (
+            "<b>aaaaaaaaaa </b><i><u class=L style=width:95px></u>b</i>",
+            &["0 20: aaaaaaaaaa@95 L@0,0", "20 20: b@0"],
+        ),
         // One without a height takes no room.
         (
             "aaaaaaaaaa b<u class=L style=height:0></u>bbbbbbb",
@@ -609,6 +643,23 @@ fn a_line_without_room_beside_a_float_goes_below_it() {
             &["72 30: L@0,0 L@0,22 aa@0"],
         ),
     ]);
+}
+
+/// The second float begins at 22 px, which only a line of 30 px reaches.
+#[test]
+fn a_high_word_or_empty_box_narrows_the_band_of_its_line() {
+    let floats = "<u class=R style=width:9px;height:22px></u>\
+        <u class=R style=clear:right;width:150px;height:50px></u>";
+    let css = "div{text-align:right} i{line-height:30px}";
+    let of = |html: &str| {
+        let lines = drawn(&format!("{floats}{html}"), css, 200.0);
+        lines.join("|").replace("R@191,0 R@50,22 ", "")
+    };
+    assert_eq!(of("a b"), "0 20: a@161 b@181");
+    assert_eq!(of("a <i>b</i>"), "0 30: a@20 b@40");
+    assert_eq!(of("a <q class=I style=height:26px></q>"), "0 30: a@10 I@30");
+    assert_eq!(of("a<i></i>"), "0 30: a@40");
+    assert_eq!(of("a <i>bbbb</i>"), "0 20: a@181|20 30: bbbb@10");
 }
 
 #[test]
@@ -700,6 +751,9 @@ fn the_start_of_an_inline_box_counts_for_the_height_of_its_line() {
         ("aaaaaaaaaa<i><b> bbbbbbbbbb</b></i>", [80.0, 80.0]),
         ("aaaaaaaaaa<i> <b>bbbbbbbbbb</b></i>", [50.0, 80.0]),
         ("aaaaaaaaaa <i>bbbbbbbbbb</i>", [20.0, 50.0]),
+        // Also with no more than a float in it on that line.
+        ("a<i>b<br><u class=L></u></i>c", [50.0, 50.0]),
+        ("a<i>b<br></i>c", [50.0, 20.0]),
         // An empty one stays with what is before it.
         ("aaaaaaaaaa<i></i> bbbbbbbbbb", [50.0, 20.0]),
         ("aaaaaaaaaa <i></i>bbbbbbbbbb", [50.0, 20.0]),
@@ -790,7 +844,8 @@ fn the_baseline_of_an_atomic_box() {
 /// `trail` and `trail_decorations` of each text.
 #[test]
 fn the_space_after_a_word_belongs_to_the_decorations_around_it() {
-    let css = "i{text-decoration:underline} b{text-decoration:line-through} .I{height:5px}";
+    let css =
+        "i{text-decoration:underline} b{text-decoration:line-through} s{text-decoration:overline}";
     for (html, want) in [
         ("a b", vec![(10.0, 0), (0.0, 0)]),
         ("<i>a b</i> c", vec![(10.0, 1), (10.0, 0), (0.0, 0)]),
@@ -800,6 +855,9 @@ fn the_space_after_a_word_belongs_to_the_decorations_around_it() {
             vec![(10.0, 1), (10.0, 2), (10.0, 1), (0.0, 0)],
         ),
         ("<i>a<b> b</b></i>", vec![(10.0, 1), (0.0, 0)]),
+        // Those of the space count only as far as they are those of the word.
+        ("<i>a</i><b> b</b>", vec![(10.0, 0), (0.0, 0)]),
+        ("<b><i>a</i></b><s><i> b</i></s>", vec![(10.0, 0), (0.0, 0)]),
         // Up to an atomic box, too, but not up to the end of the line, nor without a space.
         ("<i>a <q class=I></q></i>", vec![(10.0, 1)]),
         ("<i>a <br>b<u class=L></u>c </i>", vec![(0.0, 0); 3]),

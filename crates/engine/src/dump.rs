@@ -1,9 +1,11 @@
 //! The stages of the pipeline as text, to compare two builds of the engine, or one with starfish-rs.
 //! Fields are separated by spaces. An `f32` is the 8 hex digits of its bits, and a text is the hex of its UTF-8.
 
+use std::path::Path;
+
 use starfish_dom::Document;
-use starfish_layout::{BoxTree, ImageSizes, Viewport, layout};
-use starfish_paint::{FontMeasurer, PaintCmd, build_display_list};
+use starfish_layout::{BoxTree, Rect, Viewport, layout};
+use starfish_paint::{Corners, FontMeasurer, ImageStore, PaintCmd, build_display_list};
 use starfish_style::{ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree};
 
 use crate::{FontDb, image_size, style_page};
@@ -12,19 +14,29 @@ use crate::{FontDb, image_size, style_page};
 pub enum DumpStage { Dom, Style, Layout, Display }
 
 /// One stage of rendering a page, with the arguments of `render`. Every line ends with a newline.
-pub fn dump(stage: DumpStage, html: &str, css: Option<&str>, viewport_width: f32, fonts: &FontDb) -> String {
+// shortcut: without images, as `render`.
+pub fn dump(
+    stage: DumpStage,
+    html: &str,
+    css: Option<&str>,
+    viewport_width: f32,
+    _base: Option<&Path>,
+    fonts: &FontDb,
+) -> String {
     let (doc, styled) = style_page(html, css);
     match stage {
         DumpStage::Dom => return doc.serialize(doc.root()) + "\n",
         DumpStage::Style => return dump_styles(&doc, &styled),
         DumpStage::Layout | DumpStage::Display => {}
     }
-    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &ImageSizes::new(), &FontMeasurer(fonts));
+    let images = ImageStore::new();
+    let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     if stage == DumpStage::Layout {
         return dump_boxes(&tree);
     }
     let (width, height) = image_size(viewport_width, &tree);
-    dump_commands(&build_display_list(&tree, &doc, &styled, fonts, (width as f32, height as f32)))
+    let canvas = (width as f32, height as f32);
+    dump_commands(&build_display_list(&tree, &doc, &styled, fonts, &images, canvas), &images)
 }
 
 /// `S <node> <tag> <property>=<value>..`, by node index.
@@ -99,16 +111,15 @@ fn dump_boxes(tree: &BoxTree) -> String {
     out
 }
 
-/// `F <x> <y> <width> <height> <color>` and `T <x> <y> <font size> <weight> <ascent> <color> <text>`.
-fn dump_commands(cmds: &[PaintCmd]) -> String {
+/// A letter for the command, then its fields in the order of `PaintCmd`, but the color of `F`, `R`, `O` and
+/// `T` near the end: docs/PLAN-M2.md 2.2. A gradient has the number of its stops before them.
+fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
     let mut out = String::new();
     for cmd in cmds {
         let line = match cmd {
-            PaintCmd::FillRect { rect: r, color: c } => {
-                format!("F {} {}\n", [r.x, r.y, r.width, r.height].map(bits).join(" "), color(*c))
-            }
+            PaintCmd::FillRect { rect: r, color: c } => format!("F {} {}", rect(r), color(*c)),
             PaintCmd::GlyphRun { origin, text: t, font_size, weight, color: c, ascent } => format!(
-                "T {} {} {} {} {} {} {}\n",
+                "T {} {} {} {} {} {} {}",
                 bits(origin.0),
                 bits(origin.1),
                 bits(*font_size),
@@ -117,10 +128,49 @@ fn dump_commands(cmds: &[PaintCmd]) -> String {
                 color(*c),
                 text(t)
             ),
+            PaintCmd::FillRound { rect: r, corners: k, color: c } => {
+                format!("R {} {} {}", rect(r), corners(k), color(*c))
+            }
+            PaintCmd::FillRing { outer, outer_corners, inner, inner_corners, color: c } => {
+                let (outer_corners, inner_corners) = (corners(outer_corners), corners(inner_corners));
+                format!("O {} {outer_corners} {} {inner_corners} {}", rect(outer), rect(inner), color(*c))
+            }
+            PaintCmd::Gradient { rect: r, corners: k, gradient: g } => {
+                let mut line = format!("G {} {} {} {}", rect(r), corners(k), gradient_line(g.line), g.stops.len());
+                for stop in &g.stops {
+                    let place = match stop.pos {
+                        None => "-".to_string(),
+                        // Here 1 is all of the line.
+                        Some(Length::Percent(v)) => length(Length::Percent(v / 100.0)),
+                        Some(l) => length(l),
+                    };
+                    line.push_str(&format!(" {} {place}", color(stop.color)));
+                }
+                line
+            }
+            PaintCmd::Shadow { rect: r, corners: k, color: c, blur, spread, offset } => {
+                let sizes = [*blur, *spread, offset.0, offset.1].map(bits).join(" ");
+                format!("S {} {} {} {sizes}", rect(r), corners(k), color(*c))
+            }
+            PaintCmd::Image { dest, image } => {
+                let image = images.get(*image);
+                format!("I {} {} {}", rect(dest), image.width(), image.height())
+            }
+            PaintCmd::PushLayer { opacity } => format!("L {}", bits(*opacity)),
+            PaintCmd::PopLayer => "P".to_string(),
         };
         out.push_str(&line);
+        out.push('\n');
     }
     out
+}
+
+fn rect(r: &Rect) -> String {
+    [r.x, r.y, r.width, r.height].map(bits).join(" ")
+}
+
+fn corners(c: &Corners) -> String {
+    format!("{} {}", c.x.map(bits).join(" "), c.y.map(bits).join(" "))
 }
 
 fn bits(v: f32) -> String {
@@ -137,16 +187,20 @@ fn length(l: Length) -> String {
 
 /// `<angle or corner>,<color>/<position>..`.
 fn gradient(g: &LinearGradient) -> String {
-    let mut out = match g.line {
-        GradientLine::Angle(degrees) => bits(degrees),
-        GradientLine::Corner { right, bottom } => {
-            format!("corner-{}{}", if bottom { "b" } else { "t" }, if right { "r" } else { "l" })
-        }
-    };
+    let mut out = gradient_line(g.line);
     for stop in &g.stops {
         out.push_str(&format!(",{}/{}", color(stop.color), stop.pos.map_or("-".to_string(), length)));
     }
     out
+}
+
+fn gradient_line(line: GradientLine) -> String {
+    match line {
+        GradientLine::Angle(degrees) => bits(degrees),
+        GradientLine::Corner { right, bottom } => {
+            format!("corner-{}{}", if bottom { "b" } else { "t" }, if right { "r" } else { "l" })
+        }
+    }
 }
 
 /// Top, right, bottom, left, or the corners from the top left on.
@@ -175,7 +229,7 @@ mod tests {
 
     fn dump_page(stage: DumpStage, html: &str) -> String {
         let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
-        dump(stage, html, None, 800.0, &fonts)
+        dump(stage, html, None, 800.0, None, &fonts)
     }
 
     #[test]
@@ -201,7 +255,7 @@ mod tests {
                    clear: both; flex: 2 3 auto; gap: 1px 2px; opacity: .5; list-style: square; font-size: 1px; \
                    justify-content: center; align-self: end; text-decoration: underline overline }";
         let fonts = load_fonts(starfish_font::DEFAULT_REGULAR_PATH, None).unwrap();
-        let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, &fonts);
+        let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, None, &fonts);
         let p = styles.lines().find(|l| l.contains(" p ")).unwrap();
         for field in [
             "box-sizing=BorderBox min=3f800000px,auto max=auto,42480000%",
@@ -237,5 +291,57 @@ mod tests {
         let expected: Vec<&str> = vectors.lines().filter(|l| !l.starts_with('#')).collect();
         let actual = dump_page(DumpStage::Display, &std::fs::read_to_string(DEMO).unwrap());
         assert_eq!(actual.lines().collect::<Vec<&str>>(), expected);
+    }
+
+    #[test]
+    fn a_line_for_each_command() {
+        let rect = |x: f32| Rect { x, y: 1.0, width: 2.0, height: 0.5 };
+        let corners = |x: f32| Corners { x: [x, 0.0, 0.0, 0.0], y: [0.0, 0.0, 0.0, 2.0] };
+        let red = Rgba { r: 255, g: 0, b: 0, a: 128 };
+        let stop = |pos| starfish_style::GradientStop { color: red, pos };
+        let gradient = |line, stops| PaintCmd::Gradient {
+            rect: rect(0.0),
+            corners: corners(1.0),
+            gradient: LinearGradient { line, stops },
+        };
+        let mut images = ImageStore::new();
+        let image = images.add(starfish_raster::Image::new(3, 1, vec![0; 12]).unwrap());
+        let cmds = [
+            PaintCmd::PushLayer { opacity: 0.5 },
+            PaintCmd::FillRound { rect: rect(0.0), corners: corners(1.0), color: red },
+            PaintCmd::FillRing {
+                outer: rect(0.0),
+                outer_corners: corners(1.0),
+                inner: rect(1.0),
+                inner_corners: corners(0.5),
+                color: red,
+            },
+            gradient(GradientLine::Angle(0.5), vec![stop(None), stop(Some(Length::Px(2.0)))]),
+            gradient(GradientLine::Corner { right: false, bottom: true }, vec![stop(Some(Length::Percent(50.0)))]),
+            PaintCmd::Shadow {
+                rect: rect(0.0),
+                corners: corners(1.0),
+                color: red,
+                blur: 1.0,
+                spread: 2.0,
+                offset: (0.5, -0.5),
+            },
+            PaintCmd::Image { dest: rect(1.0), image },
+            PaintCmd::PopLayer,
+        ];
+        let (at0, at1) = ("00000000 3f800000 40000000 3f000000", "3f800000 3f800000 40000000 3f000000");
+        let round = |x: &str| format!("{x} 00000000 00000000 00000000 00000000 00000000 00000000 40000000");
+        let (c1, c5) = (round("3f800000"), round("3f000000"));
+        let expected = [
+            "L 3f000000".to_string(),
+            format!("R {at0} {c1} ff000080"),
+            format!("O {at0} {c1} {at1} {c5} ff000080"),
+            format!("G {at0} {c1} 3f000000 2 ff000080 - ff000080 40000000px"),
+            format!("G {at0} {c1} corner-bl 1 ff000080 3f000000%"),
+            format!("S {at0} {c1} ff000080 3f800000 40000000 3f000000 bf000000"),
+            format!("I {at1} 3 1"),
+            "P".to_string(),
+        ];
+        assert_eq!(dump_commands(&cmds, &images).lines().collect::<Vec<_>>(), expected);
     }
 }

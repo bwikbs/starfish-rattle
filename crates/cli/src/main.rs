@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use starfish_engine::{DumpStage, MAX_DIMENSION, dump, encode_png, load_fonts, render};
@@ -83,11 +84,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
     let fonts = load_fonts(&font, Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)))?;
 
+    let base = Path::new(&input).parent();
     if let Some(stage) = stage {
-        return print(&dump(stage, &html, None, width as f32, &fonts));
+        return print(&dump(stage, &html, None, width as f32, base, &fonts));
     }
     let output = output.unwrap_or_default();
-    let pixmap = render(&html, None, width as f32, &fonts);
+    let pixmap = render(&html, None, width as f32, base, &fonts);
     std::fs::write(&output, encode_png(&pixmap)).map_err(|e| format!("writing {output}: {e}"))?;
     print(&format!("wrote {output} ({}x{})\n", pixmap.width(), pixmap.height()))
 }

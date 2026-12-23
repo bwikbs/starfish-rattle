@@ -44,7 +44,7 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - 높이를 모르는 column의 아이템에 `%` `flex-basis`와 `height`가 같이 있으면 그 안의 `%` 높이는 `height`에서 푼다(Chrome은 auto로 본다).
   - `absolute`의 `align-self`는 flex 컨테이너 안의 정적 위치에서만 듣는다. Chrome은 블록 안에서도, `top`과 `bottom`이 둘 다 있을 때도 듣는다.
   - 위치 지정된 **인라인** 요소는 `absolute`의 컨테이닝 블록이 되지 않는다(가장 가까운 블록 쪽 조상을 쓴다).
-  - `position: relative`인 인라인은 옮겨 그리되 그리는 순서는 그대로다.
+  - `position: relative`이거나 투명한 인라인은 한 묶음이 아니라 낱말과 상자마다 따로 그린다. 그래서 안에서 겹친 것이 비치거나 순서가 Chrome과 다를 수 있다.
   - inline-block 바로 뒤의 공백에는 장식 선을 그리지 않는다.
   - 투명한 인라인 안의 겹친 글자는 겹친 만큼 진해진다(낱말마다 알파를 곱하므로).
   - 루트 배경 그라디언트는 캔버스에 한 번만 늘려 그린다(반복 없음).
@@ -53,8 +53,14 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - `type`의 `a`, `A`, `i`, `I`는 무시한다(`<ol>`은 십진수, `<ul>` 안의 `<li>`는 점).
   - `<font size>`는 언제나 px 표(10, 13, 16, 18, 24, 32, 48)이고 `<pre>`의 글자는 13px이 아니라 16px이다(고정폭 글꼴이 없다).
   - `<hr>`의 테두리는 입체가 아니라 실선이다.
+  - `currentcolor`는 테두리와 `box-shadow`에서만 듣는다. `background`와 `background-color`의 색으로는 선언을 버리고, 그라디언트의 색으로는 다음 줄과 같다.
+  - `linear-gradient`의 색 하나(`linear-gradient(red)`. `red 0 0`은 듣는다), 색 사이의 힌트(`red, 30%, blue`), `in oklab`, `calc()`나 `vw` 위치가 있거나 1024바이트가 넘으면 그릴 수 없는 이미지로 본다(다음 줄). 색 위치는 앞의 64개만 남긴다.
+  - `background`의 이미지를 그릴 수 없으면(`url()`, radial·conic·repeating, 여러 층, 또는 상자를 꼭 채우지 않거나 읽지 못한 `linear-gradient`) 색만 남고, 색도 없으면 선언을 버려 앞에 적은 `background: red`가 남는다. `background-image`도 그런 이미지면 버린다. 인자가 틀린 `url()`이나 그라디언트를 가려내지 못해서 `linear-gradient(x) blue`도 파랑이 되고(Chrome은 버린다), `vw` 같은 모르는 단위의 위치가 있으면 선언을 버린다.
+  - `linear-gradient`는 테두리 밑에서 반복하지 않는다. Chrome은 패딩 상자를 채우고 테두리 밑에는 그 반복을(`no-repeat`이면 아무것도 없이) 그린다. 비치는 테두리에서만 보인다.
+  - `border-color: inherit`는 부모의 테두리 색이 `currentcolor`여도 부모의 글자색이 된다(Chrome은 자기 글자색). `border-width: inherit`는 부모에 테두리 모양이 없으면 부모가 폭을 적었어도 3px이다. 스타일에 계산된 값만 남기 때문이다.
+  - `display: inherit`는 부모가 블록화되기 전의 값을 받는다(`* { display: inherit }`이면 `<html>`과 `<body>`가 인라인이다. Chrome은 블록).
   - `rgb()`와 `hsl()`(`a` 붙은 것 포함) 말고 `hwb()`, `lab()`, `oklch()`, `color-mix()` 같은 색 함수와 시스템 색은 모른다. `rgb()`와 `hsl()` 안의 `calc()`와 `from`도 그렇다: 테두리에서는 글자색으로 그리고 그 밖에서는 선언을 버린다. 그래서 `a { color: oklch(…) }`인 링크는 UA의 파랑이다.
-  - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)에서만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
+  - `inherit`, `initial`, `unset`은 UA 시트나 표현 속성이 정하는 속성(색, 배경, 글꼴, 여백, 패딩, 테두리, 폭과 높이, `display`, `float`, `text-align`, `text-decoration`, `list-style`)과 `background-image`, `border-radius`에서만 듣고, `box-shadow`는 `initial`과 `unset`만 듣는다. 그 밖의 속성(`line-height`, `position`, 크기 한도, flex, `font`, `all` 등. `flex: initial`은 듣는다)에서는 선언을 버린다. `revert`와 `revert-layer`는 `border`에서만 초기값으로 듣고(`<hr>`도 테두리가 없어진다) 나머지에서는 버린다.
   - `style="a{…} width: 5px"`는 현행 CSS Syntax처럼 규칙만 버리고 폭을 듣는다(Chrome 159는 둘 다 버린다).
   - 높은 낱말이 float 아래로 밀려난 줄은 그 자리의 좁은 띠로 다시 나누지 않는다.
   - float 옆에 남은 폭이 0이면 폭이 auto인 서식 문맥 상자는 float 아래로 간다(Chrome은 폭 0으로 그 자리에 두어 보이지 않는다. starfish-rs와 같다).
@@ -63,11 +69,19 @@ starfish-rs의 M2에 없지만 함께 넣는 것: 위 표의 크기 한도(7.1�
   - 높이가 0인 float는 서식 문맥 상자를 밀어내지 않는다(Chrome은 때로 그 아래로 옮긴다).
   - 부모의 끝에 있고 `clear`가 있는 빈 상자는 실제로 밀려났을 때만 그 마진이 부모 안에 남는다(명세대로다. Chrome은 이미 float를 지난 자리에서도 남길 때가 있어 부모의 높이가 다르다).
   - 넘친 줄의 끝이나 float 아래로 내려간 줄 앞에 있는 빈 인라인과 absolute의 정적 위치는 Chrome과 다를 수 있다. 글 없이 absolute만 있는 블록의 정적 위치는 `text-align`과 float를 보지 않는다.
+  - 인라인 안의 마지막 것인 `<br style="clear:both">`(`<i>…<br></i>`)도 float 아래로 내려간다. Chrome은 바로 뒤에 닫는 태그가 오면 `clear`를 무시한다(측정: 높이 50 대신 20. 명세에는 그런 예외가 없다).
+  - 줄 끝 공백을 빼야만 들어가는 float가 다음 인라인의 첫머리에 있을 때 두 가지가 Chrome과 다르다: 아주 좁은 float 뒤에 `clear`가 있는 float가 오면(78px에 `w1AVTo <i>` 2px, `clear: left`인 15px, `w2x</i>`) Chrome은 둘 다 다음 줄로 보내고, 꼭 맞는 float 뒤에 작은 float가 하나 더 오면(80px, 오른쪽 맞춤, 15px 다음 3px) 둘 다 지금 줄에 둔다.
   - 음수 마진이 있는 inline-block 옆에서 줄이 바뀌는 자리는 Chrome과 다를 수 있다.
   - 내용 폭을 구할 때, 앞의 float를 `clear`하는 float 뒤에 글이 이어지면 그 글과 앞 float의 폭을 더하지 않는다. 그래서 상자가 좁아져 글이 float 아래로 간다(Chrome 39, 여기서는 20).
   - 폭이 0인 상자는 내용이 옆으로 넘쳐 보여도 그 상자의 높이를 페이지 높이에 넣지 않는다(Chrome은 넣는다).
   - `a<u> b</u>`에서 밑줄은 `b` 앞의 공백에 그리지 않는다(`trail`은 앞 낱말의 장식만 안다).
   - 가운데가 깨진 PNG(틀린 CRC, `IDAT` 사이의 다른 청크, 깨진 블록)는 깨진 데까지 보인다. Chrome은 데이터로 약 32 KB만큼 덜 보여서 작은 파일은 비어 있다.
+  - baseline JPEG에서 스캔이 둘 이상인 성분은 첫 스캔을 보인다(Chrome은 마지막 것). 사양은 하나만 허락하고, 다 읽으면 한도 안의 파일이 20초를 넘긴다.
+  - 덜 읽힌 progressive JPEG는 계수 그대로라 8×8 블록이 보인다(Chrome은 libjpeg의 block smoothing으로 부드럽게 한다. 다 읽힌 파일은 같다).
+  - 끊긴 JPEG는 마지막으로 온전한 MCU 행까지 보인다. Chrome은 `EOI`가 없으면 끝의 MCU 행 하나를, progressive의 첫 스캔에서는 둘이나 셋을 더 비우고, 성분이 스캔마다 따로 오는 baseline은 아예 비운다.
+  - 뒤쪽 스캔의 머리말이나 표가 깨진 progressive JPEG는 그때까지의 그림을 보인다(Chrome은 파일을 한꺼번에 받으면 비워 둔다).
+  - JPEG의 기본 허프만 표는 없다. 표가 빠진 파일(MJPEG의 프레임)은 깨진 이미지다(Chrome은 기본표로 그린다).
+  - 표본화 비율이 정수배가 아닌 JPEG, 성분이 둘인 JPEG, 높이가 `DNL`로 오는 JPEG는 지원하지 않는다.
 
 ### 1.3 통과해야 하는 레퍼런스 테스트
 
@@ -818,7 +832,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 ```rust
-/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 언제나 255.
+/// `starfish_png::Image`와 같은 모양(두 크레이트는 서로 모른다). 알파는 255이고, 파일이 끊겨서 없는 부분만 0(투명).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
@@ -832,7 +846,7 @@ pub enum DecodeError {
     Unsupported,
     /// `width * height > max_pixels`.
     TooLarge,
-    /// 스캔이 하나도 없다.
+    /// 스캔이 하나도 없거나 온전한 행이 하나도 없다.
     NoPixels,
 }
 
@@ -845,9 +859,10 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)>;
 ```
 
 - 끊기거나 깨진 파일: Chrome처럼 풀린 데까지 보인다(starfish-rs는 PNG를 통째로 버린다, 측정). 머리말이 깨졌거나 한 줄도 못 풀었을 때만 `Err`다. PNG에서 CRC가 틀린 `IDAT`는 거기서 끝난 것으로 본다.
+- 끊긴 JPEG에서 없는 부분은 Chrome과 PNG 디코더처럼 투명하다(알파 0). 모든 성분의 (progressive는 첫 DC 스캔의) MCU 행이 온전한 데까지가 있는 부분이고, 다음 MCU 행이 있어야 거를 수 있는 끝의 행은 뺀다. 한 행도 없으면 `NoPixels`다. 측정: Chrome은 파일이 `EOI` 없이 끝날 때만 투명하게 두고, 표식이 일찍 나와서 끊긴 스캔의 나머지는 회색에 알파 255다.
 - PNG는 이미지가 다 풀렸는지를 `end`가 아니라 `data.len()`으로 판단한다: `limit`을 채운 뒤의 입력이 끊기거나 깨져도 `Truncated`나 `Invalid`다. `Full` 뒤의 `used`는 아무것도 뜻하지 않는다. Adler-32의 자리로는 `Done`일 때만 쓴다.
 - PNG 16비트는 `(v * 255 + 32895) >> 16`으로 8비트로. 색 정보(`gAMA`, `iCCP`)와 EXIF 방향은 무시한다.
-- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)와 공개된 알고리즘 설명으로 쓰고 libjpeg의 코드를 옮기지 않는다. 옮기게 되면 `NOTICE`에 IJG 고지를 넣는다.
+- JPEG의 수: 정수 IDCT(CONST_BITS 13), 삼각 필터 업샘플링, BT.601 정수 변환. Chrome과 PIL은 같은 픽셀을 내므로(측정) 그것을 목표로 한다. starfish-rs는 그것과 최대 3 다르다. 명세(ITU T.81)로 쓰되, 픽셀과 깨진 데이터의 처리는 libjpeg-turbo 2.1.5의 코드를 따라 Rust로 고쳐 썼다. 따른 파일은 `NOTICE`와 코드의 주석에, IJG의 조건은 `crates/jpeg/README.ijg`에 있다.
 
 ### 3.8 `starfish_engine`, `starfish_cli`
 
@@ -993,8 +1008,9 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **EFFECTS** (약 400줄) — 그라디언트·모서리·그림자의 파싱
 - 소유: `crates/style/src/effects.rs`, `crates/style/tests/effects.rs`
 - 의존: STYLE(갈고리), ATTR(`parse_components`)
-- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그 밖의 것(`url()`, 위치, 반복)이 섞이면 색만 취한다(M1의 동작). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 선언을 버린다. `box-shadow`의 기본색은 `finish`에서
+- 내용: `background` 줄임 속성은 색과 `linear-gradient` 하나를 받고, 빠진 쪽은 초기값으로. 그라디언트가 상자를 꼭 채우면 함께 적은 것은 무시한다: 백분율·낱말·0인 위치, 모든 반복, `scroll`·`local`, 크기 `auto`·`cover`·`contain`·`100%`(Chrome의 그림과 같다, 측정. px 위치는 그림을 옮긴다). 그 밖의 위치와 크기, `fixed`, 초기값(`padding-box border-box`)이 아닌 origin·clip, 여러 층, 다른 이미지, 읽지 못한 그라디언트면 색만 취하고, 색이 없으면 선언을 버린다(저자가 앞에 적은 대체 배경이 남는다). 각도 단위 넷, 모서리, 색 위치 두 개(`red 20px 40px`)는 점 둘로. 색 하나뿐이거나 모르는 값이 있으면 읽지 못한 것이다. `background-image`에서는 그 선언을 버린다. `box-shadow`의 기본색은 `finish`에서
 - 테스트 8: `gradient_to_right_two_stops`, `gradient_angle_deg`, `gradient_default_direction_to_bottom`, `gradient_with_rgba_and_percent_stops`, `background_solid_no_regression`, `border_radius_shorthand_forms`, `box_shadow_forms`, `visual_effects_not_inherited`
+- 비용: 그라디언트는 요소마다 다시 읽고 따로 갖는다. 스타일을 나누지 않는 10만 요소에서 `dump style`이 색 하나면 0.4초와 132 MB, 1 KB 그라디언트면 4.3초와 334 MB다(측정. 한도가 4 KB일 때는 11초). 그래서 1024바이트와 색 위치 64개가 한도다(이 PC의 저장소들에서 한 줄로 적힌 그라디언트 868가지는 모두 300바이트 이하). 더 줄이려면 `cascade.rs`에서 `font-family`처럼 선언마다 한 번만 읽어 나눠 갖는다
 - 확인: `cargo test -p starfish_style`
 
 #### 웨이브 5
@@ -1042,8 +1058,12 @@ PLAN.md 4.1절의 2~7을 그대로 쓴다. 브랜치는 `m2/<id>`, PR 하나씩.
 **JPEG-B** (약 450줄) — progressive
 - 소유: `crates/jpeg/**`
 - 의존: JPEG-A
-- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다
-- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일, 스캔 10만 개짜리 파일
+- 내용: 계수 버퍼(`i16`), DC·AC의 처음과 정밀화 스캔, EOB 런. 스캔 수는 100까지, 넘으면 거기서 그린다(한도는 progressive에만 있다. baseline은 새 성분이 있는 스캔만 읽는다)
+  - 허프만 표는 스캔이 쓰는 것만 있으면 된다: DC 스캔에는 AC 표가, AC 스캔에는 DC 표가 없을 수 있고, DC 정밀화 스캔은 표를 쓰지 않는다. `read_parts`는 지금 둘 다 요구한다
+  - 역 DCT는 스캔 안이 아니라 모든 스캔 뒤에 한 번 한다
+  - 메모리: 성분 넷인 40 Mpx는 계수 320 MB, 표본 160 MB, RGBA 160 MB이고 여기에 파일이 더해진다. 700 MB를 넘지 않게 블록 행마다 변환해 그리거나, 끝난 성분의 계수를 바로 놓는다
+  - 파일이 끊겨서 없는 부분은 baseline에서도 투명하다(알파 0, 3.7절)
+- 새 테스트: progressive 벡터가 같은 그림의 baseline과 같음, 스캔 중간에서 끊긴 파일(없는 부분의 알파 0), 스캔 10만 개짜리 파일, 표가 하나뿐인 스캔, 성분 넷인 40 Mpx의 메모리
 - 확인: `cargo test -p starfish_jpeg`
 
 구현이 아닌 일: **V-REF**(검증자, TOOL 직후) — `tool/ref-golden.sh`를 돌려 골든과 벡터를 커밋. **V-GATE**(검증자, 병합마다) — 공통 완료 기준. **V-M2**(검증자, 끝) — 6절 전부와 README의 기능 목록.
@@ -1186,7 +1206,7 @@ Chrome 골든은 `chrome-diff.sh --write`로 한 번 만들어 커밋한다. 디
 | 한 페이지의 합 | 디코드를 시도한 100,000,000픽셀과 읽은 256 MiB. 문서 순서로, 실패한 것도 센다 | 그 뒤 이미지는 깨짐 |
 | inflate 출력 | 행 크기로 계산한 정확한 바이트 수 | 거기서 멈추고 그 앞까지 씀 |
 | 허프만 부호 | 15비트(PNG), 16비트(JPEG). 넘치는 표는 거부 | 깨진 데이터 |
-| JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
+| progressive JPEG 스캔 수 | 100 | 그때까지의 계수로 그림 |
 
 깨진 입력 시험(세 디코더 모두, 두 빌드 모두): 모든 위치에서 자르기, 모든 비트 뒤집기(1 KB 이하 파일), 머리말의 폭·높이를 0·1·2³¹−1로, 길이 필드를 `0xFFFFFFFF`로, 정해진 씨앗의 무작위 바이트 1만 개. 조건은 panic과 멈춤이 없고 `rgba.len()`이 맞는 것이다.
 
