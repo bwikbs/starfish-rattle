@@ -12,7 +12,7 @@
 .r10 p:first-of-type{background:green}
 .r11 p:last-child{background:green}
 .r12 p:nth-child(even){background:green}
-.r13 p:nth-child( -n + 1 ){background:green}
+.r13 p:nth-child( -n + 2 ){background:green}
 .r14 p:not(#x, .y){background:green}
 .r15 :where(.a, .b){background:green}
 .r16 a:any-link{background:green}
@@ -27,26 +27,31 @@
 .w :where(#w){background:red} .w p{background:green}
 .x p:is(#x,b){background:green} .x p.y{background:red}
 </style>
-<div class=r0><p data-a="one two"></div>
-<div class=r1><p lang=en-US></div>
-<div class=r2><p data-a=xAB></div>
-<div class=r3><p data-a="ab cd"></div>
-<div class=r4><p data-a></div>
-<div class=r5><p class=T><p></div>
-<div class=r6><p><h6></h6><p class=T></div>
-<div class=r7><p class=T><h6></h6><p></div>
+<div class=r0><p data-a="one two"><p data-a=twofold></div>
+<div class=r1><p lang=en-US><p lang=en><p lang=english></div>
+<div class=r2><p data-a=xAB><p data-a=abx></div>
+<div class=r3><p data-a="ab cd"><p data-a="b  c"></div>
+<div class=r4><p data-a><p data-a=x></div>
+<div class=r5><p><p class=T><p></div>
+<div class=r6><p><h6></h6><h6></h6><p class=T><p></div>
+<div class=r7><p><p class=T><h6></h6><h6></h6><p></div>
 <div class=r8><p class=T></div>
+<div class=r8><h6></h6><p></div>
+<div class=r8><p><p></div>
 <div class=r9><h6></h6><p class=T></div>
-<div class=r10><h6></h6><p class=T></div>
+<div class=r9><p><p></div>
+<div class=r10><h6></h6><p class=T><p></div>
 <div class=r11><p><p class=T></div>
-<div class=r12><p><p class=T></div>
-<div class=r13><p class=T><p></div>
-<div class=r14><p></div>
-<div class=r15><p class=b></div>
-<div class=r16><a href=x class=T></a></div>
-<div class=r17><input type=checkbox checked hidden><p></div>
+<div class=r11><p><h6></h6></div>
+<div class=r12><p><p class=T><p><p class=T></div>
+<div class=r13><p class=T><p class=T><p></div>
+<div class=r14><p class=T><p id=x><p class=y></div>
+<div class=r15><p class=b><p class=a><p></div>
+<div class=r16><a href=x class=T></a><a></a></div>
+<div class=r17><input type=checkbox checked hidden><p></p><input type=checkbox hidden><p></div>
 <div class=r18><input disabled hidden><h6></h6><p></div>
-<div class=r19><input hidden><p></div>
-<div class=n><p class=q><p class=r><p></div>
+<div class=r18><input hidden><p></div>
+<div class=r19><input hidden><p></p><input disabled hidden><p></div>
+<div class=n><p class=q><p class=r><p><p></div>
 <div class=w><p id=w></div>
 <div class=x><p id=x class=y></div>

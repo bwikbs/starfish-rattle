@@ -6,12 +6,13 @@
 # A region is a corner that is round, where the edge is up to 73 off with the exact area (`radius` of M2, measured), a
 # corner where borders of two colors meet, or a control that Chrome draws in its own way.
 cut tests/fixtures/m2b/cut.html 400 chrome
-bside tests/fixtures/m2b/bside.html 400 chrome --region 14,71,14,73 --region 223,71,223,73 --region 14,80,19,85 --region 228,80,233,85 --region 228,114,233,119 --region 14,114,19,119
+bside tests/fixtures/m2b/bside.html 400 chrome --max-diff-pixels 40
 kw tests/fixtures/m2b/kw.html 400 chrome
 sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT
 sel2 tests/fixtures/m2b/sel2.html 400 chrome wait:SELECT
 ws tests/fixtures/m2b/ws.html 400 chrome wait:LINES
 mono tests/fixtures/m2b/mono.html 400 chrome wait:LINES+FONT2
+mono13 tests/fixtures/m2b/mono13.html 400 chrome wait:MONO+FONT2
 spacing tests/fixtures/m2b/spacing.html 400 chrome wait:LINES+FONT2
 glyphs tests/fixtures/m2b/glyphs.html 400 picture wait:FONT2 --max-channel-delta 48
 fallback tests/fixtures/m2b/fallback.html 400 chrome wait:FALLBACK
