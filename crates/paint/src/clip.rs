@@ -130,7 +130,7 @@ fn is_in_positioned_inline(node: NodeId, parent: NodeId, doc: &Document, styled:
 }
 
 /// What is in both. It has no size if there is nothing.
-fn overlap(a: &Rect, b: &Rect) -> Rect {
+pub(crate) fn overlap(a: &Rect, b: &Rect) -> Rect {
     let (x, y) = (a.x.max(b.x), a.y.max(b.y));
     let (right, bottom) = ((a.x + a.width).min(b.x + b.width), (a.y + a.height).min(b.y + b.height));
     Rect { x, y, width: (right - x).max(0.0), height: (bottom - y).max(0.0) }

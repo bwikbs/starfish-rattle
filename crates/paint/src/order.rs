@@ -74,7 +74,7 @@ enum Item {
     Group(usize),
     /// The blocks of a group.
     Blocks(usize),
-    /// A word or a marker, and the opacity of the inline elements around it.
+    /// A word, a marker or a part of an inline element, and the opacity of the inline elements around it.
     Word(BoxId, f32),
     Picture(BoxId),
 }
@@ -154,11 +154,17 @@ fn sort(
     push_children(&mut stack, b, own_style(b, styled), 0, 0);
     while let Some(Spot { id, mut group, mut context, is_item }) = stack.pop() {
         let b = tree.get(id);
-        if matches!(b.kind, BoxKind::TextRun | BoxKind::Marker) {
+        if matches!(b.kind, BoxKind::TextRun | BoxKind::Marker | BoxKind::InlineBox) {
             // shortcut: a translucent inline element is taken apart into its words and boxes, so where
-            // these overlap they show through each other; make it a group when layout keeps a box for it.
+            // these overlap they show through each other; make it a group when a line has them in its box.
             let inline = inlines.at(b.style.node());
-            let item = Item::Word(id, inline.opacity);
+            let item = if b.kind == BoxKind::InlineBox && inline.opacity < 1.0 {
+                // A background and a border overlap, too.
+                groups.push(Group::new(id, inline.opacity));
+                Item::Group(groups.len() - 1)
+            } else {
+                Item::Word(id, inline.opacity)
+            };
             if inline.is_raised {
                 groups[context].raised.push((inline.z.unwrap_or(0), item));
             } else {
@@ -431,6 +437,21 @@ mod tests {
         assert_eq!(order("<b style='opacity:.5'>one<div id=a>two</div></b>", ""), "one*0.5 (0.5 #a two )");
         // The opacity of a block is not that of its words.
         assert_eq!(order("<div id=a style='opacity:.5'>one <b>two</b></div>", ""), "(0.5 #a one two )");
+    }
+
+    #[test]
+    fn inline_boxes_go_with_the_words() {
+        // In document order, line by line, over what is before them.
+        let css = "b{background:red}";
+        let html = "<p id=p>one <b id=a>two <b id=b>three<br>four</b> <i id=i class=b>five</i></b> six</p><p id=q></p>";
+        assert_eq!(order(html, css), "#p #q one #a two #b three #a #b four #i five six");
+        let html = |a: &str| order(&format!("<b id=a>one <b id=b>two</b></b><p id=p></p>three"), &format!("{css} #a{{{a}}}"));
+        assert_eq!(html("position:relative"), "#p three #a one #b two");
+        assert_eq!(html("position:relative;z-index:-1"), "#a one #b two #p three");
+        // Its background and its border are one picture.
+        assert_eq!(html("opacity:.5"), "#p three (0.5 #a ) one*0.5 (0.5 #b ) two*0.5");
+        // Floats are below it.
+        assert_eq!(order("<b id=a>one <i id=f style='float:left'>two</i></b>", css), "#f two #a one");
     }
 
     #[test]
