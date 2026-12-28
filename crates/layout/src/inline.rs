@@ -177,6 +177,9 @@ struct Line {
     /// What it takes above and below its baseline.
     above: f32,
     below: f32,
+    /// The painted inline boxes on it that are not on its baseline, in `Inlines::all`, and how far above
+    /// it.
+    rises: Vec<(usize, f32)>,
 }
 
 impl Line {
@@ -464,7 +467,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             spaced.space(&self.run.words[words.start]);
         }
 
-        let (mut above, mut below) = self.extent(&words, next);
+        // How high the line is with the words, when that is known.
+        let mut known = None;
         let mut same_line = true;
         loop {
             let is_empty = self.line.words.is_empty();
@@ -480,7 +484,11 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                     next += 1;
                 }
             }
-            let height = self.line.above.max(above) + self.line.below.max(below);
+            let height = match known {
+                Some(height) => height,
+                None => self.height_with(&words, next),
+            };
+            known = Some(height);
             let avail = if height > self.band_height {
                 self.band(height).1
             } else {
@@ -498,7 +506,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                     self.line.hang = 0.0;
                 }
                 self.end_line(Clear::None);
-                same_line = false;
+                (same_line, known) = (false, None);
                 continue;
             }
             // As much of a long word as there is room for, also beside a float.
@@ -517,7 +525,6 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
                 (None, None) => words.end = ends.next().unwrap_or(words.end),
                 (Some(end), _) => words.end = end,
             }
-            (above, below) = self.extent(&words, next);
             break;
         }
 
@@ -553,8 +560,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             self.line.text_end = self.line.pen.end();
             self.line.words.end = i + 1;
         }
-        self.line.above = self.line.above.max(above);
-        self.line.below = self.line.below.max(below);
+        self.put_words(&words);
+        self.inlines.keep();
         self.fit_band();
         (next, words.end)
     }
@@ -612,35 +619,36 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             && self.line.pen.end() > self.line.avail + FITS
     }
 
-    /// What `words` take above and below the baseline, with the inline boxes among them from the
-    /// aside `next` on.
-    fn extent(&mut self, words: &Range<usize>, next: usize) -> (f32, f32) {
-        let (mut above, mut below) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-        let mut add = |a: f32, b: f32| (above, below) = (above.max(a), below.max(b));
-        for word in &self.run.words[words.clone()] {
-            let inline = &self.inlines.all[word.inline];
-            add(inline.above, inline.below);
-            if let Piece::Atom(id, baseline) = word.piece {
-                let height = self.tree.get(id).dimensions.margin_box().height;
-                add(baseline, height - baseline);
-            }
-            if let Some((a, b)) = fallback_extent(word, self.cx) {
-                add(a, b);
-            }
-        }
+    /// How high the line is with `words` and the inline boxes among them from the aside `next` on.
+    fn height_with(&mut self, words: &Range<usize>, next: usize) -> f32 {
+        let count = self.inlines.count();
+        self.put_words(words);
         for a in self.run.asides[next..]
             .iter()
             .take_while(|a| a.word < words.end)
         {
             if let What::Open { node, .. } = a.what {
                 let inline = self.inlines.find(node, self.cx);
-                add(
-                    self.inlines.all[inline].above,
-                    self.inlines.all[inline].below,
-                );
+                self.inlines.put(inline);
             }
         }
-        (above, below)
+        let (above, below) = self.inlines.extent();
+        self.inlines.undo(count);
+        above + below
+    }
+
+    /// Have `words` count for the height of the line.
+    fn put_words(&mut self, words: &Range<usize>) {
+        for word in &self.run.words[words.clone()] {
+            self.inlines.put(word.inline);
+            if let Piece::Atom(id, baseline) = word.piece {
+                let atom = (id, baseline);
+                self.inlines.add_atom(word.inline, atom, self.tree, self.cx);
+            }
+            if let Some((above, below)) = fallback_extent(word, self.cx) {
+                self.inlines.add(word.inline, above, below);
+            }
+        }
     }
 
     /// The first of `words` that has no room from `pen`, after the space, in a line `avail` wide, with
@@ -775,9 +783,8 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Make the line as high as the inline box `i` needs.
     fn include(&mut self, i: usize) {
-        let inline = &self.inlines.all[i];
-        self.line.above = self.line.above.max(inline.above);
-        self.line.below = self.line.below.max(inline.below);
+        self.inlines.put(i);
+        self.inlines.keep();
         self.fit_band();
     }
 
@@ -825,6 +832,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Narrow the band of the line to what is left at its height.
     fn fit_band(&mut self) {
+        (self.line.above, self.line.below) = self.inlines.extent();
         if self.line.height() > self.band_height {
             self.band_height = self.line.height();
             self.set_band();
@@ -840,12 +848,13 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Have an empty line at `top`, the first word of which is going to be `word`.
     fn start_line(&mut self, word: usize, top: f32) {
-        let strut = &self.inlines.all[0];
+        self.inlines.start_line();
+        let (above, below) = self.inlines.extent();
         self.line = Line {
             words: word..word,
             top,
-            above: strut.above,
-            below: strut.below,
+            above,
+            below,
             ..Line::default()
         };
         self.at = self.cb.content.y + top;
@@ -861,6 +870,15 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             let over = line.pen.end_line(&self.run, last);
             for met in line.met.iter_mut().filter(|m| m.word > last) {
                 met.x += over;
+            }
+        }
+        line.rises = self.inlines.rises();
+        for word in &mut self.run.words[line.words.clone()] {
+            word.rise = self.inlines.all[word.inline].rise;
+            if let Piece::Atom(id, ascent) = &mut word.piece {
+                *ascent += self
+                    .inlines
+                    .atom_rise(word.inline, (*id, *ascent), self.tree, self.cx);
             }
         }
         let (end, bottom) = (line.words.end, line.top + line.height());

@@ -45,6 +45,8 @@ pub(super) struct Word {
     pub(super) is_rest: bool,
     /// From the start of the line.
     pub(super) x: f32,
+    /// How far the baseline of `inline` is above that of the line.
+    pub(super) rise: f32,
     /// Of a tab the width of a space, until it is on a line.
     pub(super) width: f32,
     /// How wide a part of a longer word is if a line ends after it: without the kerning with the next
@@ -449,6 +451,7 @@ impl Run {
             splits: OverflowWrap::Normal,
             is_rest: false,
             x: 0.0,
+            rise: 0.0,
             width: 0.0,
             at_end: None,
             hang: 0.0,
@@ -609,6 +612,7 @@ fn split_word<M: TextMeasurer>(
             splits: std::mem::replace(&mut word.splits, how),
             is_rest: std::mem::replace(&mut word.is_rest, true),
             x: 0.0,
+            rise: 0.0,
             width,
             at_end: Some(if is_last { width + over } else { at_end }),
             hang: if is_last { hang } else { 0.0 },
