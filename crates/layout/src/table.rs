@@ -5,6 +5,7 @@
 //! those measured in Chrome. Each cell is laid out twice: once at its width for its height, once in
 //! its place.
 
+mod collapse;
 mod columns;
 mod grid;
 mod rows;
@@ -14,16 +15,18 @@ use std::ops::Range;
 use starfish_style::{Length, VerticalAlign};
 
 use crate::Cx;
-use crate::absolute::move_relative;
+use crate::absolute::{move_relative, relative_offset};
 use crate::block::{Content, Given, Pass, align_content, layout_block};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, TablePart, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Line, TablePart, style_of};
 use crate::dimensions::{Dimensions, Rect};
 use crate::float::FloatContext;
 use crate::inline::outer_widths;
 use crate::intrinsic::ContentWidths;
 use crate::measure::TextMeasurer;
-use crate::sizes::{Limits, cut, edges, height_limits};
+use crate::sizes::{Limits, cut, height_limits};
 
+pub(crate) use collapse::collapse_borders;
+use collapse::own_style;
 use columns::{Column, columns_of, preferred, shares};
 use grid::{Cell, Grid};
 use rows::{Row, Section, grow_sections, grow_spanned};
@@ -46,10 +49,10 @@ struct Look {
 
 // Apart from what nests, as all here that has a style: that takes a lot of stack.
 fn look_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Look {
-    let r = tree.get(id).style;
-    let style = style_of(cx.styled, r);
+    let b = tree.get(id);
+    let style = style_of(cx.styled, b.style);
     // Both are inherited, so an anonymous table has them of the element around it.
-    let inherited = cx.styled.get(r.node());
+    let inherited = cx.styled.get(b.style.node());
     let spacing = inherited.map_or([0.0; 2], |s| {
         if s.border_collapse {
             [0.0; 2]
@@ -62,7 +65,7 @@ fn look_of<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Look {
         has_height: style.height != Length::Auto,
         is_fixed: style.table_fixed && style.width != Length::Auto,
         has_percent_width: style.width.has_percent(),
-        around: edges(&style, 0.0).border_box().width,
+        around: b.edges(&style, 0.0).border_box().width,
     }
 }
 
@@ -183,6 +186,11 @@ pub(crate) fn layout_table<M: TextMeasurer>(
     if pass == Pass::Place {
         let at = (content.x, content.y + captions);
         layout.place(tree, &grid, at, cx);
+        let offsets = layout.group_offsets(tree, &grid, cx);
+        if let Some(borders) = &mut tree.get_mut(id).borders {
+            layout.place_lines(&mut borders.lines, captions, bottom as f32);
+            move_lines(&mut borders.lines, &offsets);
+        }
     }
     let height = captions + (bottom as f32).max(least);
     let first = first.map(|b| captions + b);
@@ -437,6 +445,59 @@ impl Layout {
         let groups = grid.sections.iter().filter_map(|s| s.group);
         for part in cells.chain(grid.rows.iter().copied()).chain(groups) {
             move_relative(tree, part, self.width, None, cx.styled);
+        }
+    }
+}
+
+impl Layout {
+    /// The rows of each group that `position: relative` moves, and how far.
+    fn group_offsets<M: TextMeasurer>(
+        &self,
+        tree: &BoxTree,
+        grid: &Grid,
+        cx: &Cx<M>,
+    ) -> Vec<(Range<usize>, (f32, f32))> {
+        let mut out = Vec::new();
+        for s in &grid.sections {
+            let style = s.group.and_then(|g| own_style(tree, g, cx));
+            let offset = style.map_or((0.0, 0.0), |s| relative_offset(s, self.width, None));
+            if offset != (0.0, 0.0) {
+                out.push((s.rows.clone(), offset));
+            }
+        }
+        out
+    }
+
+    /// Put the lines of joined borders between the rows, which end at `bottom`, and the columns.
+    fn place_lines(&self, lines: &mut [Line], captions: f32, bottom: f32) {
+        let x = |c: usize| self.x[c];
+        let y = |r: usize| self.y.get(r).copied().unwrap_or(bottom);
+        for l in lines {
+            let [r, c] = l.at.map(|i| i as usize);
+            l.rect.x += x(c);
+            l.rect.y += y(r) + captions;
+            match l.is_down {
+                true => l.rect.height += y(r + 1) - y(r),
+                false => l.rect.width += x(c + 1) - x(c),
+            }
+        }
+    }
+}
+
+/// Move the lines with the groups they belong to: one between two groups is of the first of them, as
+/// in Chrome.
+fn move_lines(lines: &mut [Line], offsets: &[(Range<usize>, (f32, f32))]) {
+    if offsets.is_empty() {
+        return;
+    }
+    for l in lines {
+        let r = l.at[0] as usize;
+        let row = if l.is_down { r } else { r.saturating_sub(1) };
+        // They are in the order of their rows.
+        let i = offsets.partition_point(|(rows, _)| rows.end <= row);
+        if let Some((_, (dx, dy))) = offsets.get(i).filter(|(rows, _)| rows.contains(&row)) {
+            l.rect.x += dx;
+            l.rect.y += dy;
         }
     }
 }

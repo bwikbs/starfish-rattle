@@ -606,7 +606,7 @@ fn fitted_width<M: TextMeasurer>(
     if b.kind == BoxKind::Image || style.width != Length::Auto {
         return None;
     }
-    let d = edges(&style, cb_width);
+    let d = b.edges(&style, cb_width);
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let limits = width_limits(&style, Some(cb_width), pb);
     let height = given.height.or_else(|| {
