@@ -33,6 +33,7 @@ pub(crate) fn emit_box(
         border_box.y += height;
         border_box.height -= height;
     }
+    let joined = b.borders.as_deref();
     // Whole pixels, so that the sides of the border meet each other and what is inside.
     let outer = snapped(&border_box);
     let mut radii = style.border_radius;
@@ -47,7 +48,9 @@ pub(crate) fn emit_box(
     // Negative margins in an inline element can leave it narrower than its border.
     edges.left = edges.left.min(outer.width);
     edges.right = edges.right.min(outer.width);
-    let sides = Side::all(&edges, &style.border_color);
+    // Joined borders are not those of a box, but `emit_lines` has them.
+    let shown = if joined.is_some() { EdgeSizes::default() } else { edges };
+    let sides = Side::all(&shown, &style.border_color);
     let (inner, inner_corners) = inside(&outer, &corners, &edges);
 
     if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
@@ -59,14 +62,15 @@ pub(crate) fn emit_box(
     }
     if background {
         let color = style.background_color;
-        if color.a != 0 && corners.is_square() {
-            out.push(PaintCmd::FillRect { rect: border_box, color });
+        let cell = cell_background(b);
+        if color.a != 0 && (corners.is_square() || cell.is_some()) {
+            out.push(PaintCmd::FillRect { rect: cell.unwrap_or(border_box), color });
         } else if color.a != 0 {
             // Under an opaque border it would show along the outer edge.
             let shown = sides.iter().find(|side| side.width > 0.0);
             let is_covered = sides.iter().all(|s| s.width == 0.0 || shown.is_some_and(|t| t.color == s.color))
                 && shown.is_none_or(|side| side.color.a == 255);
-            let (rect, corners) = if is_covered { (inner, inner_corners) } else { (outer, corners) };
+            let (rect, corners) = if is_covered && joined.is_none() { (inner, inner_corners) } else { (outer, corners) };
             out.push(PaintCmd::FillRound { rect, corners, color });
         }
         // shortcut: nothing under the border, where CSS repeats the gradient; that shows only if the
@@ -110,13 +114,32 @@ fn emit_cells(tree: &BoxTree, b: &LayoutBox, style: &ComputedStyle, out: &mut Ve
             emit_cells(tree, c, style, out);
             continue;
         }
-        let rect = c.dimensions.border_box();
+        let rect = cell_background(c).unwrap_or(c.dimensions.border_box());
         if color.a != 0 {
             out.push(PaintCmd::FillRect { rect, color });
         }
         if let Some(gradient) = gradient.filter(|_| rect.width > 0.0 && rect.height > 0.0) {
             let (rect, corners) = (snapped(&rect), Corners::default());
             out.push(PaintCmd::Gradient { rect, corners, gradient: gradient.clone() });
+        }
+    }
+}
+
+/// Where the background of a cell is, if it is not all of it: above the lines of its table, none is on them.
+fn cell_background(b: &LayoutBox) -> Option<Rect> {
+    b.borders.as_ref().filter(|borders| borders.is_raised && borders.width != [0.0; 4])?;
+    Some(b.dimensions.padding_box())
+}
+
+/// The joined borders of the table `b`.
+pub(crate) fn emit_lines(b: &LayoutBox, out: &mut Vec<PaintCmd>) {
+    let content = b.dimensions.content;
+    for line in b.borders.iter().flat_map(|borders| &borders.lines) {
+        let mut rect = line.rect;
+        if rect.width > 0.0 && rect.height > 0.0 {
+            rect.x += content.x;
+            rect.y += content.y;
+            out.push(PaintCmd::FillRect { rect, color: line.color });
         }
     }
 }
@@ -163,7 +186,23 @@ fn emit_shadow(
 
 /// The padding box of `b` on whole pixels, and its corners: what `overflow` cuts to.
 pub(crate) fn padding_shape(b: &LayoutBox, style: &ComputedStyle) -> (Rect, Corners) {
-    inner_shape(b, style, &b.dimensions.border)
+    if b.borders.is_some() && b.part == Some(TablePart::Table) {
+        // As Chrome has it: a table does not cut to its lines, but a round one to the borders that it asks for.
+        let width = |of: f32| if style.border_radius == [Length::Px(0.0); 4] { 0.0 } else { of };
+        let edges = EdgeSizes {
+            top: width(style.border_top_width),
+            right: width(style.border_right_width),
+            bottom: width(style.border_bottom_width),
+            left: width(style.border_left_width),
+        };
+        return inner_shape(b, style, &edges);
+    }
+    let (mut rect, corners) = inner_shape(b, style, &b.dimensions.border);
+    if b.borders.is_some() {
+        // Half a line can be half a pixel.
+        rect = snapped(&b.dimensions.padding_box());
+    }
+    (rect, corners)
 }
 
 /// The content box, as an image has it.
@@ -426,6 +465,132 @@ mod tests {
         let gradients = list(html, "tr{background:linear-gradient(red,blue)}");
         let count = gradients.iter().filter(|c| matches!(c, PaintCmd::Gradient { .. })).count();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn joined_borders_as_in_chrome() {
+        // Rows of one letter for each px: red, green (`lime`), blue.
+        let pages = [
+            (
+                "<table><tr><td style='border:2px solid red'><i></i><td style='border:2px solid blue'><i></i><tr><td><i></i><td style='border:2px solid lime'><i></i></table>",
+                "rrrrrrrrbbbbbb rrrrrrrrbbbbbb rr....rr....bb rr....rr....bb rrrrrrrrbbbbbb rrrrrrrrbbbbbb ......gg....gg ......gg....gg ......gggggggg ......gggggggg",
+            ),
+            (
+                "<table style='border:2px solid blue'><tr style='border:2px solid lime'><td><i></i><td style='border:2px solid red'><i></i></table>",
+                "ggggggrrrrrrrr ggggggrrrrrrrr gg....rr....rr gg....rr....rr ggggggrrrrrrrr ggggggrrrrrrrr",
+            ),
+            (
+                "<table><tr><td style='border:4px solid red'><i></i><td style='border:2px solid lime'><i></i><tr><td style='border:2px solid blue'><i></i><td><i></i></table>",
+                "rrrrrrrrrrrr...... rrrrrrrrrrrrgggggg rrrrrrrrrrrrgggggg rrrrrrrrrrrr....gg rrrr....rrrr....gg rrrr....rrrr....gg rrrrrrrrrrrr....gg rrrrrrrrrrrrgggggg rrrrrrrrrrrrgggggg rrrrrrrrrrrr...... .bb......bb....... .bb......bb....... .bbbbbbbbbb....... .bbbbbbbbbb.......",
+            ),
+            (
+                "<table style='background:lime'><tr><td colspan=2 style='border:2px solid red'><i></i><tr><td style='border:2px solid blue'><i></i><td><i></i></table>",
+                "rrrrrrrrrrrrr rrrrrrrrrrrrr rrgggggggggrr rrgggggggggrr rrrrrrrrrrrrr rrrrrrrrrrrrr bbggggbbggggg bbggggbbggggg bbbbbbbbggggg bbbbbbbbggggg",
+            ),
+            (
+                "<table><tr style='border:4px solid lime'><td style='border-right:2px solid red'><i></i><td><i></i><tr><td><i></i></table>",
+                "gggggggggggggggggg gggggggggggggggggg gggggggggggggggggg gggggggggggggggggg gggg....rr....gggg gggg....rr....gggg gggggggggggggggggg gggggggggggggggggg gggggggggggggggggg gggggggggggggggggg",
+            ),
+            (
+                "<table><tr style='border:2px solid lime'><td rowspan=2 colspan=2><i></i><td><i></i><tr style='border:2px solid blue'><td><i></i></table>",
+                "gggggggggggg gggggggggggg gg........gg gg........gg gg....gggggg bb....gggggg bb........bb bb........bb bbbbbbbbbbbb bbbbbbbbbbbb",
+            ),
+            (
+                "<table><col style='border-right:4px solid lime'><tr><td><i></i><td style='border-bottom:2px solid red'><i></i><tr><td><i></i><td><i></i></table>",
+                "....gggg.... ....gggg.... ....ggggrrrr ....ggggrrrr ....gggg.... ....gggg....",
+            ),
+            (
+                "<table><col style='border:2px solid red'><col style='border:2px solid lime'><tr><td><i></i><td><i></i></table>",
+                "rrrrrrgggggggg rrrrrrgggggggg rr....rr....gg rr....rr....gg rrrrrrgggggggg rrrrrrgggggggg",
+            ),
+            (
+                "<table><tr><td style='border:2px solid red;border-top-color:blue'><i></i></table>",
+                "bbbbbbrr bbbbbbrr rr....rr rr....rr rrrrrrrr rrrrrrrr",
+            ),
+            (
+                "<table><tr><td style='border-right:4px solid lime'><i></i><td><i></i><tr><td style='border:2px solid red'><i></i></table>",
+                ".....gggg .....gggg rrrrrgggg rrrrrgggg rr....rr. rr....rr. rrrrrrrr. rrrrrrrr.",
+            ),
+            (
+                "<table border=1 style='color:blue'><tr><td><i></i><td><i></i></table>",
+                "bbbbbbbbbbb b....b....b b....b....b bbbbbbbbbbb",
+            ),
+            (
+                "<table border=1 style='border:2px solid lime'><tr><td><i></i><td><i></i></table>",
+                "ggggggggggggg ggggggggggggg gg....g....gg gg....g....gg ggggggggggggg ggggggggggggg",
+            ),
+        ];
+        for (html, want) in pages {
+            let css = "table{border-collapse:collapse} td{padding:0} i{display:block;width:4px;height:2px}";
+            let mut got: Vec<Vec<char>> = want.split(' ').map(|row| vec!['.'; row.len()]).collect();
+            for command in list(html, css) {
+                let PaintCmd::FillRect { rect: r, color } = command else { panic!("{command:?}") };
+                let letter = if color.r > 0 { 'r' } else if color.g > 0 { 'g' } else { 'b' };
+                for (y, row) in got.iter_mut().enumerate() {
+                    for (x, at) in row.iter_mut().enumerate() {
+                        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                        if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
+                            *at = letter;
+                        }
+                    }
+                }
+            }
+            let got: Vec<String> = got.iter().map(|row| row.iter().collect()).collect();
+            assert_eq!(got.join("\n"), want.replace(' ', "\n"), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_background_of_a_cell_above_the_lines_is_not_on_them() {
+        let css = "table{border-collapse:collapse} td{border:2px solid red}";
+        let cells = |cell: &str, row: &str| {
+            let html = format!("<table><tr style='{row}'><td style='{cell}'><i></i></table>");
+            blue(&html, css)
+        };
+        let (all, inside) = (rect(1.0, 1.0, 12.0, 11.0), rect(2.0, 2.0, 10.0, 9.0));
+        assert_eq!(cells("background:blue", ""), [all]);
+        assert_eq!(cells("", "background:blue"), [all]);
+        for raised in ["position:relative", "opacity:.5", "overflow:hidden"] {
+            assert_eq!(cells(&format!("background:blue;{raised}"), ""), [inside], "{raised}");
+            assert_eq!(cells(raised, "background:blue"), [inside], "{raised}");
+        }
+        assert_eq!(cells("background:blue", "position:relative"), [inside]);
+        let in_group = "<table><tbody style='opacity:.5'><tr><td style='background:blue'><i></i></table>";
+        assert_eq!(blue(in_group, css), [inside]);
+        // A radius is not taken from what is inside of the lines, and does nothing above them.
+        assert_eq!(cells("background:blue;border-radius:3px;position:relative", ""), [inside]);
+        let round = |c: &PaintCmd| matches!(c, PaintCmd::FillRound { rect, corners, .. } if (*rect, *corners) == (all, round(3.0)));
+        let css = format!("td{{padding:0}} i{{display:block;width:10px;height:9px}} {css}");
+        let html = "<table><tr><td style='background:blue;border-radius:3px'><i></i></table>";
+        assert!(list(html, &css).iter().any(round));
+        let html = "<table><tr><td style='background:blue;border:0;border-radius:3px;position:relative'><i></i></table>";
+        assert!(list(html, &css).iter().any(|c| matches!(c, PaintCmd::FillRound { .. })));
+    }
+
+    #[test]
+    fn what_a_table_with_joined_borders_cuts() {
+        // Not its lines, and nothing on them; but a round one cuts all within the border in its own style.
+        let clips = |css: &str| -> Vec<(Option<Rect>, usize)> {
+            let css = format!("table{{border-collapse:collapse;overflow:hidden;{css}}} td{{padding:0;border:4px solid blue}} i{{display:block;width:10px;height:9px;background:red}}");
+            let clip = |c: &PaintCmd| match c {
+                PaintCmd::Clip { rect, round } => Some((*rect, round.len())),
+                PaintCmd::FillRect { color, .. } if color.b > 0 => Some((None, 9)),
+                _ => None,
+            };
+            let mut out: Vec<_> = list("<table><tr><td><i></i></table>", &css).iter().filter_map(clip).collect();
+            out.dedup();
+            out
+        };
+        let all = rect(0.0, 0.0, 18.0, 17.0);
+        assert_eq!(clips(""), [(Some(all), 0), (None, 0), (None, 9)]);
+        assert_eq!(clips("border:2px solid red"), clips(""));
+        // A cell cuts at its lines, of which it has half a px.
+        let css = "table{border-collapse:collapse} td{padding:0;border:1px solid blue;overflow:hidden} i{display:block;width:10px;height:9px;background:red}";
+        let of_cell = Some(rect(1.0, 1.0, 10.0, 9.0));
+        let cuts = |c: &PaintCmd| matches!(c, PaintCmd::Clip { rect, .. } if *rect == of_cell);
+        assert!(list("<table><tr><td><i></i></table>", css).iter().any(cuts));
+        assert_eq!(clips("border-radius:5px"), [(Some(all), 1), (None, 9)]);
+        assert_eq!(clips("border-radius:5px;border:2px solid red"), [(Some(rect(2.0, 2.0, 14.0, 13.0)), 1), (None, 9)]);
     }
 
     #[test]

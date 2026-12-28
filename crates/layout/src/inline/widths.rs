@@ -10,7 +10,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox, Level, TablePart, style
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
-use crate::sizes::{cut_up, edges, height_limits, width_limits};
+use crate::sizes::{cut_up, height_limits, width_limits};
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
 /// `height` is what percentages of a height are of.
@@ -183,7 +183,7 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
     }
     let (mut limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
-        let d = edges(&style, 0.0);
+        let d = b.edges(&style, 0.0);
         let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
         let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
         let outside = d.margin.left + pb + d.margin.right;
@@ -217,7 +217,7 @@ fn image_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let style = style_of(cx.styled, b.style);
-    let d = edges(&style, 0.0);
+    let d = b.edges(&style, 0.0);
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
     let outside = d.margin.left + pb + d.margin.right;

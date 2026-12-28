@@ -20,7 +20,7 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => &["align"],
         "font" => &["color", "size", "face"],
         "img" => &["width", "height", "border", "hspace", "vspace", "align"],
-        "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing"],
+        "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
         "col" | "colgroup" => &["width"],
@@ -40,7 +40,7 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
             let Some(table) = around.filter(|n| doc.tag_name(*n) != Some("table")) else { break };
             around = doc.parent(table);
         }
-        for (name, of_table) in [("border", "cell-border"), ("cellpadding", "cellpadding")] {
+        for (name, of_table) in [("border", "cell-border"), ("rules", "cell-rules"), ("cellpadding", "cellpadding")] {
             if let Some(value) = around.and_then(|table| doc.get_attribute(table, name)) {
                 out.push((of_table, value));
             }
@@ -104,6 +104,20 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
         "cell-border" if table_border(value) > 0 => {
             "border: 1px solid; border-color: #545454 #a8a8a8 #a8a8a8 #545454".to_string()
         }
+        "rules" => {
+            keyword(value, &RULES)?;
+            "border-collapse: collapse".to_string()
+        }
+        // shortcut: no line between the groups of rows for `groups`; it is the only one that is not in the cells.
+        "cell-rules" => {
+            let width = match keyword(value, &RULES)? {
+                "all" => "1px",
+                "rows" => "1px 0",
+                "cols" => "0 1px",
+                _ => "0",
+            };
+            format!("border: 1px solid; border-width: {width}")
+        }
         "border" => format!("border: {}px solid", integer(value).unwrap_or(0)),
         "cellpadding" => format!("padding: {}px", integer(value).unwrap_or(0)),
         "cellspacing" => format!("border-spacing: {}px", integer(value)?),
@@ -138,6 +152,8 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
         _ => return None,
     })
 }
+
+const RULES: [&str; 5] = ["none", "groups", "rows", "cols", "all"];
 
 /// The width of a `<table border>`, which is 1 if it has no number.
 fn table_border(value: &str) -> u32 {
