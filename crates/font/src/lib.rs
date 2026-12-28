@@ -204,6 +204,10 @@ impl FontDb {
 
     /// Shape `letters`, which are all of the face `id`.
     fn shape_in(&self, id: FaceId, letters: &[Letter], font: &FontSpec, out: &mut Vec<ShapedGlyph>) {
+        // Before text in another face.
+        if letters.is_empty() {
+            return;
+        }
         let face = self.face(id);
         let spacing = (font.letter_spacing * 65536.0).trunc() / 65536.0;
         let gsub = if spacing == 0.0 { face.table(*b"GSUB").unwrap_or_default() } else { &[] };

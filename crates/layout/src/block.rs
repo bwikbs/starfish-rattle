@@ -6,7 +6,8 @@ use starfish_style::{BoxSizing, Clear, ComputedStyle, Control, Float, Length, St
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, own_context, style_of, translate,
+    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, is_flex, own_context, style_of,
+    translate,
 };
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
@@ -174,23 +175,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         _ => limits.size.unwrap_or(limits.clamp(content.height)),
     };
     tree.get_mut(id).dimensions.content.height = height;
-    let control = control_of(tree, id, cx.styled);
-    if matches!(control, Control::Button | Control::Field) && !is_flex(tree, id, cx.styled) {
-        let mut down = cut((height - content.height) / 2.0);
-        if control == Control::Button {
-            down = down.max(0.0);
-        }
-        if pass == Pass::Place && down != 0.0 {
-            align_content(tree, id, down);
-        }
-        // Without a line, the last baseline is the bottom of the content or of the border.
-        let bottom = match control {
-            Control::Field => height + d.padding.bottom + d.border.bottom,
-            _ => height,
-        };
-        content.first = content.first.map(|b| b + down);
-        content.last = Some(content.last.map_or(bottom, |b| b + down));
-    }
+    center_control(tree, id, pass, &mut content, cx);
     let top = d.border.top + d.padding.top;
     let from_border = |b: Option<f32>| b.map(|b| top + b);
     Laid {
@@ -198,6 +183,38 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         first: from_border(content.first),
         last: from_border(content.last),
     }
+}
+
+/// Move the content of a button or a field to the middle of its height. Not part of `layout_block`,
+/// whose stack frame counts once for each level of nesting.
+#[inline(never)]
+fn center_control<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    pass: Pass,
+    content: &mut Content,
+    cx: &Cx<M>,
+) {
+    let control = control_of(tree, id, cx.styled);
+    if !matches!(control, Control::Button | Control::Field) || is_flex(tree, id, cx.styled) {
+        return;
+    }
+    let d = tree.get(id).dimensions;
+    let height = d.content.height;
+    let mut down = cut((height - content.height) / 2.0);
+    if control == Control::Button {
+        down = down.max(0.0);
+    }
+    if pass == Pass::Place && down != 0.0 {
+        align_content(tree, id, down);
+    }
+    // Without a line, the last baseline is the bottom of the content or of the border.
+    let bottom = match control {
+        Control::Field => height + d.padding.bottom + d.border.bottom,
+        _ => height,
+    };
+    content.first = content.first.map(|b| b + down);
+    content.last = Some(content.last.map_or(bottom, |b| b + down));
 }
 
 /// Set the `dimensions` of a box, except a height that its content decides, which is 0 so far.
@@ -496,7 +513,21 @@ fn layout_blocks<M: TextMeasurer>(
             translate(tree, child, 0.0, lower);
         }
         content.first = content.first.or(laid.first.map(|b| at + b));
-        content.last = laid.last.map(|b| at + b).or(content.last);
+        // Form controls but a <textarea> or a list keep theirs, as does the box of the text in a field.
+        let keeps = tree.get(child).part.is_some()
+            || is_flex(tree, child, cx.styled)
+            || !matches!(
+                control_of(tree, child, cx.styled),
+                Control::None | Control::Area
+            )
+            || control_of(tree, id, cx.styled) == Control::Field;
+        let last = if clips(tree, child, cx.styled) && !keeps {
+            // As in Chrome: its bottom margin edge, whatever is in it. A table has none for this.
+            Some(height + tree.get(child).dimensions.margin.bottom)
+        } else {
+            laid.last
+        };
+        content.last = last.map(|b| at + b).or(content.last);
         if lead.through && height == 0.0 {
             pending = pending.join(lead.all);
         } else {
@@ -649,7 +680,7 @@ fn fitted_width<M: TextMeasurer>(
     if b.kind == BoxKind::Image || style.width != Length::Auto {
         return None;
     }
-    let d = edges(&style, cb_width);
+    let d = b.edges(&style, cb_width);
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let limits = width_limits(&style, Some(cb_width), pb);
     let height = given.height.or_else(|| {

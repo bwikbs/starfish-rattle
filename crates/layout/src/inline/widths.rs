@@ -6,11 +6,11 @@ use super::align::Inlines;
 use super::run::{Piece, Run, What, Word};
 use super::{Pen, tab_width, text_indent};
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox, Level, TablePart, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::replaced_size;
-use crate::sizes::{cut_up, edges, height_limits, width_limits};
+use crate::sizes::{cut_up, height_limits, width_limits};
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
 /// `height` is what percentages of a height are of.
@@ -27,6 +27,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     }
     let mut run = Run::of(tree, container, 0.0, cx);
     let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
+    for word in &mut run.words {
+        inlines.size(word, cx);
+    }
+    run.split_words(None, cx);
     let indent = Pen::at(text_indent(tree, container, 0.0, cx));
     // The words that stay together, the line so far, the floats beside each other since the last
     // `clear`, and the widest such row on the line.
@@ -43,10 +47,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
     let mut starts = true;
     let mut after_break = false;
     for i in 0..=run.words.len() {
-        let mut word = run.words.get_mut(i);
-        if let Some(word) = &mut word {
-            inlines.size(word, cx);
-        }
+        let word = run.words.get(i);
         // Whether the line before the word is still to end, and its space to come.
         let mut ends = i > 0 && word.as_ref().is_none_or(|w| w.can_break);
         let glued = !ends;
@@ -133,6 +134,10 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
             _ => (word.width, word.width),
         };
         together.put(word, narrow);
+        // As in Chrome, the kerning with what is on the next line stays.
+        if word.has_soft_hyphen() {
+            together.end_line(&run, i);
+        }
         if !word.goes_on || word.space_before.is_some() && !word.space_goes_on {
             widest = f32::NEG_INFINITY;
         }
@@ -173,27 +178,15 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> (f32, f32) {
     let b = tree.get(id);
+    if b.kind == BoxKind::Image {
+        return image_widths(b, cb_height, height, cx);
+    }
     let (mut limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
-        let d = edges(&style, 0.0);
+        let d = b.edges(&style, 0.0);
         let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
         let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
         let outside = d.margin.left + pb + d.margin.right;
-        if b.kind == BoxKind::Image {
-            let natural = cx.images.get(b.style.node());
-            let (width, _) = match height {
-                Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
-                None => replaced_size(&style, natural, None, cb_height),
-            };
-            // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
-            let gives_way = style.width.has_percent() || style.max_width.has_percent();
-            let min = if gives_way {
-                width_limits(&style, None, pb).min
-            } else {
-                width
-            };
-            return (min + outside, width + outside);
-        }
         // Percentages in an anonymous block are of the box around it.
         let height = match b.kind {
             BoxKind::AnonymousBlock => cb_height,
@@ -213,6 +206,34 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
         }
     };
     (limits.clamp(min) + outside, limits.clamp(max) + outside)
+}
+
+/// `outer_widths` of the image `b`.
+// Apart from that, which nests: a style takes a lot of stack.
+fn image_widths<M: TextMeasurer>(
+    b: &LayoutBox,
+    cb_height: Option<f32>,
+    height: Option<f32>,
+    cx: &Cx<M>,
+) -> (f32, f32) {
+    let style = style_of(cx.styled, b.style);
+    let d = b.edges(&style, 0.0);
+    let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
+    let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    let outside = d.margin.left + pb + d.margin.right;
+    let natural = cx.images.get(b.style.node());
+    let (width, _) = match height {
+        Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
+        None => replaced_size(&style, natural, None, cb_height),
+    };
+    // It gives way to a percentage, down to its minimum (CSS Sizing 3 §5.2.2).
+    let gives_way = style.width.has_percent() || style.max_width.has_percent();
+    let min = if gives_way {
+        width_limits(&style, None, pb).min
+    } else {
+        width
+    };
+    (min + outside, width + outside)
 }
 
 /// The style of an image whose content is `height` high.

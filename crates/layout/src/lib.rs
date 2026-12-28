@@ -28,7 +28,8 @@ use block::{Given, layout_block};
 use float::FloatContext;
 
 pub use boxtree::{
-    BoxId, BoxKind, BoxStyleRef, BoxTree, CellBorders, LayoutBox, Level, TablePart, marker_symbol,
+    BoxId, BoxKind, BoxStyleRef, BoxTree, CellBorders, LayoutBox, Level, Line, TablePart,
+    marker_symbol,
 };
 pub use dimensions::{Dimensions, EdgeSizes, Rect};
 pub use measure::{DefaultMeasurer, FontQuery, LineMetrics, TextMeasurer};
@@ -116,6 +117,7 @@ pub fn layout<M: TextMeasurer>(
         viewport,
         m: measurer,
     };
+    table::collapse_borders(&mut tree, &cx);
     let mut initial_cb = Dimensions::default();
     initial_cb.content.width = viewport.width;
     let root = tree.root();
@@ -1035,9 +1037,11 @@ mod tests {
                 let mut boxes = tree.preorder().into_iter();
                 let cell = boxes.find(|c| tree.get(*c).part == Some(TablePart::Cell));
                 tree.get_mut(cell.unwrap()).borders = width.map(|width| {
-                    let black = starfish_style::ComputedStyle::initial().color;
-                    let color = [black; 4];
-                    Box::new(CellBorders { width, color })
+                    Box::new(CellBorders {
+                        width,
+                        is_raised: false,
+                        lines: Vec::new(),
+                    })
                 });
                 let widths = content_widths(tree, a, None, cx);
                 let key = MeasureKey {

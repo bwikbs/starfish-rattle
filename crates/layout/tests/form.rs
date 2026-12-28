@@ -293,6 +293,14 @@ fn baselines() {
         let tag = html[1..].split([' ', '>']).next().unwrap();
         assert_eq!([p.one(tag)[1], p.word("text")[1]], [control, text], "{html}");
     }
+    // As a block in a box on the line.
+    for (tag, text) in [("button", 12.0), ("textarea", 33.0)] {
+        let p = page(&format!(
+            "<div><div style='display:inline-block'>\
+             <{tag} style='display:block;overflow:hidden;height:40px'>v</{tag}></div><b>text</b></div>"
+        ));
+        assert_eq!(p.word("text")[1], text, "{tag}");
+    }
     let row = |html: &str| {
         let p = page(&format!(
             "<div style='display:flex;align-items:baseline'>{html}<b>text</b></div>"

@@ -308,6 +308,14 @@ fn borders_and_padding_of_cells() {
     for (value, padding) in [("7", 7.0), ("0", 0.0), ("x", 0.0), ("5%", 5.0)] {
         assert_eq!(cell(&format!("cellpadding='{value}'"), "").padding_top, Length::Px(padding), "{value}");
     }
+    for (value, [across, down]) in [("ALL", [1.0; 2]), ("rows", [1.0, 0.0]), ("cols", [0.0, 1.0]), ("none", [0.0; 2]), ("groups", [0.0; 2])] {
+        for border in ["", "border=1"] {
+            assert_eq!(sides(&cell(&format!("{border} rules='{value}'"), "")), [across, down, across, down], "{value}");
+        }
+        assert!(with("table", "rules", value).border_collapse, "{value}");
+    }
+    assert_eq!(sides(&cell("border=1 rules=x", "")), [1.0; 4]);
+    assert!(!with("table", "rules", "x").border_collapse);
     let nested = last("<table border=1 cellpadding=9><tr><td><table><tr><td>x</table></table>", "", "td");
     assert_eq!((sides(&nested), nested.padding_left), ([0.0; 4], Length::Px(1.0)));
     let direct = last("<table border=1><thead><tr><th>x</table>", "", "th");
