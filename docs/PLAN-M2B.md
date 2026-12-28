@@ -183,6 +183,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `overflow: clip`은 `hidden`과 같다.
 - 둥글게 자르는 상자가 9겹 이상이면 바깥 것은 네모로 자른다(가까운 8겹만 둥글다).
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
+- `overflow-wrap`이 낱말을 `-`나 `–` 바로 앞에서 자르면, Chrome은 다음 줄의 `-` 뒤에서 나누지 않는다(좁은 셀의 전화번호 `1234-5678`이 `1234`, `-567`, `8`). 여기서는 그 뒤에서도 나눈다.
 - 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
 - `content`의 `counter()`, `counters()`와 그림(`url()`, 그라디언트)은 아무것도 보이지 않는다. 상자는 남는다.
@@ -530,8 +531,8 @@ pub(crate) enum Bit<'a> { Word(&'a str), Space, Newline }
 pub(crate) fn split<'a>(text: &'a str, how: WhiteSpace, out: &mut Vec<Bit<'a>>);
 
 // ---- linebreak.rs ----
-/// 붙어 있는 두 글자 `a`와 `b` 사이에서 줄을 나눌 수 있는가. `before`는 `a`의 앞 글자다.
-pub(crate) fn may_break(before: Option<char>, a: char, b: char, how: WordBreak) -> bool;
+/// 붙어 있는 두 글자 `a`와 `b` 사이에서 줄을 나눌 수 있는가. `before`는 `a`의 앞 글자, `after`는 `b`의 뒤 글자다(여는 따옴표와 `€(1`).
+pub(crate) fn may_break(before: Option<char>, a: char, b: char, after: Option<char>, how: WordBreak) -> bool;
 
 // ---- inline/run.rs ----
 /// `Break(None)`은 보존된 줄바꿈, `Break(Some(clear))`는 `<br>`: `clear`는 `<br>`만 듣고, 줄 높이에 드는 인라인도
