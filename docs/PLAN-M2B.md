@@ -180,7 +180,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 숫자로 적은 `line-height`는 1/64px 다를 수 있다(45px의 1.3배): 숫자를 `f32`로 읽는다. Chrome은 `p = n * 100`을 `f64`로 셈해 `cut(nearest(font_size) * p / 100)`이다.
 - `<summary>`가 없는 `<details>`에 기본 제목이 없다. `tab-size`는 읽지 않고 언제나 8칸이다.
 - 사용자 영역(U+E000–F8FF)의 글자는 글꼴에 없으면 폭 0으로 그리지 않는다. 아이콘 글꼴을 쓰는 페이지(16쪽)에서 빈 네모보다 낫다.
-- `overflow: clip`은 `hidden`과 같다.
+- `overflow: clip`은 `hidden`과 같다. 그래서 그런 블록이 든 inline-block의 기준선도 블록의 아래 끝이다(Chrome은 `clip`이면 마지막 줄의 것).
 - 둥글게 자르는 상자가 9겹 이상이면 바깥 것은 네모로 자른다(가까운 8겹만 둥글다).
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
 - `overflow-wrap`이 낱말을 `-`나 `–` 바로 앞에서 자르면, Chrome은 다음 줄의 `-` 뒤에서 나누지 않는다(좁은 셀의 전화번호 `1234-5678`이 `1234`, `-567`, `8`). 여기서는 그 뒤에서도 나눈다.
@@ -189,6 +189,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 요소 너머로는 커닝하지 않는다: `<mark>greedily</mark>.`의 mark가 Chrome에서 2.28px 좁다(페이지 `article`이 `KERN`을 기다린다. 아직 없는 패키지다).
 - `<img align="top">`, `middle` 등은 듣지 않는다(`hints.rs`).
 - 블록이 쪼갠 인라인이 다음 줄에서 닫히면 그 줄의 높이에 들지 않는다.
+- 비었거나 float만 든 인라인은, 뒤의 낱말이 다음 줄이나 float 아래로 내려갈 때 Chrome과 다른 줄의 높이에 들 수 있다(`vertical-align`이나 `line-height`가 있으면 보인다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
 - `content`의 `counter()`, `counters()`와 그림(`url()`, 그라디언트)은 아무것도 보이지 않는다. 상자는 남는다.
 - 따옴표는 언제나 “ ” ‘ ’이다: `quotes`와 `lang`을 보지 않는다.

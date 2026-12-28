@@ -433,5 +433,13 @@ fn a_block_that_clips_gives_its_bottom_edge_as_the_baseline() {
             "x<i class=n><div style='overflow:hidden;display:flex'>a</div></i>",
             "20 x@0 #@0 a@0",
         ),
+        (
+            "x<i class=n><div>b</div><table style='overflow:hidden;border-spacing:0'><tr><td style='padding:0'>a</table></i>",
+            "40 x@0 #@0 b@0 a@20",
+        ),
+        (
+            "x<i class=n><table style='overflow:hidden;border-spacing:0'><tr><td style='padding:0'>a</table></i>",
+            "25 x@5 #@0 a@0",
+        ),
     ]);
 }

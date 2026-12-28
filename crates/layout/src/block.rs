@@ -458,8 +458,10 @@ fn layout_blocks<M: TextMeasurer>(
             translate(tree, child, 0.0, lower);
         }
         content.first = content.first.or(laid.first.map(|b| at + b));
-        let last = if clips(tree, child, cx.styled) && !is_flex(tree, child, cx.styled) {
-            // As in Chrome: its bottom margin edge, whatever is in it.
+        let is_table = tree.get(child).part.is_some();
+        let last = if clips(tree, child, cx.styled) && !is_flex(tree, child, cx.styled) && !is_table
+        {
+            // As in Chrome: its bottom margin edge, whatever is in it. A table has none for this.
             Some(height + tree.get(child).dimensions.margin.bottom)
         } else {
             laid.last
