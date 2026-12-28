@@ -1392,3 +1392,40 @@ fn joined_borders_have_a_limit() {
     assert_eq!(p.at("cb").height, 32.0);
     assert_eq!(p.at("cb").x, 0.0);
 }
+
+/// A line between two groups goes with the first one (measured in Chrome).
+#[test]
+fn joined_borders_move_with_their_row_group() {
+    let css =
+        "table{border-collapse:collapse} td{border:4px solid;width:20px;height:20px;padding:0}
+        .m{position:relative;top:9px;left:5px}";
+    // The left ends of the lines from the first crossing of each row, across and down.
+    let lines = |html: &str| -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+        let p = plain(html, css);
+        let lines = &p.tree.get(p.id("t")).borders.as_ref().unwrap().lines;
+        let (down, across): (Vec<_>, Vec<_>) =
+            lines.iter().partition(|l| l.rect.height > l.rect.width);
+        let ends = |lines: Vec<&starfish_layout::Line>| {
+            let ends = lines.iter().map(|l| (l.rect.x, l.rect.y));
+            ends.filter(|(x, _)| *x < 10.0).collect()
+        };
+        (ends(across), ends(down))
+    };
+    let (across, _) = lines("<table id=t><tbody class=m><tr><td><tbody><tr><td></table>");
+    let still = lines("<table id=t><tbody><tr><td><tbody><tr><td></table>");
+    let by = |i: usize, (dx, dy): (f32, f32)| (still.0[i].0 + dx, still.0[i].1 + dy);
+    assert_eq!(
+        across,
+        [by(0, (5.0, 9.0)), by(1, (5.0, 9.0)), by(2, (0.0, 0.0))]
+    );
+    let (across, down) = lines("<table id=t><tbody><tr><td><tbody class=m><tr><td></table>");
+    assert_eq!(
+        across,
+        [by(0, (0.0, 0.0)), by(1, (0.0, 0.0)), by(2, (5.0, 9.0))]
+    );
+    assert_eq!(down[0], still.1[0]);
+    assert_eq!(down[1], (still.1[1].0 + 5.0, still.1[1].1 + 9.0));
+    // A row that no group is written around does not take the place of the table.
+    let html = "<div style='display:table;border-collapse:collapse' class=m id=t><div style='display:table-row'><p style='display:table-cell;border:4px solid;width:20px;height:20px;margin:0'></div></div>";
+    assert_eq!(lines(html).0[0], still.0[0]);
+}

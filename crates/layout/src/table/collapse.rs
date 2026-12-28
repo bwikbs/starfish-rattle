@@ -222,7 +222,7 @@ fn is_cell_raised<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> boo
     cuts || is_raised(tree, id, cx)
 }
 
-fn own_style<'a, M: TextMeasurer>(
+pub(super) fn own_style<'a, M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
     cx: &Cx<'a, M>,

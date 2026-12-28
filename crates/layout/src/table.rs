@@ -15,7 +15,7 @@ use std::ops::Range;
 use starfish_style::{Length, VerticalAlign};
 
 use crate::Cx;
-use crate::absolute::move_relative;
+use crate::absolute::{move_relative, relative_offset};
 use crate::block::{Content, Given, Pass, align_content, layout_block};
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Line, TablePart, style_of};
 use crate::dimensions::{Dimensions, Rect};
@@ -26,6 +26,7 @@ use crate::measure::TextMeasurer;
 use crate::sizes::{Limits, cut, height_limits};
 
 pub(crate) use collapse::collapse_borders;
+use collapse::own_style;
 use columns::{Column, columns_of, preferred, shares};
 use grid::{Cell, Grid};
 use rows::{Row, Section, grow_sections, grow_spanned};
@@ -185,8 +186,10 @@ pub(crate) fn layout_table<M: TextMeasurer>(
     if pass == Pass::Place {
         let at = (content.x, content.y + captions);
         layout.place(tree, &grid, at, cx);
+        let offsets = layout.group_offsets(tree, &grid, cx);
         if let Some(borders) = &mut tree.get_mut(id).borders {
             layout.place_lines(&mut borders.lines, captions, bottom as f32);
+            move_lines(&mut borders.lines, &offsets);
         }
     }
     let height = captions + (bottom as f32).max(least);
@@ -447,6 +450,24 @@ impl Layout {
 }
 
 impl Layout {
+    /// The rows of each group that `position: relative` moves, and how far.
+    fn group_offsets<M: TextMeasurer>(
+        &self,
+        tree: &BoxTree,
+        grid: &Grid,
+        cx: &Cx<M>,
+    ) -> Vec<(Range<usize>, (f32, f32))> {
+        let mut out = Vec::new();
+        for s in &grid.sections {
+            let style = s.group.and_then(|g| own_style(tree, g, cx));
+            let offset = style.map_or((0.0, 0.0), |s| relative_offset(s, self.width, None));
+            if offset != (0.0, 0.0) {
+                out.push((s.rows.clone(), offset));
+            }
+        }
+        out
+    }
+
     /// Put the lines of joined borders between the rows, which end at `bottom`, and the columns.
     fn place_lines(&self, lines: &mut [Line], captions: f32, bottom: f32) {
         let x = |c: usize| self.x[c];
@@ -459,6 +480,24 @@ impl Layout {
                 true => l.rect.height += y(r + 1) - y(r),
                 false => l.rect.width += x(c + 1) - x(c),
             }
+        }
+    }
+}
+
+/// Move the lines with the groups they belong to: one between two groups is of the first of them, as
+/// in Chrome.
+fn move_lines(lines: &mut [Line], offsets: &[(Range<usize>, (f32, f32))]) {
+    if offsets.is_empty() {
+        return;
+    }
+    for l in lines {
+        let r = l.at[0] as usize;
+        let row = if l.is_down { r } else { r.saturating_sub(1) };
+        // They are in the order of their rows.
+        let i = offsets.partition_point(|(rows, _)| rows.end <= row);
+        if let Some((_, (dx, dy))) = offsets.get(i).filter(|(rows, _)| rows.contains(&row)) {
+            l.rect.x += dx;
+            l.rect.y += dy;
         }
     }
 }
