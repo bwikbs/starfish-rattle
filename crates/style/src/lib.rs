@@ -4,6 +4,7 @@
 
 mod cascade;
 mod computed;
+mod controls;
 mod effects;
 mod generate;
 mod hints;
@@ -19,7 +20,7 @@ use starfish_css::{Media, PseudoElement, Stylesheet};
 use starfish_dom::Document;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Decoration, Display,
+    AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Control, Decoration, Display,
     FlexDirection, FlexWrap, Float, FontSizeKind, FontWeight, GradientLine, GradientStop, JustifyContent, Length,
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
@@ -55,10 +56,12 @@ impl StyledTree {
 }
 
 /// Cascades every element against the UA sheet and `author_sheets`, in the given order. `media` is the
-/// viewport. Puts the boxes of `::before` and `::after` into `doc`, as elements of these names. Infallible.
+/// viewport. Puts the boxes of `::before` and `::after` into `doc`, as elements of these names, and those of what
+/// form controls show. Infallible.
 pub fn style_page(doc: &mut Document, author_sheets: &[Stylesheet], media: &Media) -> StyledTree {
     let (mut tree, made) = cascade_tree(doc, author_sheets, media, true);
     generate(doc, made, &mut tree.styles);
+    controls::make_controls(doc, &mut tree.styles);
     tree
 }
 

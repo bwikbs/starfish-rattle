@@ -1,12 +1,13 @@
 // Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Block layout: width, position, children, height.
 
-use starfish_style::{BoxSizing, Clear, ComputedStyle, Float, Length, StyledTree, TextAlign};
+use starfish_style::{BoxSizing, Clear, ComputedStyle, Control, Float, Length, StyledTree, TextAlign};
 
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, own_context, style_of, translate,
+    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, is_flex, own_context, style_of,
+    translate,
 };
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
@@ -174,6 +175,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         _ => limits.size.unwrap_or(limits.clamp(content.height)),
     };
     tree.get_mut(id).dimensions.content.height = height;
+    center_control(tree, id, pass, &mut content, cx);
     let top = d.border.top + d.padding.top;
     let from_border = |b: Option<f32>| b.map(|b| top + b);
     Laid {
@@ -181,6 +183,38 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         first: from_border(content.first),
         last: from_border(content.last),
     }
+}
+
+/// Move the content of a button or a field to the middle of its height. Not part of `layout_block`,
+/// whose stack frame counts once for each level of nesting.
+#[inline(never)]
+fn center_control<M: TextMeasurer>(
+    tree: &mut BoxTree,
+    id: BoxId,
+    pass: Pass,
+    content: &mut Content,
+    cx: &Cx<M>,
+) {
+    let control = control_of(tree, id, cx.styled);
+    if !matches!(control, Control::Button | Control::Field) || is_flex(tree, id, cx.styled) {
+        return;
+    }
+    let d = tree.get(id).dimensions;
+    let height = d.content.height;
+    let mut down = cut((height - content.height) / 2.0);
+    if control == Control::Button {
+        down = down.max(0.0);
+    }
+    if pass == Pass::Place && down != 0.0 {
+        align_content(tree, id, down);
+    }
+    // Without a line, the last baseline is the bottom of the content or of the border.
+    let bottom = match control {
+        Control::Field => height + d.padding.bottom + d.border.bottom,
+        _ => height,
+    };
+    content.first = content.first.map(|b| b + down);
+    content.last = Some(content.last.map_or(bottom, |b| b + down));
 }
 
 /// Set the `dimensions` of a box, except a height that its content decides, which is 0 so far.
@@ -229,7 +263,8 @@ impl BoxSize {
 }
 
 /// The size of the box `id`, except what its content decides. A table is no narrower than its
-/// columns, and with `width: auto` no wider than they like.
+/// columns, and with `width: auto` no wider than they like. So is a form control with `width: auto`,
+/// but for its `max-width`, and a <fieldset> is no narrower than its content.
 pub(crate) fn box_size<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
@@ -238,18 +273,38 @@ pub(crate) fn box_size<M: TextMeasurer>(
     cx: &Cx<M>,
 ) -> BoxSize {
     let mut size = style_size(tree, id, cb_width, given, cx);
-    if tree.get(id).part == Some(TablePart::Table) {
+    let is_table = tree.get(id).part == Some(TablePart::Table);
+    let is_auto = size.widths.size.is_none() && given.width.is_none();
+    // Whether it takes the width of its content, or at least the least one of that.
+    let (fits, holds) = match control_of(tree, id, cx.styled) {
+        Control::None => (is_table, is_table),
+        Control::Fieldset => (false, has_auto_min(tree, id, cx.styled)),
+        _ => (is_auto, false),
+    };
+    if fits || holds {
         let content = content_widths(tree, id, None, cx);
         let widths = &mut size.widths;
-        widths.min = widths.min.max(content.min);
-        widths.max = widths.max.min(content.max);
-        widths.size = widths.size.map(|w| w.max(content.min));
-        let given = given.width.map(|w| w.max(content.min));
+        let least = if holds {
+            content.min
+        } else {
+            content.min.min(widths.max)
+        };
+        widths.min = widths.min.max(least);
+        if fits {
+            widths.max = widths.max.min(content.max);
+        }
+        widths.size = widths.size.map(|w| w.max(widths.min));
+        let given = given.width.map(|w| w.max(least));
         let fill = (cb_width - outer_width(&size.d) + size.d.content.width).max(0.0);
         size.d.content.width = given.or(widths.size).unwrap_or(widths.clamp(fill));
-        size.fills = false;
+        size.fills &= !fits && size.d.content.width == fill;
     }
     size
+}
+
+fn has_auto_min(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let style = styled.get(tree.get(id).style.node());
+    style.is_some_and(|s| s.min_width == Length::Auto)
 }
 
 // Apart from what nests: a style takes a lot of stack.
@@ -458,9 +513,15 @@ fn layout_blocks<M: TextMeasurer>(
             translate(tree, child, 0.0, lower);
         }
         content.first = content.first.or(laid.first.map(|b| at + b));
-        let is_table = tree.get(child).part.is_some();
-        let last = if clips(tree, child, cx.styled) && !is_flex(tree, child, cx.styled) && !is_table
-        {
+        // Form controls but a <textarea> or a list keep theirs, as does the box of the text in a field.
+        let keeps = tree.get(child).part.is_some()
+            || is_flex(tree, child, cx.styled)
+            || !matches!(
+                control_of(tree, child, cx.styled),
+                Control::None | Control::Area
+            )
+            || control_of(tree, id, cx.styled) == Control::Field;
+        let last = if clips(tree, child, cx.styled) && !keeps {
             // As in Chrome: its bottom margin edge, whatever is in it. A table has none for this.
             Some(height + tree.get(child).dimensions.margin.bottom)
         } else {
@@ -472,6 +533,11 @@ fn layout_blocks<M: TextMeasurer>(
         } else {
             y = at + height;
             pending = laid.below;
+            if alone && control_of(tree, child, cx.styled) == Control::Legend {
+                // What is below it is in a box of its own.
+                y += pending.sum();
+                pending = Strut::default();
+            }
             (at_top, empty, parted) = (false, false, false);
         }
         if !at_top {

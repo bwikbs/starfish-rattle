@@ -212,6 +212,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "overflow-x" => pending.overflow[0] = from.overflow,
         "overflow-y" => pending.overflow[1] = from.overflow,
         "table-layout" => style.table_fixed = from.table_fixed,
+        "appearance" | "-webkit-appearance" => style.native = from.native,
         "border-collapse" => style.border_collapse = from.border_collapse,
         "border-spacing" => style.border_spacing = from.border_spacing,
         _ => return false,
@@ -414,6 +415,10 @@ pub(crate) fn apply_declaration(
         "list-style-type" => set(&mut style.list_style_type, list_style_type_of(comps)),
         "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
         "table-layout" => set(&mut style.table_fixed, one_of(comps, &[("auto", false), ("fixed", true)])),
+        // All other words look as `auto` does.
+        "appearance" | "-webkit-appearance" => {
+            set(&mut style.native, single(comps, |c| matches!(c, Component::Keyword(_)).then(|| !is_word(c, "none"))))
+        }
         "border-collapse" => {
             set(&mut style.border_collapse, one_of(comps, &[("separate", false), ("collapse", true)]))
         }

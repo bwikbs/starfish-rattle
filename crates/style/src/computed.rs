@@ -300,6 +300,23 @@ pub enum Overflow {
     Hidden,
 }
 
+/// What layout must know of a form control. Each has a formatting context of its own, and each but a `Fieldset` is no
+/// wider than its content where a block fills its container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    None,
+    /// Its content is in the middle of its height.
+    Button,
+    /// A field of one line, a <select> or a box to check. As `Button`, and with a width in percent it can be as narrow
+    /// as the box around it needs.
+    Field,
+    /// A <textarea> or a list. As `Field`, but the content is at the top.
+    Area,
+    Fieldset,
+    /// That of a `Fieldset`.
+    Legend,
+}
+
 /// `font-weight`, normalized to a numeric weight. `normal`→400, `bold`→700.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FontWeight(pub u16);
@@ -426,6 +443,10 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     pub overflow: Overflow,
     pub table_fixed: bool,
+    /// `appearance` is not `none`: a control can have the look of the system.
+    pub native: bool,
+    /// Only set in `style_page`.
+    pub control: Control,
 }
 
 const TRANSPARENT: Rgba = Rgba {
@@ -529,6 +550,8 @@ impl ComputedStyle {
             z_index: None,
             overflow: Overflow::Visible,
             table_fixed: false,
+            native: false,
+            control: Control::None,
         }
     }
 
@@ -643,6 +666,8 @@ mod tests {
             z_index: None,
             overflow: Overflow::Visible,
             table_fixed: false,
+            native: false,
+            control: Control::None,
         };
         assert_eq!(ComputedStyle::initial(), want);
     }
@@ -668,6 +693,8 @@ mod tests {
         parent.z_index = Some(1);
         parent.overflow = Overflow::Hidden;
         parent.table_fixed = true;
+        parent.native = true;
+        parent.control = Control::Button;
         assert_eq!(parent.inherit_from(), want);
     }
 

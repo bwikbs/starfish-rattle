@@ -311,6 +311,9 @@ fn values_of_one_word() {
     let bad = ["10", "10px 5px", "hanging", "auto", "10px hanging" /* Not supported. */];
     check("text-indent", "7px", |s| s.text_indent, &indents, &bad);
     check("table-layout", "auto", |s| s.table_fixed, &[("FIXED", true)], &["none", "fixed fixed"]);
+    let looks = [("button", true), ("textfield", true), ("AUTO", true)];
+    check("appearance", "none", |s| s.native, &looks, &["5px", "auto auto"]);
+    check("-webkit-appearance", "none", |s| s.native, &looks, &["5px", "auto auto"]);
     check("border-collapse", "collapse", |s| s.border_collapse, &[("separate", false)], &["none"]);
     check("border-spacing", "7px", |s| s.border_spacing, &[("0", [0.0; 2]), ("1em 2px", [20.0, 2.0])], &[
         "5%", "-1px", "4px -1px", "4", "1px 2px 3px", "4px, 8px", "auto",
@@ -468,7 +471,8 @@ const ALL: &[(&str, &str)] = &[
     ("visibility", "hidden"), ("white-space", "pre"), ("text-transform", "uppercase"), ("word-break", "break-all"),
     ("overflow-wrap", "anywhere"), ("word-wrap", "anywhere"), ("letter-spacing", "1px"), ("text-indent", "1px"),
     ("vertical-align", "top"), ("z-index", "1"), ("overflow", "hidden"), ("overflow-x", "hidden"),
-    ("overflow-y", "hidden"), ("table-layout", "fixed"), ("border-collapse", "collapse"), ("border-spacing", "1px 2px"),
+    ("overflow-y", "hidden"), ("table-layout", "fixed"), ("appearance", "auto"),
+    ("-webkit-appearance", "auto"), ("border-collapse", "collapse"), ("border-spacing", "1px 2px"),
 ];
 
 #[test]

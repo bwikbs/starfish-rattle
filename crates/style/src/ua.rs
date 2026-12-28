@@ -65,6 +65,33 @@ q::after { content: close-quote }
 a:link { color: #0000ee; text-decoration: underline }
 dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
 [hidden], dialog:not([open]) { display: none }
+input, button, select, textarea {
+  margin: 0; font: 13.3333px Arial; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: start;
+  color: black; appearance: auto }
+input  { padding: 1px 2px; border: 2px solid; border-color: #212121 #767676 #767676 #212121; background: white }
+button, input[type=submit i], input[type=reset i], input[type=button i] {
+  box-sizing: border-box; padding: 1px 6px; border: 2px solid; border-color: #a8a8a8 #545454 #545454 #a8a8a8;
+  background: #efefef; text-align: center }
+input[type=submit i], input[type=reset i], input[type=button i] { white-space: pre }
+input[type=search i], input[type=color i], input[type=checkbox i], input[type=radio i] { box-sizing: border-box }
+input[type=checkbox i], input[type=radio i], input[type=range i], input[type=file i], input[type=image i] {
+  padding: 0; border: 0; background: none }
+input[type=file i] { padding: 3px 0 }
+input[type=checkbox i] { margin: 3px 3px 3px 4px }
+input[type=radio i] { margin: 3px 3px 0 5px }
+input[type=range i] { margin: 2px; width: 129px; height: 16px }
+input[type=color i] { width: 50px; height: 27px; padding: 2px; border: 1px solid #767676; background: #efefef }
+input[type=hidden i] { display: none !important }
+select { box-sizing: border-box; border: 1px solid #767676; background: #efefef }
+select[multiple], select[size] { vertical-align: text-bottom; background: white }
+select[size="1"], select[size="0"] { vertical-align: baseline; background: #efefef }
+textarea { padding: 2px; border: 1px solid #767676; background: white; font-family: monospace; white-space: pre-wrap }
+input:disabled, textarea:disabled { color: #545454; border-color: rgba(118, 118, 118, .3) }
+button:disabled, select:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled,
+input[type=button i]:disabled { color: rgba(16, 16, 16, .3); border-color: rgba(118, 118, 118, .3);
+  background: rgba(239, 239, 239, .3) }
+fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c5c5c5 }
+legend { padding: 0 2px }
 th     { font-weight: bold; text-align: -internal-center }
 small, sub, sup { font-size: smaller }
 big    { font-size: larger }
