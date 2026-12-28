@@ -180,11 +180,16 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 숫자로 적은 `line-height`는 1/64px 다를 수 있다(45px의 1.3배): 숫자를 `f32`로 읽는다. Chrome은 `p = n * 100`을 `f64`로 셈해 `cut(nearest(font_size) * p / 100)`이다.
 - `<summary>`가 없는 `<details>`에 기본 제목이 없다. `tab-size`는 읽지 않고 언제나 8칸이다.
 - 사용자 영역(U+E000–F8FF)의 글자는 글꼴에 없으면 폭 0으로 그리지 않는다. 아이콘 글꼴을 쓰는 페이지(16쪽)에서 빈 네모보다 낫다.
-- `overflow: clip`은 `hidden`과 같다.
+- `overflow: clip`은 `hidden`과 같다. 그래서 그런 블록이 든 inline-block의 기준선도 블록의 아래 끝이다(Chrome은 `clip`이면 마지막 줄의 것).
 - 둥글게 자르는 상자가 9겹 이상이면 바깥 것은 네모로 자른다(가까운 8겹만 둥글다).
 - 256px보다 작은 글자는 그리기 예산에 넣지 않는다.
 - `overflow-wrap`이 낱말을 `-`나 `–` 바로 앞에서 자르면, Chrome은 다음 줄의 `-` 뒤에서 나누지 않는다(좁은 셀의 전화번호 `1234-5678`이 `1234`, `-567`, `8`). 여기서는 그 뒤에서도 나눈다.
-- 마지막 블록이 `overflow: hidden`인 인라인 블록의 기준선은 그 블록 안 마지막 줄의 것이다. Chrome은 그 블록의 아래 끝을 쓴다(`inline/align.rs`의 `atom_baseline`. VALIGN이 고칠 수 있다).
+- `vertical-align: top`이나 `bottom`인 상자가 줄의 나머지보다 높고, 그 안에 칠해졌거나 비었거나 `edge`나 원자 상자가 있는 인라인이 있으면, Chrome은 줄을 그것에도 맞춘다. 여기서는 CSS 2.1대로다.
+- `vertical-align: middle`의 x 높이는 DejaVu의 힌팅 값이다. 다른 글꼴과 52px 위에서는 0.5px까지 다르다.
+- 요소 너머로는 커닝하지 않는다: `<mark>greedily</mark>.`의 mark가 Chrome에서 2.28px 좁다(페이지 `article`이 `KERN`을 기다린다. 아직 없는 패키지다).
+- `<img align="top">`, `middle` 등은 듣지 않는다(`hints.rs`).
+- 블록이 쪼갠 인라인이 다음 줄에서 닫히면 그 줄의 높이에 들지 않는다.
+- 비었거나 float만 든 인라인은, 뒤의 낱말이 다음 줄이나 float 아래로 내려갈 때 Chrome과 다른 줄의 높이에 들 수 있다(`vertical-align`이나 `line-height`가 있으면 보인다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
 - `content`의 `counter()`, `counters()`와 그림(`url()`, 그라디언트)은 아무것도 보이지 않는다. 상자는 남는다.
 - 따옴표는 언제나 “ ” ‘ ’이다: `quotes`와 `lang`을 보지 않는다.
@@ -557,6 +562,8 @@ pub(super) struct Word {
     pub(super) x: f32, pub(super) width: f32,
     /// `width` 가운데 끝에 있는 보존된 공백. 줄 끝을 넘어도 된다. 공백뿐인 낱말은 `width` 이상이다(`hang_after`).
     pub(super) hang: f32,
+    /// 놓을 때 `inline`의 기준선이 줄의 기준선보다 얼마나 위인가.
+    pub(super) rise: f32,
 }
 // 탭의 폭은 `add_words`와 `inline_widths`가 정한다. 탭 자리는 줄의 시작이 아니라 **블록 내용의 왼쪽 끝**부터 센다: `line.left + x`에서
 // 다음 자리까지이고, 너무 가까우면(Chrome에서 0.9px 남았을 때) 그다음 자리다. 30px float 옆에서 탭 뒤의 글은 70.7이 아니라 40.7에 온다.
@@ -582,24 +589,20 @@ pub(super) enum What {
 }
 
 // ---- inline/align.rs ----
-/// 지금의 것(LINES):
 pub(super) struct Inline {
-    /// 바깥 상자들의 것도 들어 있다.
-    pub(super) above: f32, pub(super) below: f32,
+    /// 기준선에서 위와 아래로, 안에 든 것은 빼고.
+    above: f32, below: f32,
     pub(super) ascent: f32, pub(super) descent: f32,
     pub(super) space: f32, pub(super) offset: (f32, f32),
-}
-/// VALIGN이 바꿀 모양. 무엇에 맞추는가: 줄의 기준선, 또는 `vertical-align: top`이나 `bottom`인 인라인 상자(그 번호).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Anchor { Root, Top(usize), Bottom(usize) }
-pub(crate) struct Inline {
-    pub metrics: LineMetrics,
-    /// `anchor`의 기준선에서 위와 아래로. 바깥 상자들의 것도 들어 있다.
-    pub above: f32, pub below: f32,
-    pub space: f32, pub offset: (f32, f32),
-    pub anchor: Anchor,
-    /// 자기 기준선이 `anchor`의 기준선보다 얼마나 위인가. VALIGN 전에는 언제나 0.
-    pub rise: f32,
+    /// 바깥 상자의 번호. 컨테이너(0)는 자기 자신이다.
+    parent: usize,
+    /// 안의 `top`과 `bottom`이 맞출 곳: 자기부터 바깥으로 가장 가까운, 그 두 값을 가진 상자나 컨테이너.
+    group: usize,
+    align: Align,
+    /// 채우는 중인 줄에서 안에 든 것과 함께 차지하는 자리. 줄을 채우는 동안 커지기만 한다.
+    room: Room,
+    /// 놓는 중인 줄의 기준선보다 자기 기준선이 얼마나 위인가.
+    pub(super) rise: f32,
 }
 
 // ---- table.rs ----
@@ -634,7 +637,7 @@ pub(crate) fn collapse_borders<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>);
 20. **낱말을 쪼갤 때 다시 재지 않는다.** 나눌 수 있는 자리마다의 폭은 낱말 전체를 한 번 잰 `char_widths`의 합이다. 줄마다 남은 글을 다시 재면 글자 수의 제곱이다.
 21. **나누지 않은 자리는 보이지 않는다.** 공백 없이 이어지고 같은 줄에 놓인, 같은 글자 노드의 조각들은 놓을 때 `TextRun` 하나로 합치고 폭도 합친 글로 한 번 잰다. 탭은 합치지 않는다(폭을 잃는다). 그러지 않으면 `starfish-rs`, `inline-blocks`, `top-right`가 두 줄이 되어 M1·M2의 벡터 넷(`demo`, `e2m1`, `e2m2`, `e2m5`)이 깨지고, `-` 너머의 커닝을 잃는다(측정: 16px 굵은 글자의 `x-Y`가 26.2px, 나누면 28.5px).
 22. **글이 없는 인라인도 좌우의 `edge`가 0이 아니면 줄을 만든다**(Chrome: `padding: 5px`나 `margin-left: 5px`인 빈 `<span>`은 한 줄, 위아래 테두리뿐이면 0). `takes_a_line`도 그렇게 답한다.
-23. **원자 상자도 자기 `Inline`을 하나 갖는다.** 이미지와 inline-block의 `vertical-align: top`·`bottom`이 `Anchor`로 가리킬 번호가 그것이다.
+23. **원자 상자는 `Inline`이 없다.** 이미지와 inline-block의 `vertical-align: top`·`bottom`은 감싼 인라인의 `group`에 맞춘다. 놓을 높이는 `Word::rise`에 있다.
 24. **`CenterBlocks`·`RightBlocks`는 놓는 쪽이 듣는다.** 블록 반복이 자식의 가로 마진을 나눌 때(`share_margins`) 부모의 `text_align`이 그 둘이면, `auto` 마진이 없는 자식의 남는 폭을 왼쪽 마진에 절반이나 전부 준다. 폭이 auto라 가득 찬 블록은 옮길 것이 없고, 안쪽 블록은 상속으로 듣는다(측정). `<table align=center>`는 양쪽 auto 마진이다.
 25. **1/64px.** `sizes::resolve`(와 그것을 쓰는 함수들)가 돌려주는 px와 `used_line_height`는 0 쪽으로 자른 1/64의 정수배다(`sizes::cut`). 백분율은 **곱하고 나서 나눈다**: `cut(basis * p / 100.0)`. `p / 100.0`을 먼저 하면 225의 13 %가 29.25가 아니라 그 바로 아래가 되어 1/64px이 더 잘린다(Chrome과 다르던 303가지가 모두 이것이다, 리뷰의 측정). `Calc`는 `%` 몫과 px의 합을 한 번만 자른다. 새로 길이를 푸는 곳(표의 열, `calc()`, `vertical-align`, `text-indent`)은 `resolve`를 지나게 한다. **Chrome이 자르는 방향은 하나가 아니다**(CUT의 측정): 스타일의 길이, 백분율, `line-height`의 배수(가장 가까운 1/64px로 맞춘 글자 크기에 곱한다), 남은 자리의 절반, 이미지의 다른 변은 0 쪽으로; `line-height`의 길이와 백분율, flex에서 더해 가는 자리는 가장 가까운 1/64로; 줄에 놓인 글마다의 폭은 위로. 글자 크기는 1/100px로 자르고(어센트와 디센트), 폭을 잴 때만 그것을 다시 1/64px로 자른다.
 
@@ -783,9 +786,9 @@ pub(crate) fn collapse_borders<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>);
 **VALIGN** (약 450줄) — 세로 맞춤
 - 소유: `crates/layout/src/{inline.rs,inline/align.rs,inline/place.rs}`, `crates/layout/tests/valign.rs`
 - 의존: BREAK(`inline.rs`), INLINEBOX
-- 내용: 약속 23, `Anchor`와 `rise`(오늘 `inline.rs:3519-3782`의 식). `top`·`bottom`은 다른 것이 정한 줄 높이에 맞춘 뒤 줄을 늘린다
+- 내용: 약속 23, `group`과 `rise`(오늘 `inline.rs:3519-3782`의 식). `top`·`bottom`은 다른 것이 정한 줄 높이에 맞춘 뒤 줄을 늘린다
 - 테스트: `sup_raised_and_sub_lowered`, `img_vertical_align_middle_centered_on_x_height`, `vertical_align_top_and_bottom_align_to_line_box`, `raised_box_makes_line_taller`, `nested_inline_ancestor_shifts_accumulate`, `text_top_and_text_bottom`, `percentage_vertical_align_and_following_line_shift`, `inline_decoration_moves_with_vertical_align`
-- 확인: `G valign`(레퍼런스가 Chrome과 1~3px 다르다. Chrome을 따른다). Chrome의 `ex`는 정수 px로 반올림된다(14px에서 7.66이 아니라 8, TOOL2의 측정). `middle`도 그 값을 쓰는지 재고 시작한다
+- 확인: `G valign`(레퍼런스가 Chrome과 1~3px 다르다. Chrome을 따른다). Chrome의 `ex`는 정수 px로 반올림된다(14px에서 7.66이 아니라 8, TOOL2의 측정). `middle`도 정수로 맞춘 x 높이를 쓴다(기울임과 8px 미만은 빼고)
 
 **COLLAPSE** (약 450줄) — 붙은 테두리
 - 소유: `crates/layout/src/{table.rs,table/collapse.rs}`, `crates/layout/tests/table.rs`, `crates/paint/src/effects.rs`

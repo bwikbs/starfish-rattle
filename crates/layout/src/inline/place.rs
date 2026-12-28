@@ -18,7 +18,7 @@ use crate::sizes::{edges, nearest};
 
 /// The most `InlineBox`es of a page, as each line can have one for each element around it.
 // shortcut: with more, those that come later are not painted; raise it if a page needs it.
-const MAX_FRAGMENTS: usize = 500_000;
+pub(super) const MAX_FRAGMENTS: usize = 500_000;
 
 /// An inline box that is painted, on the line that is being placed.
 struct Fragment {
@@ -51,6 +51,9 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
                 line_box.children.push(id);
             }
             let start = line_box.dimensions.content.x + line.shift(align);
+            for (i, rise) in &line.rises {
+                self.inlines.all[*i].rise = *rise;
+            }
             for f in &mut open {
                 f.id = self.open_fragment(f.inline, start, false, &line);
                 line_box.children.extend(f.id);
@@ -75,6 +78,9 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
             }
             for f in &open {
                 self.close_fragment(f, start + line.pen.end(), false);
+            }
+            for (i, _) in &line.rises {
+                self.inlines.all[*i].rise = 0.0;
             }
             children.push(self.tree.push(line_box));
         }
@@ -200,7 +206,10 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         }
         d.content = Rect {
             x: x + inline.offset.0 + d.margin.left + d.border.left + d.padding.left,
-            y: self.cb.content.y + line.top + (line.above - inline.ascent) + inline.offset.1,
+            y: self.cb.content.y
+                + line.top
+                + (line.above - inline.rise - inline.ascent)
+                + inline.offset.1,
             width: 0.0,
             height: inline.ascent + inline.descent,
         };
@@ -317,7 +326,7 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
                 run.text = Some(text);
                 run.dimensions.content = Rect {
                     x,
-                    y: baseline + (line.above - inline.ascent) + inline.offset.1,
+                    y: baseline + (line.above - word.rise - inline.ascent) + inline.offset.1,
                     width: word.width,
                     height: inline.ascent + inline.descent,
                 };

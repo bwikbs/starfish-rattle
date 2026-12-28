@@ -6,7 +6,7 @@ use starfish_style::{BoxSizing, Clear, ComputedStyle, Float, Length, StyledTree,
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxTree, Level, TablePart, is_flex, own_context, style_of, translate,
+    BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, own_context, style_of, translate,
 };
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
@@ -458,7 +458,15 @@ fn layout_blocks<M: TextMeasurer>(
             translate(tree, child, 0.0, lower);
         }
         content.first = content.first.or(laid.first.map(|b| at + b));
-        content.last = laid.last.map(|b| at + b).or(content.last);
+        let is_table = tree.get(child).part.is_some();
+        let last = if clips(tree, child, cx.styled) && !is_flex(tree, child, cx.styled) && !is_table
+        {
+            // As in Chrome: its bottom margin edge, whatever is in it. A table has none for this.
+            Some(height + tree.get(child).dimensions.margin.bottom)
+        } else {
+            laid.last
+        };
+        content.last = last.map(|b| at + b).or(content.last);
         if lead.through && height == 0.0 {
             pending = pending.join(lead.all);
         } else {
