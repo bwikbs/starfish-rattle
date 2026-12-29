@@ -11,10 +11,12 @@ const UA_CSS: &str = r#"
 html, body, div, p, section, article, header, footer, nav, main, aside,
 h1, h2, h3, h4, h5, h6, hgroup, ul, ol, menu, dir, li, dl, dt, dd, blockquote,
 pre, listing, plaintext, xmp, figure, figcaption, address, hr, form,
-fieldset, legend, center, details, summary, search, dialog { display: block }
+fieldset, legend, center, details, search, dialog { display: block }
 
 span, a, b, i, em, strong, small, code, label, abbr, cite, q, sub, sup,
 u, s, mark, br { display: inline }
+
+summary { display: list-item; list-style-type: disclosure-closed }
 
 table  { display: table }
 caption { display: table-caption; text-align: -webkit-center }

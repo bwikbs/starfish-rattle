@@ -137,6 +137,8 @@ pub enum ListStyleType {
     Circle,
     Square,
     Decimal,
+    /// The triangle of a `<summary>`.
+    Disclosure,
     None,
 }
 
@@ -351,6 +353,8 @@ pub enum LineHeight {
 pub struct ComputedStyle {
     // box generation
     pub display: Display,
+    /// Whether `display` is `list-item`, which is a block here. Only the UA sheet can say it, for `<summary>`.
+    pub list_item: bool,
 
     // box dimensions
     pub box_sizing: BoxSizing,
@@ -496,6 +500,7 @@ impl ComputedStyle {
     pub fn initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
+            list_item: false,
             box_sizing: BoxSizing::ContentBox,
             width: Length::Auto,
             height: Length::Auto,
@@ -613,6 +618,7 @@ mod tests {
         let zero = Length::Px(0.0);
         let want = ComputedStyle {
             display: Display::Inline,
+            list_item: false,
             box_sizing: BoxSizing::ContentBox,
             width: Length::Auto,
             height: Length::Auto,

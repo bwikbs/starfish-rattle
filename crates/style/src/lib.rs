@@ -32,7 +32,7 @@ pub use starfish_dom::NodeId;
 pub use vars::CustomProps;
 
 use cascade::{Origin, OwnDecls, cascade, place_rules};
-use generate::{Contents, Generated, Item, Texts, generate, has_content};
+use generate::{Contents, Generated, Item, Texts, generate, has_content, triangle};
 use matching::{Matcher, Subject};
 use properties::FontFamilies;
 use values::Units;
@@ -92,7 +92,8 @@ fn make(made: &mut Vec<Generated>, texts: &mut Texts, doc: &Document, open: &Ope
         && has_content(doc, open.node)
         && let Some(text) = texts.text(items, doc, open.node)
     {
-        made.push(Generated { of: open.node, first, text, style: Rc::clone(style) });
+        let name = if first { "::before" } else { "::after" };
+        made.push(Generated { of: open.node, name, text, style: Rc::clone(style) });
     }
 }
 
@@ -231,6 +232,8 @@ fn cascade_tree(
             let hidden = style.display == Display::None || path.last().is_some_and(|open| open.hidden);
             let open = Open { node, subject, before, after, hidden };
             make(&mut made, &mut texts, doc, &open, true);
+            // After that one, to be put before it.
+            made.extend(triangle(doc, node, &style).filter(|_| !hidden));
             path.push(open);
             tree.styles[node.index()] = Some(style);
         }
@@ -1406,8 +1409,8 @@ mod tests {
             let doc = parse(&format!("<!DOCTYPE html>{html}"));
             let tree = |share: bool| cascade_tree(&doc, &[parse_stylesheet(&css)], &Media::default(), share);
             let ((with, made), (without, alone)) = (tree(true), tree(false));
-            let parts = |made: &[Generated]| -> Vec<(NodeId, bool, String, ComputedStyle)> {
-                made.iter().map(|g| (g.of, g.first, g.text.clone(), (*g.style).clone())).collect()
+            let parts = |made: &[Generated]| -> Vec<(NodeId, &'static str, String, ComputedStyle)> {
+                made.iter().map(|g| (g.of, g.name, g.text.clone(), (*g.style).clone())).collect()
             };
             assert_eq!(parts(&made), parts(&alone), "{html} {css}");
             boxes += made.iter().filter(|g| Rc::strong_count(&g.style) > 1).count();

@@ -1,16 +1,16 @@
 //! Generated content: what `content` puts before and after the children of an element.
 //!
 //! Each box is an element of its own in the document, `::before` or `::after`, with its text in it, so that layout
-//! and paint need not know of it. The HTML parser never makes such names.
+//! and paint need not know of it. The HTML parser never makes such names. The triangle of a `<summary>` is a `::marker`.
 
 use std::rc::Rc;
 
 use starfish_css::tokenizer::{Token, Tokenizer};
-use starfish_css::{Component, Declaration, Specificity, parse_components};
+use starfish_css::{Component, Declaration, Rgba, Specificity, parse_components};
 use starfish_dom::{Document, NodeId};
 
 use crate::cascade::PlacedRule;
-use crate::computed::ComputedStyle;
+use crate::computed::{BorderStyle, ComputedStyle, Display, Length, ListStyleType};
 use crate::vars::{CustomProps, VarCache};
 
 /// The most bytes of the text of one box. What is longer is cut.
@@ -281,25 +281,63 @@ pub(crate) fn has_content(doc: &Document, element: NodeId) -> bool {
     }
 }
 
-/// A text to be put into the element `of`, as its first child or its last, in a box of its own.
+/// A text to be put into the element `of`, in a box of its own: its last child if that is an `::after`, else its first.
 pub(crate) struct Generated {
     pub of: NodeId,
-    pub first: bool,
+    pub name: &'static str,
     pub text: String,
     pub style: Rc<ComputedStyle>,
 }
 
+/// The triangle of the first `<summary>` of a `<details>`: a box in its text, with borders of which only one is seen.
+// shortcut: its edges have steps, and are smooth in Chrome; upgrade with a `PaintCmd` for it. `list-style-position`,
+// `::marker` and other types of a <summary> are ignored; those need the markers of layout inside of a line.
+pub(crate) fn triangle(doc: &Document, summary: NodeId, style: &ComputedStyle) -> Option<Generated> {
+    if !style.list_item || style.list_style_type != ListStyleType::Disclosure {
+        return None;
+    }
+    let details = doc.parent(summary).filter(|p| doc.tag_name(*p) == Some("details"))?;
+    let mut before = doc.prev_sibling(summary);
+    while let Some(node) = before {
+        if doc.tag_name(node) == Some("summary") {
+            return None;
+        }
+        before = doc.prev_sibling(node);
+    }
+    // The box is .66em wide and .4em before the text, and the triangle has equal sides.
+    let em = |of: f32| (of * style.font_size * 64.0).trunc() / 64.0;
+    let (half, height) = ((0.33 * style.font_size).round(), (0.5715 * style.font_size).round());
+    let mut s = style.inherit_from();
+    s.display = Display::InlineBlock;
+    s.decorations = None;
+    s.border_style = [BorderStyle::Solid; 4];
+    s.border_color = [Rgba { a: 0, ..s.color }; 4];
+    let width;
+    if doc.get_attribute(details, "open").is_some() {
+        (s.border_left_width, s.border_right_width, s.border_top_width) = (half, half, height);
+        s.border_color[0] = s.color;
+        s.margin_bottom = Length::Px((0.045 * style.font_size).round());
+        width = 2.0 * half;
+    } else {
+        (s.border_top_width, s.border_bottom_width, s.border_left_width) = (half, half, height);
+        s.border_color[3] = s.color;
+        width = height;
+    }
+    s.margin_right = Length::Px(em(0.66) + em(0.4) - width);
+    Some(Generated { of: summary, name: "::marker", text: String::new(), style: Rc::new(s) })
+}
+
 /// Puts the boxes into the document, and their styles into `styles`. The nodes get the numbers after all others.
 pub(crate) fn generate(doc: &mut Document, made: Vec<Generated>, styles: &mut Vec<Option<Rc<ComputedStyle>>>) {
-    for Generated { of, first, text, style } in made {
-        let element = doc.create_element(if first { "::before" } else { "::after" });
+    for Generated { of, name, text, style } in made {
+        let element = doc.create_element(name);
         styles.push(Some(style));
         if !text.is_empty() {
             let text = doc.create_text(&text);
             doc.append_child(element, text);
             styles.push(None);
         }
-        let before = doc.first_child(of).filter(|_| first);
+        let before = doc.first_child(of).filter(|_| name != "::after");
         doc.insert_before(of, element, before);
     }
 }

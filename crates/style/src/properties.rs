@@ -135,7 +135,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
                 copy(style, from, name, is_parent, pending);
             }
         }
-        "display" => style.display = from.display,
+        "display" => (style.display, style.list_item) = (from.display, from.list_item),
         "box-sizing" => style.box_sizing = from.box_sizing,
         "width" => style.width = from.width,
         "height" => style.height = from.height,
@@ -334,7 +334,13 @@ pub(crate) fn apply_declaration(
         return apply_border(style, comps, sides, part, units, pending);
     }
     match physical(&decl.name) {
-        "display" => set(&mut style.display, display_of(comps)),
+        "display" => {
+            // shortcut: that of a page is not valid; needs the markers of all elements in layout.
+            let item = units.is_ua && single(comps, |c| is_word(c, "list-item").then_some(())).is_some();
+            let valid = set(&mut style.display, if item { Some(Display::Block) } else { display_of(comps) });
+            style.list_item = if valid { item } else { style.list_item };
+            valid
+        }
         "box-sizing" => set(
             &mut style.box_sizing,
             one_of(comps, &[("content-box", BoxSizing::ContentBox), ("border-box", BoxSizing::BorderBox)]),
@@ -1019,6 +1025,7 @@ fn list_style_type_of(comps: &[Component]) -> Option<ListStyleType> {
         ("circle", ListStyleType::Circle),
         ("square", ListStyleType::Square),
         ("decimal", ListStyleType::Decimal),
+        ("disclosure-closed", ListStyleType::Disclosure),
         ("none", ListStyleType::None),
     ])
 }

@@ -6,3 +6,4 @@ base tests/fixtures/m3/base.html 400 chrome
 enc1252 tests/fixtures/m3/enc1252.html 400 chrome
 enc16 tests/fixtures/m3/enc16.html 400 chrome
 enclate tests/fixtures/m3/enclate.html 400 chrome
+after tests/fixtures/m3/after.html 400 chrome --max-diff-pixels 58

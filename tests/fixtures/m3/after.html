@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+body{margin:8px;font:14px/20px "DejaVu Sans";color:transparent;background:#eef}
+p,summary,details{background:#ccc}
+p,details{margin:0 0 4px}
+b,i{background:#6c6}
+.black{color:#000}
+.black span{color:transparent}
+</style>
+<!-- 5: the triangle of a <summary>, and the room for it -->
+<details><summary><b>closed</b></summary>not seen</details>
+<details open><summary>
+  <b>open, after a space</b></summary><i>seen</i></details>
+<details><summary class="black" style="font-size:16px"><span>closed</span></summary></details>
+<details open><summary class="black" style="font-size:16px"><span>open</span></summary></details>
+<details open><summary><b>first</b></summary><summary><b>second</b></summary></details>
+<details><summary style="font-size:26px;line-height:30px"><b>larger</b></summary></details>
+<details><summary style="text-align:center"><b>in the middle</b></summary></details>
+<details><summary><p style="margin:0"><b>a block</b></p></summary></details>
+<style>.before::before{content:'';padding-left:9px;background:#c66}</style>
+<details><summary class="before"><b>before</b></summary></details>
+<details><summary style="list-style:none"><b>list-style: none</b></summary></details>
+<details><summary style="list-style-type:none"><b>list-style-type: none</b></summary></details>
+<details><summary style="display:block"><b>display: block</b></summary></details>
+<details><summary style="display:flex"><b>display: flex</b></summary></details>
+<summary><b>not in a details</b></summary>
+<!-- 6: env() -->
+<style>.env p{padding-left:30px}</style>
+<div class="env">
+<p style="padding-left:env(safe-area-inset-left, 60px)"><b>one that is known</b>
+<p style="padding-left:env(none, 60px)"><b>a fallback</b>
+<p style="padding-left:calc(20px + env(none, 60px))"><b>in a calc()</b>
+<p style="padding-left:env(none)"><b>invalid when computed</b>
+<p style="padding-left:env()"><b>invalid when read</b>
+<p style="--a:env(none, 90px);padding-left:var(--a)"><b>in a variable</b>
+</div>
+<!-- 7: text-wrap -->
+<style>.wrap p{width:120px}</style>
+<div class="wrap">
+<p style="text-wrap:nowrap"><b>one line that does not wrap</b>
+<p style="text-wrap-mode:nowrap"><b>one line that does not wrap</b>
+<p style="white-space:nowrap;text-wrap:wrap"><b>lines that wrap again</b>
+<p style="text-wrap:nowrap;white-space:normal"><b>lines that wrap again</b>
+<p style="white-space:pre;text-wrap:wrap"><b>spaces   that stay, and wrap</b>
+<p style="white-space:pre-line;text-wrap:nowrap"><b>newlines   that
+stay and no other break</b>
+<p style="text-wrap:nowrap;text-wrap:stable"><b>lines that wrap again</b>
+</div>
+<!-- 8: a flex container with a content of less than nothing -->
+<div style="display:flex"><div style="display:flex;padding-left:20px;background:#c66"><i style="margin:0 -4px"></i></div><b>word</b></div>

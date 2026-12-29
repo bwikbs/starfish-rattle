@@ -370,3 +370,38 @@ fn many_controls_and_large_numbers() {
         assert!(p.one(tag).iter().all(|v| v.is_finite()), "{tag}");
     }
 }
+
+/// Where the text of a <summary> is in Chrome, which has a triangle before some.
+#[test]
+fn a_summary_has_room_for_its_triangle() {
+    let details = |style: &str, html: &str| {
+        format!("<div style='font-size:16px'><details style='{style}'>{html}</details></div>")
+    };
+    let own = |style: &str| details("", &format!("<summary style='{style}'>Title</summary>x"));
+    for (html, x) in [
+        (own(""), 16.9375),
+        ("<details open style='font-size:16px'><summary>Title</summary>x</details>".to_string(), 16.9375),
+        (details("", "<summary>\n Title</summary>"), 16.9375),
+        (details("font-size:13px", "<summary>Title</summary>"), 13.765625),
+        (details("font-size:20px", "<summary>Title</summary>"), 21.1875),
+        (details("font-size:33px", "<summary>Title</summary>"), 34.953125),
+        (own("text-indent:20px"), 36.9375),
+        (own("float:left"), 16.9375),
+        (own("display:block"), 0.0),
+        (own("display:flex"), 0.0),
+        (own("list-style:none"), 0.0),
+        (own("list-style-type:none"), 0.0),
+        (own("list-style:outside"), 0.0),
+        (details("", "<summary><p>Title</p></summary>"), 0.0),
+        (details("width:20px", "<summary>Title</summary>"), 0.0),
+        ("<summary>Title</summary>".to_string(), 0.0),
+        ("<details open><summary>a</summary><summary>Title</summary></details>".to_string(), 0.0),
+        ("<details open><div><summary>Title</summary></div></details>".to_string(), 0.0),
+    ] {
+        assert_eq!(page(&html).word("Title")[0], x, "{html}");
+    }
+    // It makes no line higher, and the open one is wider than high.
+    let all = page("<details><summary>a</summary></details><details open><summary>b</summary></details>");
+    assert_eq!(all.all("summary").iter().map(|b| b[3]).collect::<Vec<f32>>(), [16.0, 16.0]);
+    assert_eq!(all.all("::marker"), [[0.0, 3.0, 8.0, 10.0], [0.0, 20.0, 10.0, 8.0]]);
+}
