@@ -28,10 +28,9 @@ chrome() {
 # page_height HTML WIDTH: how high the page is in Chrome. A window has a least size, and a frame has none.
 page_height() {
   python3 - "$@" "$out/frame.html" << 'EOF'
-import html, pathlib, sys
+import pathlib, sys
 page, width, frame = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
-text = page.read_text().replace(">", f'><base href="{page.as_uri()}">', 1)
-pathlib.Path(frame).write_text(f"""<iframe style="width:{width}px;height:1px;border:0" srcdoc="{html.escape(text)}"></iframe>
+pathlib.Path(frame).write_text(f"""<iframe style="width:{width}px;height:1px;border:0" src="{page.as_uri()}"></iframe>
 <script>onload = () => document.title = "height " + frames[0].document.documentElement.scrollHeight</script>""")
 EOF
   chrome --dump-dom "file://$out/frame.html" | sed -n 's/.*<title>height \([0-9]*\)<.*/\1/p'

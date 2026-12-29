@@ -36,7 +36,8 @@ if not pages:
     pages = [ROOT / line[1] for line in lines]
 known, failed = letters(FONT), False
 for page in pages:
-    text = html.unescape(pathlib.Path(page).read_text(encoding="utf-8"))
+    # Those that are not UTF-8 have such letters only in attributes and selectors.
+    text = html.unescape(pathlib.Path(page).read_text(encoding="utf-8", errors="replace"))
     text = re.sub(r"\\([0-9a-fA-F]{1,6})", lambda m: chr(int(m[1], 16)), text)
     # Line breaks and tabs are no letters.
     missing = {c for c in text if ord(c) >= 32 and ord(c) not in known}
