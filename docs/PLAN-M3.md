@@ -560,9 +560,18 @@ HTTP에서 더해진 것: `Loader::error_status()`(CLI가 stderr에 적을 문�
 
 **새로 찾은 넷.** Chrome으로 재고 `tests/fixtures/m3/after.html`에 모았다. 이 페이지에서 Chrome과 다른 것은 세모 둘의 가장자리 58픽셀뿐이다.
 
-- `<summary>`: 닫힌 것과 열린 것의 세모와 그 자리(글자 크기의 1.06배). `<details>`의 첫 `<summary>`에만 있고, `list-style: none`과 `display: block`이 없앤다. 테두리로 그려서 Chrome보다 가장자리가 거칠다.
+- `<summary>`: 닫힌 것과 열린 것의 세모와 그 자리(글자 크기의 1.06배). `<details>`의 첫 `<summary>`에만 있고, `list-style: none`, `display: block`, `list-style-position: outside`, 그리고 글이 없는 `content`(`''`, `none`)를 가진 `summary::marker`가 없앤다. `::marker`의 `display`와 `::-webkit-details-marker`는 Chrome 159도 보지 않는다(측정). 테두리로 그려서 Chrome보다 가장자리가 거칠다. `<details>` 10만 개는 1.28초, 270 MB에서 1.59초, 389 MB가 되었다(리뷰의 측정): 세모마다 상자가 하나 는다.
 - `env()`: `safe-area-*`와 `keyboard-inset-*`는 0px, `preferred-text-scale`은 1이다(데스크톱의 Chrome). 나머지는 대신할 값을 쓰고, 그것이 없으면 계산할 때 무효다.
 - `text-wrap`과 `text-wrap-mode`는 `white-space`의 반쪽이고 나중 것이 이긴다. `balance`, `pretty`, `stable`은 `wrap`과 같다.
 - 내용의 폭이 음수인 flex 컨테이너의 폭은 0이다.
 
-**남긴 것.** `<summary>`의 다른 `list-style-type`(Chrome은 `disc`도 그린다)과 `list-style-position: outside`, `summary::marker`, 페이지가 적은 `display: list-item`, `text-wrap-style`과 `white-space-collapse`. 새로 본 것: `<details>` 안 마지막 것의 아래 여백이 Chrome에서는 안에 남고 우리는 밖으로 나간다.
+**남긴 것.**
+
+- `<summary>`의 다른 마커: `list-style: inside`의 `disc`는 Chrome에서 글을 22px 밀고, 우리에게는 없다.
+- `outside`일 때 Chrome이 상자의 왼쪽 밖에 그리는 세모나 점. `<details>`의 왼쪽에 자리가 있으면 보인다.
+- `summary::marker`의 글(`content: 'a'`): Chrome은 그 글을 보이고, 우리는 아무것도 보이지 않는다. 색과 글꼴 같은 다른 속성은 걸리지 않는다. `var()`로 온 `none`은 세모를 없애지 못한다.
+- `disclosure-open`이라는 낱말과, 닫힌 것의 세모를 열린 `<details>`에 쓰는 것. 세모의 방향은 `open`만 정한다.
+- 페이지가 적은 `display: list-item`, `text-wrap-style`과 `white-space-collapse`.
+- `env(x 1e0, 9px)`와 `env(x 1.0, 9px)`는 Chrome에서 무효이고 우리에게는 9px이다. 토크나이저가 정수를 구별하지 않는다.
+
+새로 본 것: `<details>` 안 마지막 것의 아래 여백이 Chrome에서는 안에 남고 우리는 밖으로 나간다.
