@@ -797,7 +797,7 @@ pub(crate) struct Measured {
 }
 
 /// All that decides the result. `cb_width` and `cb_height` are the content size of the containing
-/// block, the flex container: percentages of padding are of the width. `MeasureContent` does not
+/// block, the flex container or the table: percentages of padding are of the width. `MeasureContent` does not
 /// look at the height, so its `cb_height` is `None`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MeasureKey {
@@ -809,7 +809,7 @@ pub(crate) struct MeasureKey {
 
 /// Lay out the box `id` at the content width `key.width` for its `Measured` alone, or take what
 /// `Memo::measured` has for the same `key`. `key.pass` is `Measure` (with its own height and
-/// limits) or `MeasureContent` (without). Only flex calls it, before it places the box.
+/// limits) or `MeasureContent` (without). Only flex and tables call it, before they place the box.
 pub(crate) fn measure<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,

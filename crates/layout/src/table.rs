@@ -17,7 +17,7 @@ use starfish_style::{BoxSizing, Length, VerticalAlign};
 
 use crate::Cx;
 use crate::absolute::{move_relative, relative_offset};
-use crate::block::{Content, Given, Pass, align_content, layout_block};
+use crate::block::{Content, Given, MeasureKey, Pass, align_content, layout_block, measure};
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Line, TablePart, style_of};
 use crate::dimensions::{Dimensions, Rect};
 use crate::float::FloatContext;
@@ -281,22 +281,22 @@ impl Layout {
     }
 
     /// Lay out each cell at its width for its height and baseline. Percentages of its height are
-    /// `auto` here, but for those of images.
+    /// `auto` here, but for those of images. A cell keeps what is found, as each table around it asks for
+    /// that and places it after.
     fn measure<M: TextMeasurer>(&mut self, tree: &mut BoxTree, grid: &Grid, cx: &Cx<M>) {
-        let mut cb = Dimensions::default();
-        cb.content.width = self.width;
         for c in &grid.cells {
             let (mut slot, own, for_images) = slot_of(tree, c.id, self.width, cx);
-            let given = Given {
+            let key = MeasureKey {
                 pass: Pass::Measure,
-                width: Some((self.width_of(c) - slot.around[0]).max(0.0)),
-                ..Given::default()
+                width: (self.width_of(c) - slot.around[0]).max(0.0),
+                cb_width: self.width,
+                cb_height: None,
             };
             if own.is_some() {
                 tell_images(tree, c.id, for_images);
             }
-            let laid = layout_block(tree, c.id, cb, given, &mut FloatContext::default(), cx);
-            let height = tree.get(c.id).dimensions.content.height;
+            let laid = measure(tree, c.id, key, cx);
+            let height = laid.height;
             let [_, above, below] = slot.around;
             slot.height = above + height.max(own.unwrap_or(0.0)) + below;
             slot.above = laid.first.unwrap_or(above + height);
