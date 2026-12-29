@@ -378,7 +378,8 @@ mod tests {
             let toks = &toks[..toks.len() - 1];
             let read = least_time(|| assert_eq!(component_len(toks).0, toks.len()));
             let judged = least_time(|| assert!(!tokens_match(toks, &Media::default())));
-            assert!(judged < 8 * read, "{judged:?}, and {read:?} to read it");
+            // It was 64 times, and is 3. On a busy computer it was seen at 10.
+            assert!(judged < 24 * read, "{judged:?}, and {read:?} to read it");
         }
     }
 
