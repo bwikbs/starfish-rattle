@@ -230,7 +230,7 @@ fn font_size(value: &str) -> Option<&'static str> {
 
 /// HTML, "rules for parsing a legacy color value", as `#rrggbb`. What is no color is read as one anyway,
 /// so only an empty value and `transparent` give none.
-fn legacy_color(value: &str) -> Option<String> {
+pub(crate) fn legacy_color(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
     }

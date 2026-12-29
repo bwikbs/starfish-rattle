@@ -551,3 +551,44 @@ fn font_size_keywords() {
         }
     }
 }
+
+/// The color of the element `a`, as Chrome 159 computes it, and the page.
+const LINKS: &str = r##"
+rgb(0, 0, 238) | <a id=a href=x>
+rgb(255, 0, 0) | <body link=#ff0000 vlink=lime alink=blue text=#123456><a id=a href=x>
+rgb(15, 0, 0) | <body link=f00><a id=a href=x>
+rgb(192, 0, 0) | <body link=chucknorris><a id=a href=x>
+rgb(255, 0, 0) | <body link=' Red '><a id=a href=x>
+rgb(0, 0, 238) | <body link=''><a id=a href=x>
+rgb(0, 0, 238) | <body link=transparent><a id=a href=x>
+rgb(0, 0, 255) | <body link=red text=blue><a id=a>
+rgb(255, 0, 0) | <body link=red text=blue><a href=x><b id=a>
+rgb(255, 0, 0) | <body link=red text=blue><font color=lime><a id=a href=x>
+rgb(0, 128, 0) | <style>a{color:green}</style><body link=red><a id=a href=x>
+rgb(0, 128, 0) | <style>:where(a){color:green}</style><body link=red><a id=a href=x>
+rgb(0, 128, 0) | <style>*{color:green}</style><body link=red><a id=a href=x>
+rgb(0, 0, 255) | <style>a{color:inherit}</style><body link=red text=blue><a id=a href=x>
+rgb(0, 0, 0) | <style>a{color:initial}</style><body link=red text=blue><a id=a href=x>
+rgb(255, 0, 0) | <style>body{color:green}</style><body link=red text=blue><a id=a href=x>
+rgb(0, 0, 238) | <div link=red><a id=a href=x>
+rgb(255, 0, 0) | <body link=red><p><body link=blue><a id=a href=x>
+rgb(255, 0, 0) | quirks:<body link=ff0000 text=lime><table><tr><td><a id=a href=x>
+"##;
+
+#[test]
+fn body_has_the_color_of_links() {
+    for case in LINKS.trim().lines() {
+        let (color, page) = case.split_once(" | ").unwrap();
+        let page = match page.strip_prefix("quirks:") {
+            Some(page) => page.to_string(),
+            None => format!("<!DOCTYPE html>{page}"),
+        };
+        let doc = starfish_html::parse(&page);
+        let css = page.split_once("<style>").and_then(|(_, s)| s.split_once("</style>"));
+        let tree = style_tree(&doc, &[parse_stylesheet(css.map_or("", |(css, _)| css))]);
+        let mut nodes = (0..doc.len()).map(NodeId::from_index);
+        let a = nodes.find(|n| doc.get_attribute(*n, "id") == Some("a")).unwrap();
+        let Rgba { r, g, b, .. } = tree.computed(a).color;
+        assert_eq!(format!("rgb({r}, {g}, {b})"), color, "{case}");
+    }
+}
