@@ -58,7 +58,7 @@ fn load(doc: &Document, images: &PageImages, loader: &mut Loader, pixels: &mut u
                 if let Some(image) = loaded.get(&url) {
                     return *image;
                 }
-                let data = loader.get(&url, Kind::Image).ok();
+                let data = loader.get(&url, Kind::Image, loader.rights).ok();
                 let image = data.and_then(|data| decode(data.bytes, pixels)).map(|image| store.add(image));
                 loaded.insert(url, image);
                 image

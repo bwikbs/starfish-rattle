@@ -1,5 +1,5 @@
 // Ported from starfish-rs crates/cli/src/main.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
-//! The `starfish` command: renders an HTML file to a PNG, or prints a stage of the pipeline.
+//! The `starfish` command: renders an HTML page to a PNG, or prints a stage of the pipeline.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -30,7 +30,8 @@ fn exit_code(result: Result<(), String>) -> ExitCode {
 const USAGE: &str = "\
 usage: starfish render <input.html> -o <out.png> [--width N] [FONTS]
        starfish dump <dom|style|layout|display> <input.html> [--width N] [FONTS]
-fonts: [--font PATH] [--font-bold PATH] [--font-fallback PATH], the last for characters that the others lack";
+fonts: [--font PATH] [--font-bold PATH] [--font-fallback PATH], the last for characters that the others lack
+input: a file, or a file: or http: URL";
 
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut iter = args.into_iter();
@@ -80,6 +81,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
 
     let (html, mut loader) = load_page(&input)?;
+    if let Some(status) = loader.error_status() {
+        eprintln!("starfish: {input}: the server answered {status}");
+    }
     if let Some(path) = &font_bold {
         // `load_fonts` does without a bold face, which is wrong for one that was asked for.
         std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?;
@@ -169,6 +173,24 @@ mod tests {
         std::fs::remove_file(out).unwrap();
         // The page is lower without its images.
         assert_eq!(png[16..24], golden[16..24]);
+    }
+
+    /// PLAN-M3, 6: what a server sends with an error is drawn, too.
+    #[test]
+    fn a_page_can_come_from_a_server() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let input = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let _ = stream.read(&mut [0; 1000]);
+            let _ = stream.write_all(b"HTTP/1.1 404 x\r\nContent-Length: 4\r\n\r\nnope");
+        });
+        let out = std::env::temp_dir().join(format!("starfish-cli-test-{}-server.png", std::process::id()));
+        run(["render", &input, "-o", out.to_str().unwrap()].iter().map(|a| a.to_string()).collect()).unwrap();
+        std::fs::remove_file(out).unwrap();
+        // It is gone now.
+        assert!(error(&["dump", "dom", &input]).starts_with(&format!("reading {input}: ")));
     }
 
     #[test]

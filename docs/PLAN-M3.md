@@ -74,12 +74,22 @@
 - `x-user-defined`는 `<meta>`에서만 안다(windows-1252). `Content-Type`과 `@charset`에서는 모르는 이름이다.
 - **글이 아닌 파일을 페이지로 주면 글로 그린다.** 전에는 UTF-8이 아니라는 오류였다. Chrome은 이름이 `.html`이면 똑같이 windows-1252의 글로 그리고, 다른 이름이면 이미지로 보이거나 내려받는다(글꼴, PNG, 실행 파일로 측정). 우리는 이름을 보지 않는다.
 - `data:`의 매개변수가 잘못 적혔으면(`;charset=a b`, `;charset="a`, `;charset==a`, `;charset=""`) Chrome은 시트를 읽지 않고(측정) 우리는 읽는다. `;charset= latin1`과 `;charset=" latin1 "`의 이름을 Chrome은 HTTP에서는 쓰고 `data:`에서는 쓰지 않는다(측정). 우리는 둘 다 쓴다.
-- 따옴표 밖의 쉼표로 이은 `Content-Type`은 첫 값만 본다. Chrome은 쉼표마다 나누어 마지막 값의 `charset`을 쓰고, `x=y,z;charset=utf-8`에서는 찾지 못한다(측정). `Content-Type`이 두 번 온 응답이 그런 꼴이라 HTTP가 정한다.
+- 쉼표로 잇거나 두 번 적은 `Content-Type`은 HTTP에서는 Chrome처럼 마지막 값을 쓰고, 같은 형식이 거듭되면 앞의 `charset`을 남긴다. 다만 뒤의 값에 다른 매개변수가 있으면 남기지 않는다. `data:`에서는 첫 값만 본다.
 - `content`에서 이름 바로 뒤에 NUL이 있으면(`charset=latin1\0`) Chrome은 모르는 이름으로 보고(측정) 우리는 안다.
 - 호스트는 ASCII 이름과 점 찍은 네 수만. 국제화 도메인, IPv6 글자 주소, `127.1` 같은 줄임, `user:pass@`는 실패다.
 - `file:`의 호스트는 비었거나 `localhost`일 때만. Chrome은 `file://127.0.0.1/…`도 읽는다(측정).
 - `file://?a`에서 Chrome은 경로를 비워 두고 우리는 `/`로 본다. `data:` 뒤의 `/`나 `//`는 정리하지 않는다(내용은 같다). 둘 다 `new URL()`과의 비교에서 나왔다(8.3절).
-- 본문이 `Content-Length`보다 짧거나 chunked가 끝나지 않은 문서는 실패다. Chrome의 `--dump-dom`은 이때 끝나지 않아 무엇이 보이는지 모른다. 시트와 이미지는 Chrome도 버린다(측정).
+- 본문이 `Content-Length`보다 짧거나 chunked가 끝나지 않은 문서는 실패다. Chrome은 온 만큼 보이고 읽기를 끝내지 않는다(측정). 시트와 이미지는 Chrome도 버린다(측정).
+- **서버가 적은 형식을 문서에서는 보지 않는다.** `text/plain`, `text/css`, `application/json`의 글도 HTML로 그리고, 이미지를 주소로 주면 글로 그린다. Chrome은 글을 그대로 보이거나 내려받는다(측정). `X-Content-Type-Options`, `Content-Disposition`, `Refresh`, `Link`도 보지 않는다.
+- 압축해 온 것(`gzip`, `x-gzip`, `deflate`, `br`, `zstd`)은 실패다. 요청에 적지 않았으므로 옳은 서버는 보내지 않는다. 다른 이름은 Chrome처럼 없는 것으로 본다(측정).
+- 응답의 드문 꼴에서 Chrome만 받는 것(모두 측정): `HTTP` 앞의 4바이트까지의 찌꺼기, 빈 줄 전에 끊긴 헤더(본문이 빈 것으로 본다), 64 KB가 넘는 헤더(200 kB는 받고 300 kB는 받지 않는다), 17자가 넘는 chunk 크기와 1 KB가 넘는 그 줄, 헤더 사이의 CR 하나.
+- 우리만 받는 것(모두 측정): 마지막 chunk 뒤의 빈 줄이 없는 본문(트레일러를 읽지 않는다), `Content-Length: -0`(Chrome은 0으로 본다), 407.
+- 문서의 상태가 204, 205, 304면 Chrome은 앞의 페이지에 머물고 우리는 빈 페이지를 그린다. 본문이 빈 404에서 Chrome은 자기 오류 페이지를 보인다(측정).
+- 리다이렉트는 20번까지다. Chrome은 시트와 이미지는 우리와 같고, 문서는 20번에서 이미 실패한다(측정).
+- **공인 주소를 거친 리다이렉트와 공인 주소에서 온 시트의 `@import`는 로컬 페이지에서도 이 PC나 사설망으로 돌아오지 못한다.** 2.1절의 표보다 엄하다: 표는 페이지만 말한다. Chrome이 어떤지는 재지 못했다.
+- **서버에서 온 시트는 로컬 페이지에서도 `file:`을 부르지 못한다.** Chrome은 읽는다(검토에서 측정). 이것도 표보다 엄하다.
+- 이 PC가 공인 주소를 가졌으면(IPv6이면 흔하다) 공인 주소의 페이지가 그 주소로 이 PC에 닿을 수 있다. 주소만 보고는 알 수 없다. 믿지 못하는 URL을 받아 그리는 서버에서는 방화벽도 있어야 한다.
+- `localhost.`과 `x.localhost`는 다른 이름처럼 찾는다. 닿는 주소는 똑같이 검사한다.
 
 ### 1.5 레퍼런스가 틀린 것
 
@@ -111,8 +121,9 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 | http, 서버가 이 PC나 사설망 | **아니오** | 예 | 예 |
 | http, 서버가 공인 주소 | **아니오** | 공인 주소만. 결정 2 | 예 |
 
-- 검사는 **요청하는 한 곳**(`Loader::get`)에서 하고, 리다이렉트마다 다시 한다. `<base>`, `@import`, `Location` 어디에서 온 URL이든 여기를 지난다. 리다이렉트는 `http:`로만 간다(`file:`과 `data:`로는 Chrome도 안 간다, 측정).
-- 주소 검사는 이름이 아니라 **실제로 연결할 주소**로 한다. 이름을 두 번 찾으면 그 사이에 답이 바뀔 수 있다. 공인이 아닌 것: 루프백, 사설, 링크 로컬, `0.0.0.0/8`(Linux에서는 이 PC다, 측정), `100.64/10`, IPv6은 `2000::/3` 밖의 전부.
+- 권한은 부른 것을 따른다. 서버에서 온 시트는 그 서버에서 온 페이지처럼 다루고, 부른 쪽이 못 하는 것은 시트도 못 한다. 그래서 어느 깊이의 `@import`도, 사이에 `data:` 시트나 리다이렉트가 있어도 권한이 늘지 않는다. `Loader::get`이 `Rights`를 반드시 받고, `Resource`가 그 안에서 부를 것의 `Rights`를 돌려준다. **이 표보다 엄하다**: 표대로면 로컬 페이지가 부른 공인 서버의 시트가 이 PC의 서버에 요청할 수 있었다. 시트는 주소로 다시 쓰지 않으므로, 권한이 있는 쪽이 읽은 것이 없는 쪽으로 가지 않는다. 이미지는 주소마다 한 번 읽지만 페이지만 부른다.
+- 검사는 **요청하는 한 곳**(`Loader::get`)에서 하고, 리다이렉트마다 다시 한다. 공인 주소가 한 번이라도 답하면 그 뒤의 리다이렉트는 공인 주소로만 간다. `<base>`, `@import`, `Location` 어디에서 온 URL이든 여기를 지난다. 리다이렉트는 `http:`로만 간다(`file:`과 `data:`로는 Chrome도 안 간다, 측정).
+- 주소 검사는 이름이 아니라 **실제로 연결할 주소**로 한다. 이름을 두 번 찾으면 그 사이에 답이 바뀔 수 있다. 공인이 아닌 것: 루프백, 사설, 링크 로컬, `0.0.0.0/8`(Linux에서는 이 PC다, 측정), `100.64/10`, 예시용(`192.0.2/24`, `198.51.100/24`, `203.0.113/24`)과 옛 6to4 중계(`192.88.99/24`), IPv6은 `2000::/3` 밖의 전부와 그 안의 `2001::/23`(Teredo 포함), `2001:db8::/32`, `2002::/16`(6to4), `3fff::/20`.
 - Fetch 명세의 "bad port"(22, 25, 6667 …)는 거절한다.
 - 요청에는 `Host`, `User-Agent`, `Accept`, `Accept-Encoding`, `Connection: close`만 있다. `http::get`은 호스트나 경로에 `0x21..=0x7E`가 아닌 바이트가 있으면 거절한다(줄바꿈으로 헤더를 끼워 넣지 못하게. URL 파서가 이미 막지만 경계에서 한 번 더 본다).
 - **마지막 부분이 수인 호스트는 점 찍은 네 수가 아니면 거절한다.** `127.1`과 `2130706433`은 rustc 빌드에서 `127.0.0.1`이 되고 Rattle 빌드에서는 이름으로 찾다가 실패한다(측정. 하나는 2초 걸렸다).
@@ -121,20 +132,20 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 
 | 무엇 | 한도 | 지금 | 근거 |
 |---|---:|---|---|
-| 이미지 하나 / 한 페이지의 바이트 | 64 MB / 256 MB | **있음** `images.rs`. http에도 그대로 | M2 |
+| 이미지 하나 / 한 페이지의 바이트 | 64 MB / 256 MB | **있음** `loader.rs`. http에서는 끊기거나 버린 것도 받은 만큼 센다 | M2 |
 | 이미지 하나 / 한 페이지의 픽셀 | 4,000만 / 1억 | **있음** | M2 |
 | 일반 파일만: 장치, 파이프, 폴더, `/proc`은 거절. 열기 전과 뒤에 확인 | | **있음** `open`, `read`. 시트도 같은 함수로 | `/dev/zero`, `/dev/stdin` |
 | 경로의 NUL과 `%2F` | 거절 | **있음** `unescape` | |
 | `..` | 루트에서 멈춤 | 있음(조금 다르게) | 2.1절의 규칙이 막는 것이지 `..`가 아니다. 로컬 페이지는 어디든 읽을 수 있다(Chrome과 같음) |
-| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | 시트는 **있음** `loader.rs`. HTML은 HTTP에서 | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB. `<style>`의 글도 세지만 버리지는 않는다. 남은 것보다 큰 파일은 읽지 않고, 한도도 쓰지 않는다 |
-| 한 페이지의 요청(파일, `data:`, 리다이렉트 포함) | 5,000 | **있음** `Loader::get`. 리다이렉트는 HTTP에서 | 최대 145. 실패한 것도 센다. 시트가 이미지보다 먼저 쓴다. 다시 나온 이미지 주소는 요청이 아니다. 이미지는 서로 다르게 적은 `src` 5,000가지까지만 읽는다 |
+| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | **있음** `loader.rs` | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB. `<style>`의 글도 세지만 버리지는 않는다. 남은 것보다 큰 파일은 읽지 않고, 한도도 쓰지 않는다. http에서는 버린 시트(404, 다른 형식, 끊긴 것)도 받은 만큼 센다 |
+| 한 페이지의 요청(파일, `data:`, 리다이렉트 포함) | 5,000 | **있음** `Loader::get` | 최대 145. 실패한 것도 센다. 시트가 이미지보다 먼저 쓴다. 다시 나온 이미지 주소는 요청이 아니다. 이미지는 서로 다르게 적은 `src` 5,000가지까지만 읽는다 |
 | 한 페이지의 복합 셀렉터와 선언의 합 | 500,000 | **있음** `sheets.rs` | 최대 약 4만 4천. 넘는 규칙과 그 뒤의 것은 모두 버린다. `<style>`의 것도 버리고, `style=`은 세지 않는다. 시트는 자기가 부른 시트보다 먼저 센다. `a{}`만 8 MB면 1,317 MB에서 623 MB가 된다 |
 | `@import`의 깊이 | 32, 조상과 같은 URL은 건너뜀 | **있음** `sheets.rs`. 경로를 바이트로 비교한다 | 최대 2. 재귀의 한도(PLAN 2.3절) |
-| 리다이렉트 | 20 | 새로 | Chrome |
-| 한 요청의 시간 | 10초(모든 리다이렉트와 본문까지) | 새로 | 1바이트씩 흘리는 서버. 읽기마다가 아니라 끝나는 시각으로 잰다 |
-| 한 페이지의 시간 | http 문서를 받는 데 10초, 나머지 전부 30초 | 새로 | 요청마다 남은 시간을 넘지 못한다. 로컬 파일에는 걸지 않는다 |
-| 상태 줄과 헤더(1xx 포함) | 64 KB | 새로 | |
-| chunk 크기 | 16진수 1~16자, 남은 한도보다 크면 실패. 크기 줄 1 KB, 트레일러는 읽지 않음 | 새로 | `ffffffffffffffffff`는 Chrome도 실패(측정). `+5`도 거절해야 한다(`from_str_radix`는 받는다) |
+| 리다이렉트 | 20 | **있음** `loader.rs` | Chrome |
+| 한 요청의 시간 | 10초(모든 리다이렉트와 본문까지) | **있음** `loader.rs`, `http/src/lib.rs`. 이름에 주소가 여럿이면 연결하는 데 남은 시간을 나누어 쓴다 | 1바이트씩 흘리는 서버. 읽기마다가 아니라 끝나는 시각으로 잰다 |
+| 한 페이지의 시간 | http 문서를 받는 데 10초, 나머지 전부 30초 | **있음** `loader.rs`. 30초는 문서 뒤의 첫 http 요청에서 시작한다 | 요청마다 남은 시간을 넘지 못한다. 로컬 파일에는 걸지 않는다 |
+| 상태 줄과 헤더(1xx 포함) | 64 KB | **있음** `http/src/response.rs` | Chrome은 200 kB도 받는다(측정) |
+| chunk 크기 | 16진수 1~16자, 남은 한도보다 크면 실패. 크기 줄 1 KB, 트레일러는 읽지 않음 | **있음** `http/src/response.rs` | `ffffffffffffffffff`는 Chrome도 실패(측정). `+5`도 거절해야 한다(`from_str_radix`는 받는다) |
 
 - 받을 크기는 **서버의 말을 믿고 미리 잡지 않는다**. 온 만큼만 늘린다.
 - 한도에 걸린 시트와 이미지는 없는 것이 되고, 걸린 문서는 오류로 끝난다.
@@ -178,9 +189,11 @@ pub fn decode_base64(text: &[u8]) -> Option<Vec<u8>>;
 pub struct Response { pub status: u16, pub content_type: Option<String>, pub location: Option<String>, pub body: Vec<u8> }
 pub struct Limits { pub body: u64, pub until: Instant, pub public_only: bool }
 /// One request, without following redirects, and the address that answered it.
-pub fn get(host: &str, port: u16, target: &str, limits: &Limits) -> Result<(Response, IpAddr), String>;
+pub fn get(host: &str, port: u16, target: &str, limits: &Limits) -> Result<(Response, IpAddr), Failed>;
 /// What a server sent. Pure, so that a test needs no socket.
-pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, String>;
+pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, Failed>;
+/// `received` is how many bytes of the body had come by then.
+pub struct Failed { pub message: String, pub received: u64 }
 pub fn is_public(address: IpAddr) -> bool;
 
 // crates/css
@@ -188,14 +201,16 @@ pub struct Stylesheet { pub rules: Vec<Rule>, /* new: those whose media is true,
 
 // crates/engine/src/loader.rs
 /// Loads what a page asks for. It holds what is left of the page's limits.
-pub struct Loader { /* page: Url, public: bool, requests, bytes, text, until */ }
-pub(crate) struct Resource { pub url: Url, pub content_type: Option<String>, pub bytes: Vec<u8> }
+pub struct Loader { /* page: Url, rights: Rights, requests, bytes, text, until */ }
+/// What a page or a sheet may ask for, besides `data:` and what is on the internet.
+pub(crate) struct Rights { pub files: bool, pub private: bool }
+pub(crate) struct Resource { pub url: Url, pub content_type: Option<String>, pub bytes: Vec<u8>, pub rights: Rights }
 pub(crate) enum Kind { Page, Sheet, Image }
 impl Loader {
     pub fn new(page: Url) -> Loader;
     pub(crate) fn page(&self) -> &Url;
     /// The only way to a file or a server. `Kind` decides the limit, and which status and type will do.
-    pub(crate) fn get(&mut self, url: &Url, kind: Kind) -> Result<Resource, String>;
+    pub(crate) fn get(&mut self, url: &Url, kind: Kind, rights: Rights) -> Result<Resource, String>;
 }
 
 // crates/engine/src/charset.rs, sheets.rs
@@ -212,7 +227,9 @@ pub fn dump(stage: DumpStage, html: &str, css: Option<&str>, viewport_width: f32
 pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 ```
 
-URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`는 없는 것이 아니라 그 뒤로 아무것도 읽지 못하게 한다, 측정). `Resource`의 `content_type`은 CHARSET이 넣었다(지금은 `data:`의 것뿐이다). `Kind::Page`와 `Loader`의 `public`, `until`은 HTTP가 넣는다. 지금은 쓰는 곳이 없다. `css`에는 `parse_stylesheet_within(css, media, left: &mut usize)`이 더해졌다. `load_images`는 크레이트 안의 함수가 되었다: 스타일 전에 `find_images`가 `<img>`와 `<base>`를 찾고, 시트를 버린 뒤에 읽는다.
+URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`는 없는 것이 아니라 그 뒤로 아무것도 읽지 못하게 한다, 측정). `Resource`의 `content_type`은 CHARSET이 넣었다. `css`에는 `parse_stylesheet_within(css, media, left: &mut usize)`이 더해졌다. `load_images`는 크레이트 안의 함수가 되었다: 스타일 전에 `find_images`가 `<img>`와 `<base>`를 찾고, 시트를 버린 뒤에 읽는다.
+
+HTTP에서 더해진 것: `Loader::error_status()`(CLI가 stderr에 적을 문서의 상태)와 `MAX_PAGE_HTML`. `Response`의 `location`은 리다이렉트일 때만 있고, 그때는 본문을 읽지 않는다. `Loader::new`는 http 페이지를 공인 주소의 것으로 본다: 주소를 모르기 때문이고, `load_page`가 실제 주소로 바꾼다.
 
 약속:
 
@@ -221,7 +238,7 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 3. 상대 URL의 기준은 리다이렉트 **뒤의** URL이다(측정). `@import`는 자기 시트의 URL, 나머지는 첫 `<base href>`나 페이지의 URL. `<base>`보다 앞에 있는 요소는 페이지의 URL에서 시작한다(측정).
 4. HTML의 인코딩: BOM → `Content-Type`의 `charset` → `<meta>` → 옳은 UTF-8인 로컬 파일은 UTF-8 → windows-1252. 인코딩을 적지 않은 UTF-8이 **http에서는 깨져 보이는 것이 Chrome과 같다**(측정). `<meta>`가 UTF-16이라고 하면 UTF-8이다. 모르는 이름은 없는 것으로 본다.
 5. 시트의 인코딩: BOM → `Content-Type` → `@charset "…";` → UTF-8.
-6. 응답의 헤더와 본문: `Transfer-Encoding: chunked`가 `Content-Length`를 이긴다. 서로 다른 `Content-Length` 둘은 실패, 1xx는 건너뜀, LF만 있는 줄도 받음, 상태 줄이 없으면(HTTP/0.9) 실패, 둘 다 없으면 연결이 끝날 때까지(HTTP/1.0). 모두 Chrome과 같다(측정).
+6. 응답의 헤더와 본문: `Transfer-Encoding: chunked`가 `Content-Length`를 이긴다. 서로 다른 `Content-Length` 둘은 실패, 1xx는 건너뜀, LF만 있는 줄도 받음, 상태 줄이 없으면(HTTP/0.9) 실패, 둘 다 없으면 연결이 끝날 때까지(HTTP/1.0). HTTP/1.0의 chunked는 푸는 것이 아니다. 수가 아닌 `Content-Length`는 없는 것이고, 시트는 상태가 400보다 작으면 된다. 모두 Chrome과 같다(측정).
 7. 시간이 다 되면 `Read`는 `Ok(0)`이 아니라 **오류**를 돌려준다. `Ok(0)`이면 연결이 끝날 때까지 읽는 본문이 온전한 것처럼 보인다.
 8. 문서의 상태가 2xx가 아니어도 본문을 그린다(Chrome과 같음, 404로 측정). CLI가 stderr에 상태를 한 줄 적는다. 결정 3.
 
@@ -261,7 +278,8 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 - windows-1252의 표는 32칸이다. 깨진 UTF-8은 `from_utf8_lossy`, 짝 없는 대리 문자는 U+FFFD. UTF-16의 끝에 남은 홀수 바이트는 Chrome처럼 버린다(측정).
 - 시험(`8866dd1`): `encoding.rs`의 `bom_wins_over_content_type_and_meta`, `content_type_charset_beats_meta`, `meta_prescan`, `fallback_windows_1252_or_utf8_for_local_files`, `subresource_order`에서 아는 인코딩의 줄. 새로: 1,024바이트 뒤의 `<meta>`, 닫지 않은 `<!--` 10 MB. CLI의 `unusable_files_are_errors`는 UTF-8이 아닌 파일을 오류로 보던 줄을 뺀다.
 
-**HTTP.** 소유: `crates/http` 전부, `engine/src/{lib,loader}.rs`, `cli/src/main.rs`.
+**HTTP.** 소유: `crates/http` 전부, `engine/src/{lib,loader}.rs`, `cli/src/main.rs`, `tool/http-pages.py`.
+- **끝났다.** 결과는 8.5절.
 - 리다이렉트(301, 302, 303, 307, 308)는 `Loader::get`이 따라간다. 이름의 주소를 온 순서대로 시도한다(`localhost`가 먼저 `::1`일 수 있다). 두 빌드에서 `connect_timeout`, `set_read_timeout`, 끝나는 시각을 지키는 `Read`가 같은 결과를 냈다(측정: 0.2초마다 1바이트를 보내는 서버를 0.7초에 끊음).
 - 시험: `http.rs`의 아홉(`get_200_text_css_captures_bytes_and_content_type` … `connection_refused_is_network_error_no_panic`), `router.rs`의 `http_scheme_routes_to_http`, `render_over_http.rs`의 둘(`renders_remote_page_with_http_css_and_image`, `renders_redirected_page_resolving_relative_css_against_final_url`), `redirect_loop_is_network_error`(`8866dd1`). 서버는 시험 안의 `TcpListener`다. 새로: `read_response`에 5절의 적대적인 응답, 2.1절의 표 전부, `is_public`의 경계.
 
@@ -271,7 +289,7 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 
 공통 기준은 M2B와 같다(`cargo test`, `tool/rattle.sh test`, `check-dialect.sh`, `diff-builds.sh`, 지금까지의 모든 골든). M3의 조건:
 
-1. **http = 파일.** `tool/http-pages.py`(바깥 스크립트)가 루프백 서버를 띄우고, 도구의 목록에 있는 모든 페이지를 두 빌드로 파일에서 한 번, `http://127.0.0.1:포트/`에서 한 번 그려 PNG를 바이트로 비교한다. 서버는 `charset=utf-8`을 보낸다. 인코딩을 적지 않은 페이지(데모를 포함해 넷)는 그러지 않으면 http에서 다르게 보이는 것이 맞기 때문이다. `enc*` 페이지는 `charset` 없이 보낸다. 서버의 기록에서 시트와 이미지를 실제로 받았는지도 본다.
+1. **http = 파일.** `tool/http-pages.py`(바깥 스크립트)가 루프백 서버를 띄우고, 도구의 목록에 있는 모든 페이지를 두 빌드로 파일에서 한 번, `http://127.0.0.1:포트/`에서 한 번 그려 PNG를 바이트로 비교한다. 서버는 `charset=utf-8`을 보낸다. 인코딩을 적지 않은 페이지(데모를 포함해 넷)는 그러지 않으면 http에서 다르게 보이는 것이 맞기 때문이다. `enc*` 페이지는 `charset` 없이 보낸다. 서버의 기록에서 시트와 이미지를 실제로 받았는지도 본다. 프로그램 하나로 돌므로 빌드마다 `STARFISH`를 바꾸어 부른다. 페이지 `base`의 `file:scheme.css`는 http에서 막는 것이 맞으므로 서버가 `http:scheme.css`로 바꾸어 보낸다(뜻이 같다).
 2. **Chrome 골든**(글자는 투명, 조건은 다른 픽셀 0):
 
    | 페이지 | 보는 것 | 패키지 |
@@ -414,3 +432,37 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 | 무작위 바이트(두 번, 다른 바이트) | 오류 | 5.8~7.9초, 280~343 MB | 5.9~8.1초, 297~361 MB |
 
 페이지로 준 글꼴(760 kB)은 0.3초, 56 MB다.
+
+### 8.5 HTTP
+
+모두 측정(2026-12-29, `7accdf7` 기준). 루프백 말고는 아무것도 없는 네트워크 이름공간(`unshare --net`)에서 돌렸으므로, 시험이 무엇을 하든 밖으로 나갈 수 없었다.
+
+> **385쪽은 이 빌드로 돌리지 않았다.** 그 페이지들은 `http:` 시트를 25쪽, 이미지를 37쪽에서 부르므로, 그리기만 해도 그 서버들에 요청이 간다. 프로그램을 쓰는 사람도 알아야 한다: **받아 둔 HTML 파일을 그리면 그 안의 `http:` 주소로 요청이 나간다**(Chrome과 같음, 결정 1). 다음에 385쪽을 잴 때는 네트워크가 없는 이름공간에서 돌려야 한다.
+
+**http = 파일.** 목록의 106쪽이 두 빌드 모두 파일과 http에서 바이트까지 같다. 서버는 시트 34개와 이미지 65개를 보냈다. 파일로 그린 것은 `main`과 모두 같고(게이트, `diff-builds.sh`), 게이트의 페이지는 어디에도 연결하지 않는다(strace). 보통 페이지 8쪽의 시간도 같다(합 116과 113밀리초).
+
+**응답의 표.** 응답 362가지를 저마다 시트, 이미지, 문서로 보내 Chrome과 비교했다. 두 빌드는 모두 같고, Chrome과는 시트 16, 이미지 18, 문서 59가지가 다르다. 문서의 26가지는 형식을 보지 않아서이고, 나머지도 모두 1.4절에 적었다(`user:pass@`와 `127.1`로 가는 리다이렉트는 받지 않기로 한 호스트다). 표에서 처음 알게 되어 따른 것: 시트는 상태가 400보다 작으면 되고(계획은 2xx), 수가 아닌 `Content-Length`는 없는 것이며, HTTP/1.0의 chunked는 풀지 않고, `Location`이 둘이면 실패다.
+
+**막는 포트.** 10,100까지의 포트를 Chrome과 비교했다. 81개가 같고, 명세에만 있는 4190과 6679는 우리만 막는다.
+
+**적대적인 서버**(`cap.sh 1G`). 43가지가 모두 5절의 한도 안이다.
+
+| 서버 | rustc | Rattle | 한도 |
+|---|---:|---:|---:|
+| 답이 없음, 1바이트씩 흘리는 헤더, 본문, chunk, 1xx; 1초마다 리다이렉트 | 10.0~10.2초, 8 MB | 10.0~10.2초, 8 MB | 11초, 50 MB |
+| 답이 없는 시트 하나 | 10.4초, 13 MB | 10.4초, 13 MB | 11초, 50 MB |
+| 답이 없거나, 1초씩 걸리거나, 1바이트씩 흘리는 이미지 100개. 로컬 페이지에서도 | 30.0~30.2초, 13 MB | 30.0~30.2초, 13 MB | 31초, 100 MB |
+| 끝없는 헤더, 1xx, 본문, chunk 확장; 자신으로 가는 리다이렉트 | 0.01초, 11 MB | 0.01초, 9 MB | 5초, 200 MB |
+| 1바이트짜리 chunk가 끝없이 | 0.8초, 11 MB | 0.9초, 9 MB | 5초, 200 MB |
+| 끝없는 이미지 하나 | 0.05초, 75 MB | 0.05초, 72 MB | 5초, 200 MB |
+| 끝없는 이미지 100개(합 256 MB에서 끊음) | 0.4초, 75 MB | 0.5초, 72 MB | 31초, 200 MB |
+| 1 MB 모자라게 끊기는 64 MB의 이미지 6,000개 | 2.1초, 77 MB | 2.0초, 76 MB | 5초, 200 MB |
+| 1 MB 모자라게 끊기는 8 MB의 시트 5,000개 | 1.7초, 21 MB | 1.6초, 21 MB | 5초, 200 MB |
+| 자신으로 가는 이미지 5,000개; 둘씩 새로 부르는 시트; 이미지 6,000개(요청 5,000개에서 멈춤) | 0.8초, 14 MB | 0.8초, 19 MB | 5초, 200 MB |
+| 5절의 `Content-Length`와 chunk 크기 | 0.01초, 13 MB | 0.01초, 13 MB | 1초, 50 MB |
+
+끊긴 본문도 받은 만큼 한도에 든다. 처음에는 세지 않아서, 검토에서 끊기는 이미지 6,000개로 30초 동안 약 50 GB를 받게 했다.
+
+**권한.** 서버에서 온 페이지가 파일 22개를 17가지 방법(링크, `@import`, 이미지, `<base>`, `data:` 시트, 서버의 시트, 리다이렉트 한 번과 두 번 …)으로 불렀다. strace로 보면 두 빌드 모두 하나도 건드리지 않고 그 서버에만 연결한다. 같은 페이지를 파일로 주면 서버가 있어야 하는 5개를 뺀 17개를 읽는다. 로컬 페이지가 부른 서버의 시트도 파일을 하나도 건드리지 않는다. 공인 주소의 페이지는 주소를 값으로 준 단위 시험으로만 보았다: 리다이렉트, 시트의 `@import`, 두 가지 주소를 가진 이름, 범위의 경계.
+
+**시험하지 않은 것.** 실제 이름 찾기(`localhost`만 썼다), 실제 인터넷의 서버, 답이 없는 주소가 앞에 있는 이름(시간을 나누는 것은 순수 함수로만 보았다).

@@ -7,6 +7,7 @@ A port of the browser engine [starfish-rs](https://github.com/bwikbs/starfish-rs
 tool/rattle.sh build      # with Rattle; prints the path of the program
 cargo build --release     # the same source with rustc
 starfish render docs/examples/demo.html -o out.png --width 800
+starfish render http://127.0.0.1:8000/ -o out.png
 ```
 
 ## What it draws
@@ -18,19 +19,31 @@ starfish render docs/examples/demo.html -o out.png --width 800
   doctype.
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
-- **Encodings:** UTF-8, windows-1252 (ISO-8859-1) and UTF-16, by the byte order mark, `<meta charset>` or `@charset`.
-- **Images:** PNG and JPEG, from files and `data:` URLs.
-- **Addresses:** paths, `file:` and `data:` URLs, from the page or its `<base href>`. The page itself can be a `file:` URL, too.
+- **Encodings:** UTF-8, windows-1252 (ISO-8859-1) and UTF-16, by the byte order mark, `Content-Type`, `<meta charset>` or `@charset`.
+- **Images:** PNG and JPEG.
+- **Addresses:** pages, style sheets and images from files and over plain `http:`, and sheets and images from `data:` URLs, too.
+  They start from the page or its `<base href>`, and redirects are followed. **`https:` is not supported**, so most sites cannot
+  be drawn.
 - **CSS:** `<style>`, `<link rel=stylesheet>` and `@import`, type, class, id and attribute selectors with
   all combinators, `:first-child`, `:nth-child()`, `:not()` and the like, `::before` and `::after`, `@media`, `var()`,
   `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, `transform`, inline SVG, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
 background images, web fonts and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
-`<iframe>`, `<video>` or `<canvas>` (only its room is there), JavaScript, and anything over the network.
+`<iframe>`, `<video>` or `<canvas>` (only its room is there), JavaScript, `https:`, and compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8, and
 [docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
 comes next.
+
+## The network
+
+- **Drawing a local file can send requests**, as in a browser: what it names with `http:` is asked for, and those servers see it. To
+  draw a file that you do not trust without that, run the program without a network, such as with `unshare -rn`.
+- A request has no `Referer`, no cookies and nothing about you or your computer. There is no cache, and no proxy is used.
+- A page from a server cannot read files. One from a public address cannot reach this computer or a private network either. The
+  same holds for what a style sheet from there imports, also if the page is a local file.
+- A server has 10 seconds for a page, and then 30 for all that is in it. A lookup of a name can take longer.
+- A page that comes with an error, such as 404, is drawn. Its status is on stderr, and the exit code is 0.
 
 ## Notes
 
