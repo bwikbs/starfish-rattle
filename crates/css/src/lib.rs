@@ -620,6 +620,18 @@ mod tests {
         }
     }
 
+    /// A vector has room for four when it gets its first, which would take most of the memory of a large sheet.
+    #[test]
+    fn a_sheet_keeps_no_room() {
+        let sheet = parse_stylesheet("a.b#c[d]:hover, e > f { g: h; i: j k }");
+        let Rule { selectors, declarations } = &sheet.rules[0];
+        assert_eq!((selectors.capacity(), declarations.capacity()), (2, 2));
+        assert_eq!(declarations[1].value.components.capacity(), 2);
+        assert_eq!((selectors[0].parts.capacity(), selectors[1].parts.capacity()), (1, 3));
+        let SelectorPart::Compound(c) = &selectors[0].parts[0] else { panic!("not a compound") };
+        assert_eq!([c.ids.capacity(), c.classes.capacity(), c.attrs.capacity(), c.pseudos.capacity()], [1; 4]);
+    }
+
     #[test]
     fn at_rule_statement_skipped() {
         let sheet = parse_stylesheet("@import \"x.css\"; p { color: red }");

@@ -189,12 +189,14 @@ impl<'a> Parser<'a> {
         let end = self.pos;
         // Even with a bad prelude, so that the next rule starts after the block.
         self.bump();
-        let declarations = self.parse_declaration_list();
+        let mut declarations = self.parse_declaration_list();
         // One bad selector drops the whole rule.
-        let selectors = split_commas(&self.toks[start..end])
+        let mut selectors = split_commas(&self.toks[start..end])
             .into_iter()
             .map(|part: &[Spanned]| self.complex_selector(part, 0))
             .collect::<Option<Vec<Selector>>>()?;
+        declarations.shrink_to_fit();
+        selectors.shrink_to_fit();
         Some(Rule {
             selectors,
             declarations,
@@ -349,6 +351,7 @@ impl<'a> Parser<'a> {
                 _ => Component::Raw(self.text(t).to_string()),
             });
         }
+        out.shrink_to_fit();
         out
     }
 
