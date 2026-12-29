@@ -19,14 +19,16 @@ starfish render docs/examples/demo.html -o out.png --width 800
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
 - **Images:** PNG and JPEG files, from paths beside the page or absolute ones.
-- **CSS:** type, class, id and attribute selectors with all combinators, `:first-child`, `:nth-child()`, `:not()` and the
-  like, `::before` and `::after`, `@media`, `var()`, `calc()`, `!important`, `style=`, and presentational attributes.
+- **CSS:** `<style>` and local files of `<link rel=stylesheet>`, type, class, id and attribute selectors with all
+  combinators, `:first-child`, `:nth-child()`, `:not()` and the like, `::before` and `::after`, `@media`, `var()`,
+  `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, `transform`, inline SVG, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, web fonts and CFF fonts, right-to-left text, files that are not UTF-8, linked style sheets, what is
+background images, web fonts and CFF fonts, right-to-left text, files that are not UTF-8, `@import`, what is
 in an `<iframe>`, `<video>` or `<canvas>` (only its room is there), JavaScript, and anything over the network.
-[docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2 and [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8 list the known differences
-from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
+[docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8, and
+[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
+comes next.
 
 ## Notes
 
