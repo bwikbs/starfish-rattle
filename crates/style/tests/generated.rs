@@ -317,7 +317,7 @@ fn long_texts_are_cut() {
         NodeKind::Text(t) => t.len(),
         _ => 0,
     }).sum();
-    assert_eq!((bytes, boxes(&doc)), (4 * 1024 * 1024, 300));
+    assert_eq!((bytes, boxes(&doc)), (1024 * 1024, 300));
 }
 
 #[test]

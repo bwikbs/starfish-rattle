@@ -16,7 +16,7 @@ use crate::vars::{CustomProps, VarCache};
 /// The most bytes of the text of one box. What is longer is cut.
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
 /// The same for all texts of a page.
-pub(crate) const MAX_TEXTS: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_TEXTS: usize = 1024 * 1024;
 
 /// A part of `content`.
 #[derive(Debug, Clone, PartialEq)]
@@ -322,7 +322,7 @@ mod tests {
         let mut len = |bytes: usize| texts.text(&long(bytes), &doc, doc.root()).unwrap().len();
         assert_eq!([len(MAX_TEXT - 3), len(MAX_TEXT - 1), len(MAX_TEXT + 1)], [MAX_TEXT - 1, MAX_TEXT, MAX_TEXT]);
         let all: usize = (0..300).map(|_| len(MAX_TEXT)).sum();
-        assert_eq!(all, MAX_TEXTS - 3 * MAX_TEXT + 1);
+        assert_eq!(all, 1024 * 1024 - 3 * MAX_TEXT + 1);
         assert_eq!(len(5), 0);
     }
 }
