@@ -40,7 +40,8 @@ comes next.
 - **Drawing a local file can send requests**, as in a browser: what it names with `http:` is asked for, and those servers see it. To
   draw a file that you do not trust without that, run the program without a network, such as with `unshare -rn`.
 - A request has no `Referer`, no cookies and nothing about you or your computer. There is no cache, and no proxy is used.
-- A page from a server cannot read files. One from a public address cannot reach this computer or a private network either.
+- A page from a server cannot read files. One from a public address cannot reach this computer or a private network either. The
+  same holds for what a style sheet from there imports, also if the page is a local file.
 - A server has 10 seconds for a page, and then 30 for all that is in it. A lookup of a name can take longer.
 - A page that comes with an error, such as 404, is drawn. Its status is on stderr, and the exit code is 0.
 
