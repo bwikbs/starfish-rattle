@@ -189,7 +189,14 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `vertical-align: top`이나 `bottom`인 상자가 줄의 나머지보다 높고, 그 안에 칠해졌거나 비었거나 `edge`나 원자 상자가 있는 인라인이 있으면, Chrome은 줄을 그것에도 맞춘다. 여기서는 CSS 2.1대로다.
 - `vertical-align: middle`의 x 높이는 DejaVu의 힌팅 값이다. 다른 글꼴과 52px 위에서는 0.5px까지 다르다.
 - 요소 너머로는 커닝하지 않는다: `<mark>greedily</mark>.`의 mark가 Chrome에서 2.28px 좁다(페이지 `article`이 `KERN`을 기다린다. 아직 없는 패키지다).
-- `<img align="top">`, `middle` 등은 듣지 않는다(`hints.rs`).
+- `<img align="top">`, `middle` 등은 듣지 않는다(`hints.rs`). `<iframe>` 등도 같다.
+- `<iframe>`, `<video>`, `<canvas>`, `<embed>`, `<object>`, `<audio controls>`는 자리와 상자(배경, 테두리)만 있다. Chrome이 불러오지 못한 `<iframe>`에 칠하는 회색(`#ddd`), 재생 단추, `poster`는 그리지 않는다. `<iframe>`의 `inset` 테두리는 Chrome의 기본 색으로 고정해서, 페이지가 `border-color`만 바꾸면 밝은 변과 어두운 변이 없다.
+- 내용이 있는 `<object>`는 언제나 그 내용이다(Chrome은 불러오면 `data`를 보인다). 내용이 없는 것은 `type`이 무엇이든 자리가 있다(Chrome은 `text/html`이나 이미지를 불러오지 못하면 자리도 없다). `<embed hidden>`은 상자가 없다(Chrome은 빈 줄을 남긴다).
+- `width`와 `height` 속성이 다 있는 `<video>`에 CSS가 `width: auto; height: auto`를 주면 Chrome은 폭을 가득 채우고, 여기서는 300px이다. quirks 모드의 셀에서 `<video>`와 `<audio>` 옆의 글은 나뉜다(Chrome은 이미지처럼 붙여 둔다).
+- 논리 속성은 언제나 왼쪽에서 오른쪽, 위에서 아래다: `direction`과 `writing-mode`를 읽지 않는다. `border-start-start-radius` 등은 없다(`border-top-left-radius` 등 모서리 하나의 속성도 아직 없다).
+- `<body>`의 `vlink`와 `alink`는 읽지 않는다: 방문했거나 누르고 있는 링크가 없다.
+- 빈 블록만 든 `<li>`의 마커는 내용 폭에 맞춘 상자(float, flex 아이템, 셀)의 폭에 들지 않는다(Chrome은 점의 폭 7px을 더한다). 인라인이 쪼개진 높이 있는 블록(`<li><a><div style="height:5px">`)은 마커와 같은 줄로 내려가지 않는다. 빈 `<table>`만 든 `<li>`에는 마커의 자리가 없다.
+- `<li>`는 `display: block`이어도 목록의 항목이다(Chrome에서는 마커가 없다).
 - 블록이 쪼갠 인라인이 다음 줄에서 닫히면 그 줄의 높이에 들지 않는다.
 - 비었거나 float만 든 인라인은, 뒤의 낱말이 다음 줄이나 float 아래로 내려갈 때 Chrome과 다른 줄의 높이에 들 수 있다(`vertical-align`이나 `line-height`가 있으면 보인다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.
@@ -411,6 +418,7 @@ pub(crate) fn generate(doc: &mut Document, made: Vec<Generated>, styles: &mut Ve
 pub(crate) fn make_controls(doc: &mut Document, styles: &mut Vec<Option<Rc<ComputedStyle>>>);
 ```
 
+- REST가 `starfish_style::integer(&str) -> Option<u32>`(HTML의 정수 속성)를 공개한다. 레이아웃이 `<canvas>`와 `<video>`의 크기를 읽는 데 쓴다.
 - **생성된 상자는 진짜 DOM 노드다.** 이름이 `::before`나 `::after`인 요소와 그 안의 글자 노드를 첫 자식과 마지막 자식으로 넣는다. 셀렉터는 이미 다 맞춘 뒤라 영향이 없고, HTML에서는 그런 이름이 나올 수 없다. 이 노드의 번호는 문서 순서가 아니고(끝에 붙는다), `dump style`에는 줄이 는다. 레이아웃과 페인트는 상자의 스타일을 언제나 `NodeId`로 찾으므로 `BoxStyleRef`에 갈래를 더하지 않아도 되고 고칠 코드가 없다. 폼의 `value`도 같은 길로 글자가 된다.
 - **`var()`가 든 선언**은 cascade에서 이긴 뒤에 풀어 `parse_components`로 다시 읽는다. 결과는 `VarCache`가 (선언의 번호, `CustomProps`의 `Rc`가 같은지)로 기억해서 모든 요소가 `:root`의 것을 나눠 쓰는 보통 페이지에서는 선언마다 한 번만 읽는다. `font-size`를 먼저 적용하는 순서는 그대로다.
 - **푼 값이 틀려도 `unset`이다.** `substitute`가 `None`일 때만이 아니라, 푼 결과를 속성이 받지 않을 때도 그렇다: `color: red; color: var(--w); --w: 10px`은 빨강이 아니라 물려받은 색이다(Chrome에서 측정). 그래서 `apply_declaration`과 `effects::apply`가 받았는지를 돌려준다. `var()`가 없는 틀린 선언은 지금처럼 버린다.
@@ -510,7 +518,7 @@ pub fn load_fonts(paths: &FontPaths) -> Result<FontDb, String>;
 /// `BoxKind::InlineBox`가 **배치가 끝난 트리에도 남는다**: 그릴 것이 있는 인라인 요소의 줄마다 조각 하나.
 /// `LineBox`의 자식이고 자식은 없다. 자기 첫 낱말 바로 앞에 있다. `dimensions`에는 그 조각에 있는 변만 있다.
 pub struct LayoutBox {
-    // M2의 필드들
+    // M2의 필드들. `BoxKind::Image`는 `<iframe>`, `<video>` 등의 자리이기도 하다(REST).
     /// 인라인 조각: 왼쪽 끝과 오른쪽 끝이 여기 있는가. 그 밖의 상자는 `[true, true]`. 모서리와 테두리를 이것으로 정한다.
     /// **배치 전의** `InlineBox`에서도 뜻이 있다: 블록이 쪼갠 인라인이 자리를 차지하면 `build_children`이 앞에
     /// `[true, false]`, 뒤에 `[false, true]`인 빈 상자를 하나씩 남긴다.
@@ -1018,7 +1026,9 @@ R3-e의 파일 부분(약 250줄)까지 되면 문서 페이지가 온전히 보
 
 **그 뒤에 QUIRKS로 맞게 보이는 쪽이 170에서 217이 됐다**(`bae7259` 기준: quirks 33 → 75 / 92, limited quirks 22 → 27 / 34, 그 밖 115 그대로 / 259). 맞다가 틀린 쪽은 없다. 남은 quirks 17쪽은 이미지와 SVG, 글꼴 등 위 표의 다른 원인으로 보인다(처음 어긋난 곳만 봤다).
 
-quirks 모드에서 달랐던 것(작은 쪽으로 확인): `<body>`와 셀의 첫 `<h1>`·`<p>`·`<ul>`의 위 마진과 셀의 마지막 아래 마진이 없어진다(`<h1>Head</h1>`이 13px 내려간다), 표가 글자 크기를 물려받지 않는다, 단위 없는 길이, 인라인의 `line-height`, `<body>` 안의 `%` 높이, 이미지만 든 셀의 높이. 트리 빌더는 이미 quirks를 알지만 스타일과 레이아웃에 넘기지 않았다(지금은 `Document::mode`). 그 밖의 작은 것: `<li><div></div></li>` 뒤의 항목이 16px 위에 있고 `<li><a><div></div></a></li>` 뒤는 19px 아래에 있다.
+**REST로 217에서 229가 됐다**(`39f85b9` 기준: 기사 40 → 46, 문서 136 → 142, 작업 41 그대로). 모두 표준 모드의 쪽이다. 맞다가 틀린 쪽도, 틀린 채로 눈에 띄게 나빠진 쪽(다른 픽셀이 1 %p 넘게 늘거나 제자리인 낱말이 2 %p 넘게 준 것)도 없다.
+
+quirks 모드에서 달랐던 것(작은 쪽으로 확인): `<body>`와 셀의 첫 `<h1>`·`<p>`·`<ul>`의 위 마진과 셀의 마지막 아래 마진이 없어진다(`<h1>Head</h1>`이 13px 내려간다), 표가 글자 크기를 물려받지 않는다, 단위 없는 길이, 인라인의 `line-height`, `<body>` 안의 `%` 높이, 이미지만 든 셀의 높이. 트리 빌더는 이미 quirks를 알지만 스타일과 레이아웃에 넘기지 않았다(지금은 `Document::mode`). 그 밖에 빈 블록이 든 `<li>`의 높이가 달랐다(REST가 고쳤다).
 
 ### 8.2 6.3절의 표
 
@@ -1033,9 +1043,9 @@ quirks 모드에서 달랐던 것(작은 쪽으로 확인): `<body>`와 셀의 �
 
 ### 8.3 그래서
 
-M2B를 닫는 데 막는 것은 없다. 새로 찾은 것 가운데 많은 쪽을 고치는 것을 M3 앞에 패키지 둘로 한다.
+M2B를 닫는 데 막는 것은 없다. 새로 찾은 것 가운데 많은 쪽을 고치는 것을 M3 앞에 패키지 둘로 한다. 둘 다 끝났다.
 
 - **QUIRKS**: 위의 quirks 모드 배치. 혼자서 40쪽이다.
-- **REST**: `<iframe>`, `<video>` 등의 자리, 논리 속성(`margin-inline` 등), `<body link>`의 색, 빈 블록이 든 `<li>`.
+- **REST**: `<iframe>`, `<video>` 등의 자리, 논리 속성(`margin-inline` 등)과 `inset`, `<body link>`의 색, 빈 블록이 든 `<li>`. 남은 차이는 2.4절에 있다.
 
 `text-align: justify`와 `background-clip: text`는 다음 묶음의 후보다.
