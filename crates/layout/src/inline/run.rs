@@ -241,7 +241,7 @@ fn chars_after<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> Vec<Op
                 out.push(after);
                 after = b.text.as_deref().and_then(|t| t.chars().next());
             }
-            // In an `svg` also a `wbr` has children.
+            // In a `math` also a `wbr` has children.
             BoxKind::InlineBox if tag != Some("br") => {
                 after = after.filter(|_| tag != Some("wbr"));
                 stack.extend_from_slice(&b.children);

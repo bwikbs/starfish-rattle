@@ -394,7 +394,8 @@ fn style_size<M: TextMeasurer>(
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
 
     let cb_height = tree.memo[id.index()].cell_height.or(given.cb_height);
-    let widths = width_limits(&style, Some(cb_width), pb_h);
+    let mut widths = width_limits(&style, Some(cb_width), pb_h);
+    let room = (cb_width - outer_width(&d)).max(0.0);
     let mut width = widths.size.map(|w| widths.clamp(w));
     let mut heights = match given.pass {
         Pass::MeasureContent => Limits::fixed(None),
@@ -409,8 +410,11 @@ fn style_size<M: TextMeasurer>(
         if tree.memo[id.index()].passes_height {
             drop_percent_limits(&mut style);
         }
-        let (w, h) = replaced_size(&style, natural, Some(cb_width), cb_height);
+        let (w, h) = replaced_size(&style, natural.filled(room), Some(cb_width), cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
+        if let Some(limits) = natural.fill_limits(&style, cb_width, cb_height) {
+            (width, widths) = (None, limits);
+        }
     }
     if height.is_some() {
         heights = Limits::fixed(height);
@@ -432,7 +436,6 @@ fn style_size<M: TextMeasurer>(
         inside = given.cb_height;
     }
 
-    let room = (cb_width - outer_width(&d)).max(0.0);
     d.content.width = given.width.or(width).unwrap_or(widths.clamp(room));
     d.content.height = heights.size.unwrap_or(0.0);
     BoxSize {
@@ -774,10 +777,21 @@ fn fitted_width<M: TextMeasurer>(
 ) -> Option<f32> {
     let b = tree.get(id);
     let style = style_of(cx.styled, b.style);
-    if b.kind == BoxKind::Image || style.width != Length::Auto {
+    if style.width != Length::Auto {
         return None;
     }
     let d = b.edges(&style, cb_width);
+    if b.kind == BoxKind::Image {
+        // Only one that fills it hangs on the room there is.
+        let mut style = style;
+        if tree.memo[id.index()].passes_height {
+            drop_percent_limits(style.to_mut());
+        }
+        let cb_height = tree.memo[id.index()].cell_height.or(given.cb_height);
+        let natural = natural(b.style.node(), cx);
+        let limits = natural.fill_limits(&style, cb_width, cb_height)?;
+        return Some(limits.clamp((available - outer_width(&d)).max(0.0)));
+    }
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let limits = width_limits(&style, Some(cb_width), pb);
     let height = given.height.or_else(|| {

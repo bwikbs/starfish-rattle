@@ -5,12 +5,14 @@
 //! The value of a hint is read into a number, a color or a word of a list here, and only that becomes CSS.
 //! So a value such as `red;position:fixed` adds no declaration.
 
-use starfish_css::{Declaration, Specificity, Value, color, parse_declarations};
+use starfish_css::{Declaration, Media, Specificity, Value, color, parse_components, parse_declarations};
 use starfish_dom::{Document, NodeId};
 
 use crate::cascade::{Origin, OwnDecls};
+use crate::computed::Length;
 use crate::matching::Subject;
-use crate::properties::in_range;
+use crate::properties::{in_range, single};
+use crate::values::{Units, length, number};
 
 /// The presentational attributes that `element` has. Only these reach [`hint`], because siblings share a
 /// style by comparing them.
@@ -22,7 +24,7 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "img" | "object" => &["width", "height", "border", "hspace", "vspace", "align"],
         "embed" => &["width", "height", "hspace", "vspace", "align"],
         "iframe" => &["width", "height", "frameborder", "align"],
-        "video" => &["width", "height"],
+        "video" | "svg" => &["width", "height"],
         "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
@@ -81,6 +83,16 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
 /// The CSS of one attribute, `None` if its value is invalid.
 fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
     Some(match name {
+        "width" | "height" if tag == "svg" => {
+            // Only its sign counts here, so any `em` will do.
+            let units = Units::new(16.0, 16.0, &Media::default());
+            match svg_size(value, &units) {
+                Some((Length::Px(v) | Length::Percent(v), _)) if v < 0.0 => return None,
+                Some((Length::Px(px), true)) => format!("{name}: {px}px"),
+                Some(_) => format!("{name}: {value}"),
+                None => format!("{name}: 100%"),
+            }
+        }
         "width" | "height" => {
             let size = dimension(value)?;
             // HTML, "maps to the dimension property (ignoring zero)".
@@ -204,6 +216,32 @@ fn dimension(value: &str) -> Option<String> {
     let number = in_range(value[..len].parse::<f32>().ok()?);
     let unit = if value[len..].starts_with('%') { "%" } else { "px" };
     Some(format!("{number}{unit}"))
+}
+
+/// The longest `width` or `height` of an `<svg>` that is read, in bytes.
+const MAX_SVG_SIZE: usize = 1024;
+
+/// The `width` or `height` of an `<svg>` as CSS has it, and whether it is a number, which is in px.
+// shortcut: `var()` and `env()` are invalid here, and Chrome reads them; add them when a page needs it.
+fn svg_size(value: &str, units: &Units) -> Option<(Length, bool)> {
+    // Layout reads it again and again.
+    if value.len() > MAX_SVG_SIZE {
+        return None;
+    }
+    single(&parse_components(value), |c| match number(c) {
+        Some(px) => Some((Length::Px(px), true)),
+        None => Some((length(c, units)?, false)),
+    })
+}
+
+/// The natural size in px that the `width` or `height` of an `<svg>` gives, whose font is `em` large, and that
+/// of the root `rem`. `None` for one with a percentage or that is invalid. As in Chrome, a negative one is 0,
+/// but no hint.
+pub fn svg_length(value: &str, em: f32, rem: f32, (width, height): (f32, f32)) -> Option<f32> {
+    match svg_size(value, &Units::new(em, rem, &Media { width, height }))?.0 {
+        Length::Px(px) => Some(px.max(0.0)),
+        _ => None,
+    }
 }
 
 /// HTML, "rules for parsing non-negative integers". `None` also for one that is too large.

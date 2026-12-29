@@ -252,7 +252,8 @@ impl Flex {
             } else {
                 [s.height, s.min_height, s.max_height] = [Length::Auto; 3];
             }
-            let (w, h) = replaced_size(&s, natural, Some(width), self.known[Y]);
+            let room = width - pb[X] - margin[X][0] - margin[X][1];
+            let (w, h) = replaced_size(&s, natural.filled(room), Some(width), self.known[Y]);
             Image {
                 natural,
                 main: [w, h][self.main],
@@ -435,7 +436,7 @@ impl Flex {
             if let Some(image) = it.image.as_ref().filter(|_| fills.is_none()) {
                 let limits = it.limits[X];
                 let of_height = || {
-                    let Natural { size, ratio } = image.natural;
+                    let Natural { size, ratio, .. } = image.natural;
                     ratio.map_or(size.0, |(w, h)| other_side(it.size[Y], h, w))
                 };
                 it.size[X] = limits.clamp(limits.size.unwrap_or_else(of_height));

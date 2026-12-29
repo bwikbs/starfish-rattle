@@ -39,6 +39,66 @@ fn margins(s: &ComputedStyle) -> [Length; 4] {
     [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left]
 }
 
+// --- <svg> ---
+
+#[test]
+fn the_size_of_an_svg_is_a_css_length() {
+    let width = |value: &str| (with("svg", "width", value).width, svg_length(value, 20.0, 10.0, (400.0, 300.0)));
+    let px = |v: f32| (Length::Px(v), Some(v));
+    let full = (Length::Percent(100.0), None);
+    for (value, want) in [
+        ("30", px(30.0)),
+        ("+30", px(30.0)),
+        (" 30 ", px(30.0)),
+        ("30PX", px(30.0)),
+        ("1e1", px(10.0)),
+        ("1in", px(96.0)),
+        ("0", px(0.0)),
+        ("-0", px(0.0)),
+        ("30/**/", px(30.0)),
+        ("calc(10px + 5px)", px(15.0)),
+        ("calc(10 + 5)", px(15.0)),
+        ("1e38", px(1e9)),
+        // The page is 800 px wide, and 16 px large its font.
+        ("10vw", (Length::Px(80.0), Some(40.0))),
+        ("1em", (Length::Px(16.0), Some(20.0))),
+        ("1rem", (Length::Px(16.0), Some(10.0))),
+        ("50%", (Length::Percent(50.0), None)),
+        ("calc(10px + 5%)", (Length::Calc { percent: 5.0, px: 10.0 }, None)),
+        // It counts as 0 where it is `auto`, but does not set it.
+        ("-5", (Length::Auto, Some(0.0))),
+        ("-5px", (Length::Auto, Some(0.0))),
+        ("-5%", (Length::Auto, None)),
+        ("", full),
+        ("abc", full),
+        ("NaN", full),
+        ("auto", full),
+        ("inherit", full),
+        ("30 px", full),
+        ("30 40", full),
+        ("30;", full),
+        ("30foo", full),
+        ("30px !important", full),
+        ("30px;position:fixed", full),
+    ] {
+        assert_eq!(width(value), want, "{value}");
+    }
+    // One that is too long is not read.
+    assert_eq!(width(&format!("{}1", "0".repeat(1023))), px(1.0));
+    assert_eq!(width(&format!("{}1", "0".repeat(1024))), full);
+    assert_eq!(with("svg", "width", "30px;position:fixed").position, Position::Static);
+    assert_eq!(with("svg", "height", "30").height, Length::Px(30.0));
+}
+
+#[test]
+fn a_rule_is_above_the_size_of_an_svg() {
+    let width = |css: &str| last("<svg width=50></svg>", css, "svg").width;
+    assert_eq!(width("*{width:auto}"), Length::Auto);
+    assert_eq!(width("*{width:70px}"), Length::Px(70.0));
+    assert_eq!(plain("svg").overflow, Overflow::Hidden);
+    assert_eq!(last("<svg></svg>", "*{overflow:visible}", "svg").overflow, Overflow::Visible);
+}
+
 // --- the cascade ---
 
 #[test]

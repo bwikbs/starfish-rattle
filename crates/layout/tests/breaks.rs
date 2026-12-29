@@ -132,7 +132,7 @@ fn lines_are_those_of_chrome() {
         (10.0, "漢€(<b>1</b>", "漢¦€(1"),
         (10.0, "漢€(<b>é</b>", "漢¦€¦(é"),
         // Each text gets the char after itself, also where a `wbr` has a text in it.
-        (10.0, "<svg><wbr>x</svg>漢“<b>é</b><i>漢</i>", "x¦漢“é¦漢"),
+        (10.0, "<math><wbr>x</math>漢“<b>é</b><i>漢</i>", "x¦漢“é¦漢"),
         // Nor is a letter apart from its mark, and what is before a line break or a box does not count.
         (0.0, "<b class=bw>ab<i>&#x301;c</i></b>", "a¦b\u{301}¦c"),
         (10.0, "1<br>-1", "1¦-1"),
