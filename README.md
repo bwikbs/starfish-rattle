@@ -43,6 +43,8 @@ comes next.
 - A page from a server cannot read files. One from a public address cannot reach this computer or a private network either. The
   same holds for what a style sheet from there imports, also if the page is a local file.
 - A server has 10 seconds for a page, and then 30 for all that is in it. A lookup of a name can take longer.
+- These limits are for loading. **Nothing limits the time and memory of drawing**: a page of a few megabytes that is made for it can
+  take minutes or gigabytes. For a page that you do not trust, set limits from outside, such as with `timeout` and `ulimit -v`.
 - A page that comes with an error, such as 404, is drawn. Its status is on stderr, and the exit code is 0.
 
 ## Notes
