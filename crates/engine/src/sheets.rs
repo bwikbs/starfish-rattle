@@ -255,7 +255,9 @@ mod tests {
             "rel=stylesheet href=r.css.map", "rel=stylesheet href='r.css/'", "rel=stylesheet href=q?.css",
             // The file is there, but its type is told by the name as it is written.
             "rel=stylesheet href=r.%63ss", "rel=stylesheet href=r%2Ecss",
-            "rel=stylesheet href=file:r.css", "rel=stylesheet href=//localhost/r.css", "rel=stylesheet href=sub%2Fs.css",
+            "rel=stylesheet href=//localhost/r.css", "rel=stylesheet href=sub%2Fs.css",
+            // Chrome reads this one, but no address with a scheme is read here yet.
+            "rel=stylesheet href=file:r.css",
         ] {
             assert!(texts(&format!("<link {attributes}>"), &folder).is_empty(), "{attributes}");
         }
