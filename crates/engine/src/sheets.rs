@@ -87,7 +87,11 @@ impl Sheets<'_> {
         if self.open.len() > MAX_IMPORT_DEPTH || !url_path(address).to_ascii_lowercase().ends_with(".css") {
             return;
         }
-        let Some(path) = resolve(address, base).filter(|path| !self.open.contains(path)) else { return };
+        let Some(path) = resolve(address, base) else { return };
+        // Not `contains`, which compares name by name: in deep folders that took minutes for a sheet of addresses.
+        if self.open.iter().any(|open| open.as_os_str() == path.as_os_str()) {
+            return;
+        }
         let Some(data) = read(&path, self.left, &mut self.left) else { return };
         let css = String::from_utf8_lossy(&data).into_owned();
         drop(data);
@@ -390,6 +394,24 @@ mod tests {
         assert_eq!(linked(&folder, "a.css", &[]), ["b{}", "a{}"]);
         assert_eq!(texts("<style>@import 'a.css';</style><link rel=stylesheet href=b.css>", &folder), ["b{}", "a{}", "", "a{}", "b{}"]);
         assert_eq!(linked(&folder, "twice.css", &[]), ["x{}", "y{}", "x{}", ""]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_cycle_ends_however_its_paths_are_written() {
+        let folder = folder("spelling");
+        for address in ["./x.css", ".//x.css", "sub/../x.css", "sub/..//./x.css", "sub/./../x.css", "%78.css", ".\\\\x.css"] {
+            std::fs::write(folder.join("x.css"), format!("@import '{address}';p{{}}")).unwrap();
+            for link in ["x.css", ".//x.css"] {
+                assert_eq!(texts(&format!("<link rel=stylesheet href='{link}'>"), &folder), ["p{}"], "{address} {link}");
+            }
+            // The folder of the page is as the command line has it. A path from it can have a second spelling, but no third.
+            for end in ["/", "//", "/.", "/./", "/sub/.."] {
+                let base = PathBuf::from(format!("{}{end}", folder.display()));
+                let sheets = texts("<link rel=stylesheet href=x.css>", &base);
+                assert!(matches!(sheets.len(), 1 | 2) && sheets.iter().all(|s| s == "p{}"), "{address} {end} {sheets:?}");
+            }
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 
