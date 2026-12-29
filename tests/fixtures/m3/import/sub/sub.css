@@ -1,0 +1,4 @@
+@import '../up.css';
+@import 'own.css';
+.sub { background: #c66; border-left: 5px solid navy }
+.o3 { background: #c66; height: 24px }
