@@ -11,22 +11,27 @@ starfish render docs/examples/demo.html -o out.png --width 800
 
 ## What it draws
 
-- **Text:** wrapping, alignment, bold, underline, overline and line-through, in DejaVu Sans.
+- **Text:** wrapping, alignment, bold, italic, monospaced, underline, overline and line-through, letter spacing, preserved
+  white space, in DejaVu Sans and DejaVu Sans Mono. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
-  flexbox, lists, minimum and maximum sizes, `box-sizing`.
-- **Painting:** colours, borders, linear gradients, rounded corners, one outer shadow, opacity.
+  flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`.
+- **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
+  opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
 - **Images:** PNG and JPEG files, from paths beside the page or absolute ones.
-- **CSS:** type, class, id, child and descendant selectors, `!important`, `style=`, and presentational attributes.
+- **CSS:** type, class, id and attribute selectors with all combinators, `:first-child`, `:nth-child()`, `:not()` and the
+  like, `::before` and `::after`, `@media`, `var()`, `calc()`, `!important`, `style=`, and presentational attributes.
 
-Not yet: tables, form controls, borders of one side, boxes of inline elements, `overflow`, `z-index`, grid, italic and
-monospaced text, scripts other than Latin, Greek and Cyrillic, `@media`, `var()`, `calc()`, `:first-child` and other
-pseudo-classes, linked style sheets, JavaScript, and anything over the network. [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2 lists
-the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
+Not yet: grid, `transform`, inline SVG, quirks mode (a page without `<!DOCTYPE html>` gets the standard layout), justified
+text, logical properties such as `margin-inline`, `position: sticky`, dashed and dotted borders, radial gradients, background
+images, web fonts and CFF fonts, right-to-left text, files that are not UTF-8, linked style sheets, JavaScript, and anything
+over the network. [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2 and [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8 list the known
+differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
 
 ## Notes
 
 `tool/rattle.sh` needs a bootstrapped Rattle; set `RATTLE_HOME` to its `rattle/` folder.
-Text needs DejaVu Sans in `/usr/share/fonts/truetype/dejavu/`, or `--font PATH`.
+Text needs DejaVu Sans in `/usr/share/fonts/truetype/dejavu/`, or `--font PATH`. Korean needs a font such as NanumGothic, or
+`--font-fallback PATH`.
 
 Rattle builds are `--unproved` so far: the code is tested, and nothing in it is proved.
 Rattle runs on x86-64 Linux only.
