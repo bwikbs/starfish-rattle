@@ -7,7 +7,7 @@ use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_url::Url;
 
 use crate::charset::decode_css;
-use crate::loader::{Kind, Loader, elements, find_base};
+use crate::loader::{Kind, Loader, Rights, elements, find_base};
 
 /// The limit of the compound selectors and declarations of all sheets of a page together, which take far more memory than
 /// their text. The first rule that goes over it is dropped, and all after it, also those of a `<style>`. A sheet counts before
@@ -38,6 +38,7 @@ struct Sheets<'a> {
 impl Sheets<'_> {
     fn add_all(&mut self, doc: &Document) {
         let mut base = self.loader.as_ref().map(|loader| loader.page().clone());
+        let rights = self.loader.as_ref().map_or(Rights { files: false, private: false }, |loader| loader.rights);
         let new_base = base.as_ref().and_then(|page| find_base(doc, page));
         for (id, in_svg) in elements(doc) {
             if let Some((at, url)) = &new_base
@@ -56,40 +57,40 @@ impl Sheets<'_> {
                 if let Some(loader) = &mut self.loader {
                     loader.text = loader.text.saturating_sub(css.len() as u64);
                 }
-                self.add(css, base.as_ref());
+                self.add(css, base.as_ref(), rights);
             }
             if tag == Some("link") && !in_svg && names_sheet(doc, id, self.media)
                 && let Some(href) = doc.get_attribute(id, "href")
             {
-                self.add_linked(href, base.as_ref());
+                self.add_linked(href, base.as_ref(), rights);
             }
         }
     }
 
-    /// The addresses in `css` start from `base`.
-    fn add(&mut self, css: String, base: Option<&Url>) {
+    /// The addresses in `css` start from `base`, and `rights` say what they can reach.
+    fn add(&mut self, css: String, base: Option<&Url>, rights: Rights) {
         let sheet = parse_stylesheet_within(&css, self.media, &mut self.left);
         // It is not needed while the others are read.
         drop(css);
         for address in &sheet.imports {
-            self.add_linked(address, base);
+            self.add_linked(address, base, rights);
         }
         self.done.push(sheet);
     }
 
     /// The sheet that `address` names. One that imports itself is not loaded again.
-    fn add_linked(&mut self, address: &str, base: Option<&Url>) {
+    fn add_linked(&mut self, address: &str, base: Option<&Url>, rights: Rights) {
         let Some(loader) = &mut self.loader else { return };
         if self.open.len() > MAX_IMPORT_DEPTH || loader.is_spent() || self.left == 0 {
             return;
         }
         let Some(url) = Url::parse(address, base).filter(|url| !self.open.contains(url)) else { return };
-        let Ok(sheet) = loader.get(&url, Kind::Sheet) else { return };
+        let Ok(sheet) = loader.get(&url, Kind::Sheet, rights) else { return };
         let css = decode_css(&sheet.bytes, sheet.content_type.as_deref());
         drop(sheet.bytes);
         self.open.push(url);
         // The only address that is relative to a `data:` is its own, and it can be long.
-        self.add(css, Some(&sheet.url).filter(|url| !matches!(url, Url::Data(_))));
+        self.add(css, Some(&sheet.url).filter(|url| !matches!(url, Url::Data(_))), sheet.rights);
         self.open.pop();
     }
 }
@@ -114,6 +115,7 @@ mod tests {
     use crate::{FontPaths, load_fonts, render};
     use starfish_css::SelectorPart;
     use starfish_font::DEFAULT_REGULAR_PATH;
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
     /// A folder of its own for the test `name`, with `r.css`, which makes the page red.
@@ -152,6 +154,28 @@ mod tests {
 
     fn texts(html: &str, folder: &Path) -> Vec<String> {
         texts_within(html, folder, 1000).0
+    }
+
+    /// PLAN-M3, 2.1: also through a `data:` sheet, as deep as it is.
+    #[test]
+    fn a_sheet_from_the_internet_reaches_nothing_here() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = format!("http://{}/x", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1000]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na{}");
+            }
+        });
+        let css = format!("@import '{place}';@import \"data:text/css,@import%20%22data:text/css,@import%2520'{place}'%22;\";");
+        // Itself and the two of `data:`, and what is there for one that is from here. The page is a local one.
+        for (private, count) in [(false, 3), (true, 5), (false, 3)] {
+            let mut page = loader(Path::new("/"));
+            let mut sheets = Sheets { media: &Media::default(), loader: Some(&mut page), left: 1000, open: Vec::new(), done: Vec::new() };
+            sheets.add(css.clone(), None, Rights { files: false, private });
+            assert_eq!(sheets.done.len(), count);
+        }
     }
 
     /// The red, green and blue of the corner of the page.

@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-pub use response::{Response, read_response};
+pub use response::{Failed, Response, read_response};
 use response::message;
 
 #[derive(Debug, Clone, Copy)]
@@ -28,20 +28,20 @@ const BAD_PORTS: [u16; 83] = [
     6666, 6667, 6668, 6669, 6679, 6697, 10080,
 ];
 
-/// One request, without following redirects, and the address that answered it. The error is a message for people.
-pub fn get(host: &str, port: u16, target: &str, limits: &Limits) -> Result<(Response, IpAddr), String> {
+/// One request, without following redirects, and the address that answered it.
+pub fn get(host: &str, port: u16, target: &str, limits: &Limits) -> Result<(Response, IpAddr), Failed> {
     // Else a line break could add a header.
     if ![host, target].iter().all(|text| !text.is_empty() && text.bytes().all(|b| matches!(b, b'!'..=b'~'))) {
-        return Err("the address has a character that cannot be sent".to_string());
+        return Err("the address has a character that cannot be sent".to_string().into());
     }
     if BAD_PORTS.contains(&port) {
-        return Err(format!("port {port} is for something else than web pages"));
+        return Err(format!("port {port} is for something else than web pages").into());
     }
     time_left(limits.until).map_err(message)?;
     let found: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|e| format!("looking up {host}: {e}"))?.collect();
     let addresses = allowed(found, limits.public_only);
     if addresses.is_empty() {
-        return Err(format!("{host} is no address that this page may reach"));
+        return Err(format!("{host} is no address that this page may reach").into());
     }
     // It connects to what was checked. Another lookup could have another answer.
     let (stream, address) = connect(&addresses, limits.until, |address, time| TcpStream::connect_timeout(address, time)).map_err(message)?;

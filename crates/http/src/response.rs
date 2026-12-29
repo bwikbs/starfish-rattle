@@ -17,8 +17,23 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-/// What a server sent. Pure, so that a test needs no socket. The error is a message for people.
-pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, String> {
+/// Why there is no response.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failed {
+    /// For people.
+    pub message: String,
+    /// How many bytes of the body had come by then.
+    pub received: u64,
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Failed {
+        Failed { message, received: 0 }
+    }
+}
+
+/// What a server sent. Pure, so that a test needs no socket.
+pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, Failed> {
     let mut from = BufReader::new(from);
     let mut left = MAX_HEAD;
     let head = loop {
@@ -36,20 +51,18 @@ pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, S
     let codings = head.list("content-encoding");
     let is_known = |coding: &&str| ["gzip", "x-gzip", "deflate", "br", "zstd"].iter().any(|known| known.eq_ignore_ascii_case(coding));
     if !codings.is_empty() && codings.iter().all(is_known) {
-        return Err("it is compressed, which was not asked for".to_string());
+        return Err("it is compressed, which was not asked for".to_string().into());
     }
     let body = &mut response.body;
-    match length {
-        _ if is_chunked => read_chunks(&mut from, max_body, body)?,
-        Some(length) => read_part(&mut from, length, max_body, body)?,
-        None => {
-            from.take(max_body.saturating_add(1)).read_to_end(body).map_err(message)?;
-            if body.len() as u64 > max_body {
-                return Err(TOO_LARGE.to_string());
-            }
-        }
+    let result = match length {
+        _ if is_chunked => read_chunks(&mut from, max_body, body),
+        Some(length) => read_part(&mut from, length, max_body, body),
+        None => read_rest(&mut from, max_body, body),
+    };
+    match result {
+        Ok(()) => Ok(response),
+        Err(message) => Err(Failed { message, received: response.body.len() as u64 }),
     }
-    Ok(response)
 }
 
 const TOO_LARGE: &str = "it is too large";
@@ -89,6 +102,7 @@ fn read_head<R: BufRead>(from: &mut R, left: &mut u64) -> Result<Head, String> {
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
         let line = read_line(from, left)?;
+        let line = line.trim_end_matches('\r');
         if line.is_empty() {
             return Ok(Head { status, can_be_chunked, headers });
         }
@@ -118,7 +132,8 @@ fn read_line<R: BufRead>(from: &mut R, left: &mut u64) -> Result<String, String>
         return Err("it has a NUL in its headers".to_string());
     }
     let line: String = line.iter().map(|b| char::from(*b)).collect();
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    let line = line.trim_end_matches('\n');
+    Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
 }
 
 impl Head {
@@ -189,6 +204,12 @@ fn split_list(text: &str) -> Vec<&str> {
     values
 }
 
+/// Up to the end of the connection.
+fn read_rest<R: BufRead>(from: &mut R, max: u64, body: &mut Vec<u8>) -> Result<(), String> {
+    from.take(max.saturating_add(1)).read_to_end(body).map_err(message)?;
+    if body.len() as u64 > max { Err(TOO_LARGE.to_string()) } else { Ok(()) }
+}
+
 /// Adds `length` bytes to `body`, which may become `max` long. The server's word for it takes no memory.
 fn read_part<R: BufRead>(from: &mut R, length: u64, max: u64, body: &mut Vec<u8>) -> Result<(), String> {
     if length > max.saturating_sub(body.len() as u64) {
@@ -228,7 +249,11 @@ mod tests {
     fn read(text: &str) -> Result<Response, String> {
         // Each char is a byte.
         let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
-        read_response(&mut &bytes[..], MAX)
+        read_response(&mut &bytes[..], MAX).map_err(|failed| failed.message)
+    }
+
+    fn failure(mut from: impl Read) -> Failed {
+        read_response(&mut from, MAX).unwrap_err()
     }
 
     /// The body of a response with these headers.
@@ -290,10 +315,9 @@ mod tests {
         // These would go on forever.
         for part in ["y", "X: y\r\n", " y\r\n", "\u{E9}"] {
             let endless = std::io::Read::chain(&b"HTTP/1.1 200 OK\r\n"[..], Endless(part.as_bytes().to_vec(), 0));
-            assert_eq!(read_response(&mut { endless }, MAX), Err("its headers are too long".to_string()), "{part}");
+            assert_eq!(failure(endless).message, "its headers are too long", "{part}");
         }
-        let endless = read_response(&mut Endless(b"HTTP/1.1 100 C\r\n\r\n".to_vec(), 0), MAX);
-        assert_eq!(endless, Err("its headers are too long".to_string()));
+        assert_eq!(failure(Endless(b"HTTP/1.1 100 C\r\n\r\n".to_vec(), 0)).message, "its headers are too long");
     }
 
     /// Its text again and again.
@@ -355,7 +379,7 @@ mod tests {
         for headers in ["", "Transfer-Encoding: chunked\r\n"] {
             let head = format!("HTTP/1.1 200 OK\r\n{headers}\r\n");
             let endless = std::io::Read::chain(head.as_bytes(), Endless(b"1\r\na\r\n".to_vec(), 0));
-            assert_eq!(read_response(&mut { endless }, MAX), Err(TOO_LARGE.to_string()), "{headers}");
+            assert_eq!(failure(endless).message, TOO_LARGE, "{headers}");
         }
     }
 
@@ -374,7 +398,7 @@ mod tests {
         for sent in [
             "", "3", "3\r\n", "3\r\nab", "3\r\nabc", "3\r\nabc\r\n", "3\r\nabc\r\n0", "abc", "\r\nabc\r\n0\r\n", ";\r\nabc\r\n0\r\n", "+3\r\nabc\r\n0\r\n",
             "-3\r\nabc\r\n0\r\n", "0x3\r\nabc\r\n0\r\n", " 3\r\nabc\r\n0\r\n", "3\t\r\nabc\r\n0\r\n", "3 x\r\nabc\r\n0\r\n", "3\r\nabc0\r\n", "3\r\nabcd\r\n0\r\n",
-            "3\r\nabc\r\n\r\n0\r\n", "\u{B3}\r\nabc\r\n0\r\n", "00000000000000003\r\nabc\r\n0\r\n",
+            "3\r\nabc\r\n\r\n0\r\n", "3\r\r\nabc\r\n0\r\n\r\n", "3\r\nabc\r\r\n0\r\n\r\n", "3\r\nabc\r\n0\r\r\n\r\n", "\u{B3}\r\nabc\r\n0\r\n", "00000000000000003\r\nabc\r\n0\r\n",
         ] {
             assert!(body(CHUNKED, sent).is_err(), "{sent:?}");
         }
@@ -476,8 +500,21 @@ mod tests {
             }
         }
         for sent in ["", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\n\r\nabc", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc"] {
-            let result = read_response(&mut std::io::Read::chain(sent.as_bytes(), Late), MAX);
-            assert_eq!(result, Err("the server took too long".to_string()), "{sent:?}");
+            let received = if sent.ends_with("abc") { 3 } else { 0 };
+            let expected = Failed { message: "the server took too long".to_string(), received };
+            assert_eq!(failure(std::io::Read::chain(sent.as_bytes(), Late)), expected, "{sent:?}");
         }
+    }
+
+    #[test]
+    fn what_came_of_a_body_that_fails() {
+        for (sent, received) in [
+            ("Content-Length: 4\r\n\r\nabc", 3), ("Content-Length: 1001\r\n\r\nabc", 0), ("Content-Encoding: gzip\r\n\r\nabc", 0),
+            ("Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n5\r\nbc", 3), ("Transfer-Encoding: chunked\r\n\r\n1\r\na\r\nx", 1),
+        ] {
+            assert_eq!(failure(format!("HTTP/1.1 200 OK\r\n{sent}").as_bytes()).received, received, "{sent}");
+        }
+        // One more than fits tells that it is too large.
+        assert_eq!(failure(std::io::Read::chain(&b"HTTP/1.1 200 OK\r\n\r\n"[..], Endless(b"a".to_vec(), 0))).received, MAX + 1);
     }
 }

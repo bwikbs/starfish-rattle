@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use starfish_dom::{Document, NodeId};
-use starfish_http::{Limits, Response, is_public};
+use starfish_http::{Failed, Limits, Response, is_public};
 use starfish_url::{Url, decode_data};
 
 use crate::charset::decode_html;
@@ -18,7 +18,7 @@ pub const MAX_PAGE_SHEETS: u64 = 8 * 1024 * 1024;
 pub const MAX_PAGE_HTML: u64 = 8 * 1024 * 1024;
 /// The limit of one image, in bytes.
 pub const MAX_IMAGE_FILE: u64 = 64 * 1024 * 1024;
-/// The limit of all bytes read for images of a page. Those that failed count, too.
+/// The limit of all bytes read for images of a page. Those of one that failed count, too, also what a server sent of it.
 pub const MAX_PAGE_FILES: u64 = 256 * 1024 * 1024;
 
 /// How many files, `data:` and `http:` URLs a page may ask for. Those that failed count, too, and each redirect.
@@ -33,12 +33,20 @@ const MAX_PAGE_TIME: Duration = Duration::from_secs(30);
 /// escaped, and all addresses after it take its length.
 const MAX_BASE: usize = 3 * 4096;
 
+/// What a page or a sheet may ask for, besides `data:` and what is on the internet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rights {
+    pub files: bool,
+    /// What servers on this computer and in a private network have.
+    pub private: bool,
+}
+
 /// Loads what a page asks for. It holds what is left of the page's limits, so each page needs one of its own.
 #[derive(Debug)]
 pub struct Loader {
     page: Url,
-    /// Whether the page is from the internet, and may reach only what is there, too.
-    public: bool,
+    /// Those of the page itself. A sheet has its own.
+    pub(crate) rights: Rights,
     /// What the server said of the page. It is 200 for a file.
     status: u16,
     /// When servers are asked for nothing more.
@@ -58,6 +66,8 @@ pub(crate) struct Resource {
     pub url: Url,
     pub content_type: Option<String>,
     pub bytes: Vec<u8>,
+    /// For what it imports.
+    pub rights: Rights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,9 +76,9 @@ pub(crate) enum Kind { Page, Sheet, Image }
 impl Loader {
     /// A `page` from a server may reach only the internet, as nothing says here where the server is. `load_page` knows it.
     pub fn new(page: Url) -> Loader {
-        let public = matches!(page, Url::Http { .. });
+        let rights = Rights { files: page.is_file(), private: !matches!(page, Url::Http { .. }) };
         let (requests, html, text, images) = (MAX_PAGE_REQUESTS, MAX_PAGE_HTML, MAX_PAGE_SHEETS, MAX_PAGE_FILES);
-        Loader { page, public, status: 200, until: None, requests, html, text, images }
+        Loader { page, rights, status: 200, until: None, requests, html, text, images }
     }
 
     /// What the server said of the page, if that is an error. The page is what it sent with it.
@@ -85,14 +95,15 @@ impl Loader {
         self.requests == 0
     }
 
-    /// The only way to what a page names. `kind` decides the limit, and which type will do. The error is a message for people.
-    pub(crate) fn get(&mut self, url: &Url, kind: Kind) -> Result<Resource, String> {
+    /// The only way to what a page names. `kind` decides the limit, and which type will do, and `rights` are of what
+    /// names it. The error is a message for people.
+    pub(crate) fn get(&mut self, url: &Url, kind: Kind, rights: Rights) -> Result<Resource, String> {
         let (content_type, bytes) = match url {
-            Url::Http { .. } => return self.get_http(url, kind, starfish_http::get),
+            Url::Http { .. } => return self.get_http(url, kind, rights, starfish_http::get),
             Url::File(path) => {
                 self.count_request()?;
-                if !self.page.is_file() {
-                    return Err("only a page that is a file may read one".to_string());
+                if !rights.files {
+                    return Err("only a page that is a file may read one, and its own sheets".to_string());
                 }
                 // The name as it is written, with its escapes, tells the type of a file.
                 if kind == Kind::Sheet && !path.to_ascii_lowercase().ends_with(".css") {
@@ -121,7 +132,7 @@ impl Loader {
                 (Some(media_type), bytes)
             }
         };
-        Ok(Resource { url: url.clone(), content_type, bytes })
+        Ok(Resource { url: url.clone(), content_type, bytes, rights })
     }
 
     fn count_request(&mut self) -> Result<(), String> {
@@ -139,25 +150,29 @@ impl Loader {
     }
 
     /// Follows redirects, with all checks for each. `fetch` is `starfish_http::get`, but in tests.
-    // shortcut: a body that is cut off takes nothing from what the page may still have, only from its time; upgrade when
-    // `starfish_http` tells how much it read.
     fn get_http(
         &mut self,
         url: &Url,
         kind: Kind,
-        mut fetch: impl FnMut(&str, u16, &str, &Limits) -> Result<(Response, IpAddr), String>,
+        rights: Rights,
+        mut fetch: impl FnMut(&str, u16, &str, &Limits) -> Result<(Response, IpAddr), Failed>,
     ) -> Result<Resource, String> {
         let now = Instant::now();
         let until = *self.until.get_or_insert(now + MAX_PAGE_TIME);
         let (max, left) = self.left(kind);
-        let mut limits = Limits { body: max.min(*left), until: until.min(now + MAX_REQUEST_TIME), public_only: self.public };
+        let mut limits = Limits { body: max.min(*left), until: until.min(now + MAX_REQUEST_TIME), public_only: !rights.private };
         let (mut next, mut place) = (Some(url.clone()), String::new());
         for _ in 0..=MAX_REDIRECTS {
             let Some(url @ Url::Http { host, port, target }) = &next else {
                 return Err(format!("it redirects to {:?}, which cannot be loaded", place.chars().take(200).collect::<String>()));
             };
             self.count_request()?;
-            let (response, address) = fetch(host, *port, target, &limits)?;
+            let result = fetch(host, *port, target, &limits);
+            // Also of one that is of no use, else a page could have a server send without an end.
+            let received = result.as_ref().map_or_else(|failed| failed.received, |(response, _)| response.body.len() as u64);
+            let (_, left) = self.left(kind);
+            *left = left.saturating_sub(received);
+            let (response, address) = result.map_err(|failed| failed.message)?;
             // Else a server on the internet could send us to one in the network around us.
             limits.public_only |= is_public(address);
             if let Some(location) = response.location {
@@ -165,15 +180,14 @@ impl Loader {
                 place = location;
                 continue;
             }
+            let rights = Rights { files: false, private: !limits.public_only };
             match kind {
-                Kind::Page => (self.public, self.status) = (limits.public_only, response.status),
+                Kind::Page => (self.rights, self.status) = (rights, response.status),
                 Kind::Sheet if response.status >= 400 => return Err(format!("the server answered {}", response.status)),
                 Kind::Sheet if !response.content_type.as_deref().is_none_or(is_css) => return Err("it is no style sheet".to_string()),
                 _ => {}
             }
-            let (_, left) = self.left(kind);
-            *left = left.saturating_sub(response.body.len() as u64);
-            return Ok(Resource { url: url.clone(), content_type: response.content_type, bytes: response.body });
+            return Ok(Resource { url: url.clone(), content_type: response.content_type, bytes: response.body, rights });
         }
         Err("it redirects too often".to_string())
     }
@@ -199,8 +213,8 @@ pub fn load_page(input: &str) -> Result<(String, Loader), String> {
         let url = Url::parse(input, None).ok_or_else(|| format!("reading {input}: it is no address that can be loaded"))?;
         let mut loader = Loader::new(url.clone());
         // What the user names can be anywhere.
-        loader.public = false;
-        let page = loader.get(&url, Kind::Page).map_err(|e| format!("reading {input}: {e}"))?;
+        loader.rights.private = true;
+        let page = loader.get(&url, Kind::Page, loader.rights).map_err(|e| format!("reading {input}: {e}"))?;
         // The time for what is in it starts anew.
         loader.until = None;
         loader.page = page.url;
@@ -283,7 +297,7 @@ mod tests {
     fn get(loader: &mut Loader, url: &str, kind: Kind) -> Result<Vec<u8>, String> {
         let page = loader.page().clone();
         let url = Url::parse(url, Some(&page)).ok_or("no URL")?;
-        let resource = loader.get(&url, kind)?;
+        let resource = loader.get(&url, kind, loader.rights)?;
         assert_eq!(resource.url, url);
         Ok(resource.bytes)
     }
@@ -388,7 +402,7 @@ mod tests {
         // One that is too large in itself takes nothing.
         let mut loader = data_loader();
         let large = Url::Data(format!(",{}", "a".repeat(MAX_IMAGE_FILE as usize + 1)));
-        assert!(loader.get(&large, Kind::Image).is_err());
+        assert!(loader.get(&large, Kind::Image, loader.rights).is_err());
         assert_eq!(loader.images, MAX_PAGE_FILES);
     }
 
@@ -751,10 +765,10 @@ mod tests {
     fn follow(loader: &mut Loader, answers: &[(IpAddr, Option<&str>)]) -> (Result<String, String>, Vec<(String, Limits)>) {
         let mut asked = Vec::new();
         let url = Url::parse("http://h/0", None).unwrap();
-        let result = loader.get_http(&url, Kind::Image, |host, port, target, limits| {
+        let result = loader.get_http(&url, Kind::Image, loader.rights, |host, port, target, limits| {
             let (address, location) = answers[asked.len()];
             asked.push((format!("{host}:{port}{target}"), *limits));
-            if limits.public_only && !is_public(address) { Err("not public".to_string()) } else { Ok((response(location), address)) }
+            if limits.public_only && !is_public(address) { Err("not public".to_string().into()) } else { Ok((response(location), address)) }
         });
         (result.map(|resource| resource.url.to_string()), asked)
     }
@@ -841,7 +855,7 @@ mod tests {
     #[test]
     fn a_page_from_the_internet_reaches_nothing_here() {
         let mut public = Loader::new(Url::parse("http://h/", None).unwrap());
-        assert!(public.public);
+        assert!(!public.rights.private);
         assert_eq!(follow(&mut public, &[(PUBLIC, None)]).0, Ok("http://h/0".to_string()));
         assert_eq!(follow(&mut public, &[(LOCAL, None)]).0, Err("not public".to_string()));
         assert_eq!(follow(&mut public, &[(PUBLIC, Some("/1")), (LOCAL, None)]).0, Err("not public".to_string()));
@@ -871,15 +885,58 @@ mod tests {
         let url = Url::parse("http://h/0", None).unwrap();
         for (address, is_from_internet) in [(LOCAL, false), (PUBLIC, true)] {
             let mut loader = data_loader();
-            loader.get_http(&url, Kind::Page, |_, _, _, _| Ok((response(None), address))).unwrap();
-            assert_eq!(loader.public, is_from_internet);
+            loader.get_http(&url, Kind::Page, loader.rights, |_, _, _, _| Ok((response(None), address))).unwrap();
+            assert_eq!(loader.rights, Rights { files: false, private: !is_from_internet });
         }
         // What is in a page does not change where the page is from.
         let mut loader = data_loader();
         assert!(follow(&mut loader, &[(PUBLIC, None)]).0.is_ok());
-        assert!(!loader.public);
+        assert!(loader.rights.private);
         let port = serve(vec![("/", ok("text/html", b""))]);
-        assert!(!page_at(port, "/").1.public);
+        assert!(page_at(port, "/").1.rights.private);
+    }
+
+    /// A sheet may ask for no more than the server that sent it could, nor than what imports it.
+    #[test]
+    fn a_sheet_has_the_rights_of_where_it_is_from() {
+        let url = Url::parse("http://h/0", None).unwrap();
+        for (places, private, expected) in [
+            (vec![LOCAL], true, true), (vec![PUBLIC], true, false), (vec![PUBLIC], false, false), (vec![LOCAL, PUBLIC], true, false),
+        ] {
+            let mut loader = Loader::new(Url::parse("file:///a", None).unwrap());
+            let (mut asked, last) = (0, places.len() - 1);
+            let sheet = loader.get_http(&url, Kind::Sheet, Rights { files: true, private }, |_, _, _, limits| {
+                assert_eq!(limits.public_only, !private || places[..asked].contains(&PUBLIC));
+                asked += 1;
+                Ok((response(if asked <= last { Some("/1") } else { None }), places[asked - 1]))
+            });
+            assert_eq!(sheet.unwrap().rights, Rights { files: false, private: expected }, "{places:?}");
+            // The page keeps its own.
+            assert_eq!(loader.rights, Rights { files: true, private: true });
+        }
+    }
+
+    /// Chrome reads the file. The same file is there for the page, before and after.
+    #[test]
+    fn a_sheet_from_a_server_imports_no_file() {
+        let folder = folder("sheet-rights");
+        std::fs::write(folder.join("r.css"), "@import 'sub/r.css';").unwrap();
+        std::fs::write(folder.join("sub/r.css"), "a{}").unwrap();
+        let file = format!("file://{}/r.css", folder.display());
+        let all = format!("@import '{file}';@import \"data:text/css,@import '{file}'\";@import 'deep.css';");
+        let port = serve(vec![("/s.css", ok("text/css", all.as_bytes())), ("/deep.css", ok("text/css", format!("@import '{file}';").as_bytes())), ("/to", redirect("/s.css"))]);
+        let sheets = |html: String| {
+            let mut loader = self::loader(&folder);
+            let found = crate::sheets::author_sheets(&starfish_html::parse(&html), &starfish_css::Media::default(), Some(&mut loader));
+            (found.len(), MAX_PAGE_REQUESTS - loader.requests)
+        };
+        let (own, others) = ("<link rel=stylesheet href=r.css>", format!("<link rel=stylesheet href=http://127.0.0.1:{port}/s.css>"));
+        assert_eq!(sheets(own.to_string()), (2, 2));
+        // It, the `data:` one and `deep.css`. The three imports of the file are asked for, and refused.
+        assert_eq!(sheets(others.clone()), (3, 6));
+        assert_eq!(sheets(others.replace("s.css", "to")), (3, 7));
+        assert_eq!(sheets(format!("{own}{others}{own}")), (2 + 3 + 2, 2 + 6 + 2));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// Each as in Chrome.
@@ -893,7 +950,8 @@ mod tests {
         for (path, is_sheet) in [("/ok", true), ("/odd", true), ("/none", true), ("/204", true), ("/plain", false), ("/cssx", false), ("/399", true), ("/400", false), ("/404", false)] {
             let mut loader = page_at(port, "/").1;
             assert_eq!(get(&mut loader, path, Kind::Sheet).is_ok(), is_sheet, "{path}");
-            assert_eq!(loader.text, MAX_PAGE_SHEETS - if is_sheet && path != "/204" { 3 } else { 0 }, "{path}");
+            // What came is counted, of use or not.
+            assert_eq!(loader.text, MAX_PAGE_SHEETS - if path != "/204" { 3 } else { 0 }, "{path}");
             // An image is told by its bytes.
             assert!(get(&mut loader, path, Kind::Image).is_ok(), "{path}");
         }
@@ -917,6 +975,7 @@ mod tests {
     fn servers_have_the_limits_of_files() {
         let port = serve(vec![
             ("/", ok("text/html", b"")), ("/3", ok("text/css", b"a{}")), ("/4", ok("text/css", b"a{} ")),
+            ("/cut", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc".to_vec()), ("/endless", b"HTTP/1.1 200 OK\r\n\r\nabcdefghi".to_vec()),
             ("/large", b"HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\n\r\n".to_vec()), ("/fits", b"HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\n\r\n".to_vec()),
         ]);
         let mut loader = page_at(port, "/").1;
@@ -928,6 +987,14 @@ mod tests {
         assert!(get(&mut loader, "/4", Kind::Image).is_ok());
         assert!(get(&mut loader, "/3", Kind::Image).is_err());
         assert_eq!((loader.text, loader.images), (0, 2));
+        // One that is cut off takes what came of it, and one that goes over all that is left takes it.
+        for kind in [Kind::Sheet, Kind::Image] {
+            (loader.text, loader.images) = (8, 8);
+            for (path, left) in [("/cut", 5), ("/cut", 2), ("/endless", 0)] {
+                assert!(get(&mut loader, path, kind).is_err());
+                assert_eq!(*loader.left(kind).1, left, "{path}");
+            }
+        }
         let load = |path: &str| load_page(&format!("http://127.0.0.1:{port}{path}")).unwrap_err();
         assert!(load("/large").ends_with(": it is too large"));
         assert!(!load("/fits").ends_with(": it is too large"));

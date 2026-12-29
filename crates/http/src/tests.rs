@@ -41,7 +41,7 @@ fn limits() -> Limits {
 }
 
 fn get_from(port: u16, limits: &Limits) -> Result<Response, String> {
-    get("127.0.0.1", port, "/x", limits).map(|(response, _)| response)
+    get("127.0.0.1", port, "/x", limits).map(|(response, _)| response).map_err(|failed| failed.message)
 }
 
 // From starfish-rs crates/net/src/http.rs @ a905b2d. The redirects are followed in starfish_engine.
@@ -148,7 +148,7 @@ fn a_server_that_goes_away_is_an_error() {
 fn what_is_not_asked_for() {
     let port = serve(ok("text/css", b""));
     for (host, target) in [("127.0.0.1", "/a b"), ("127.0.0.1", "/a\r\nX: y"), ("127.0.0.1", "/\u{E9}"), ("127.0.0.1", "/\x7F"), ("127.0.0.1", ""), ("127.0.0.1\r\nX: y", "/"), ("127.0.0.1 ", "/"), ("", "/")] {
-        let message = get(host, port, target, &limits()).unwrap_err();
+        let message = get(host, port, target, &limits()).unwrap_err().message;
         assert_eq!(message, "the address has a character that cannot be sent", "{host:?} {target:?}");
     }
     assert!(get("127.0.0.1", port, "/!~", &limits()).is_ok());
@@ -158,7 +158,7 @@ fn what_is_not_asked_for() {
     assert!(BAD_PORTS.is_sorted() && !BAD_PORTS.contains(&80) && !BAD_PORTS.contains(&8080));
     // `h` is no name that is looked up here, as there is no time left.
     let late = Limits { until: Instant::now(), ..limits() };
-    assert_eq!(get("h", 80, "/", &late).unwrap_err(), "the server took too long");
+    assert_eq!(get("h", 80, "/", &late).unwrap_err().message, "the server took too long");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn a_page_from_the_internet_reaches_nothing_here() {
     let port = serve(ok("text/css", b"a{}"));
     for host in ["127.0.0.1", "localhost"] {
         assert!(get(host, port, "/", &limits()).is_ok(), "{host}");
-        let message = get(host, port, "/", &Limits { public_only: true, ..limits() }).unwrap_err();
+        let message = get(host, port, "/", &Limits { public_only: true, ..limits() }).unwrap_err().message;
         assert_eq!(message, format!("{host} is no address that this page may reach"));
     }
 }
