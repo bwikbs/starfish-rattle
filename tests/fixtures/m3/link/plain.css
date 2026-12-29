@@ -1,0 +1,3 @@
+.plain { background: #6c6; padding: 4px }
+@media (width: 400px) { .narrow { background: #6c6 } }
+@media print { p { background: red } }

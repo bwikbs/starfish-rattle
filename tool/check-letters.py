@@ -31,7 +31,7 @@ def letters(font):
 
 pages = sys.argv[1:]
 if not pages:
-    lines = [line.split() for name in ("m2-pages.txt", "m2b-pages.txt")
+    lines = [line.split() for name in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt")
              for line in (ROOT / "tool" / name).read_text().splitlines() if line and line[0] != "#"]
     pages = [ROOT / line[1] for line in lines]
 known, failed = letters(FONT), False
