@@ -32,7 +32,7 @@ pub use starfish_dom::NodeId;
 pub use vars::CustomProps;
 
 use cascade::{Origin, OwnDecls, cascade, place_rules};
-use generate::{Contents, Generated, Item, Texts, generate, has_content};
+use generate::{Contents, Generated, Item, Texts, generate, has_content, triangle};
 use matching::{Matcher, Subject};
 use properties::FontFamilies;
 use values::Units;
@@ -92,7 +92,8 @@ fn make(made: &mut Vec<Generated>, texts: &mut Texts, doc: &Document, open: &Ope
         && has_content(doc, open.node)
         && let Some(text) = texts.text(items, doc, open.node)
     {
-        made.push(Generated { of: open.node, first, text, style: Rc::clone(style) });
+        let name = if first { "::before" } else { "::after" };
+        made.push(Generated { of: open.node, name, text, style: Rc::clone(style) });
     }
 }
 
@@ -197,6 +198,10 @@ fn cascade_tree(
                     if style.display == Display::Inline && matches!(subject.tag, "button" | "input" | "select" | "textarea") {
                         style.display = Display::InlineBlock;
                     }
+                    if style.list_item {
+                        let matched = matcher.matched_rules(&hits, Some(PseudoElement::Marker));
+                        style.list_item = !contents.hides_marker(&matched, style.custom.as_ref(), &mut vars);
+                    }
                     let style = Rc::new(style);
                     let rem = if is_root { style.font_size } else { root_font_size };
                     // Most pages have rules for `*::before` without `content`, and that must cost little.
@@ -231,6 +236,8 @@ fn cascade_tree(
             let hidden = style.display == Display::None || path.last().is_some_and(|open| open.hidden);
             let open = Open { node, subject, before, after, hidden };
             make(&mut made, &mut texts, doc, &open, true);
+            // After that one, to be put before it.
+            made.extend(triangle(doc, node, &style).filter(|_| !hidden));
             path.push(open);
             tree.styles[node.index()] = Some(style);
         }
@@ -1098,7 +1105,7 @@ mod tests {
         // A color the engine doesn't know must not cost the border.
         for color in [
             "CanvasText", "ThreeDShadow", "hsl(calc(1) 2% 3%)", "hsla(from red h s l)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
-            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "env(x)",
+            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
@@ -1112,7 +1119,7 @@ mod tests {
             assert_eq!(border(&css), (want, solid, blue()), "{width}");
         }
         // A `var()` without a value is `unset`.
-        for word in ["none", "initial", "unset", "Revert", "revert-layer", "var(--x)", "1px solid var(--x)"] {
+        for word in ["none", "initial", "unset", "Revert", "revert-layer", "var(--x)", "1px solid var(--x)", "1px solid env(x)"] {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }
@@ -1406,8 +1413,8 @@ mod tests {
             let doc = parse(&format!("<!DOCTYPE html>{html}"));
             let tree = |share: bool| cascade_tree(&doc, &[parse_stylesheet(&css)], &Media::default(), share);
             let ((with, made), (without, alone)) = (tree(true), tree(false));
-            let parts = |made: &[Generated]| -> Vec<(NodeId, bool, String, ComputedStyle)> {
-                made.iter().map(|g| (g.of, g.first, g.text.clone(), (*g.style).clone())).collect()
+            let parts = |made: &[Generated]| -> Vec<(NodeId, &'static str, String, ComputedStyle)> {
+                made.iter().map(|g| (g.of, g.name, g.text.clone(), (*g.style).clone())).collect()
             };
             assert_eq!(parts(&made), parts(&alone), "{html} {css}");
             boxes += made.iter().filter(|g| Rc::strong_count(&g.style) > 1).count();

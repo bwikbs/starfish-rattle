@@ -137,6 +137,8 @@ pub enum ListStyleType {
     Circle,
     Square,
     Decimal,
+    /// The triangle of a `<summary>`.
+    Disclosure,
     None,
 }
 
@@ -241,6 +243,8 @@ pub enum WhiteSpace {
     Pre,
     PreWrap,
     PreLine,
+    /// `pre-line` with `text-wrap: nowrap`, which no word of `white-space` has.
+    PreLineNowrap,
 }
 
 impl WhiteSpace {
@@ -249,11 +253,23 @@ impl WhiteSpace {
     }
 
     pub fn keeps_newlines(self) -> bool {
-        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNowrap)
     }
 
     pub fn wraps(self) -> bool {
-        !matches!(self, WhiteSpace::Nowrap | WhiteSpace::Pre)
+        !matches!(self, WhiteSpace::Nowrap | WhiteSpace::Pre | WhiteSpace::PreLineNowrap)
+    }
+
+    /// With `text-wrap-mode`, which is the half of `white-space` that says whether lines wrap.
+    pub(crate) fn with_wrap(self, wraps: bool) -> WhiteSpace {
+        match (self, wraps) {
+            (WhiteSpace::Normal | WhiteSpace::Nowrap, true) => WhiteSpace::Normal,
+            (WhiteSpace::Normal | WhiteSpace::Nowrap, false) => WhiteSpace::Nowrap,
+            (WhiteSpace::Pre | WhiteSpace::PreWrap, true) => WhiteSpace::PreWrap,
+            (WhiteSpace::Pre | WhiteSpace::PreWrap, false) => WhiteSpace::Pre,
+            (WhiteSpace::PreLine | WhiteSpace::PreLineNowrap, true) => WhiteSpace::PreLine,
+            (WhiteSpace::PreLine | WhiteSpace::PreLineNowrap, false) => WhiteSpace::PreLineNowrap,
+        }
     }
 }
 
@@ -337,6 +353,9 @@ pub enum LineHeight {
 pub struct ComputedStyle {
     // box generation
     pub display: Display,
+    /// Whether `display` is `list-item`, which is a block here, and `::marker` leaves the marker. Only the UA
+    /// sheet can say it, for `<summary>`.
+    pub list_item: bool,
 
     // box dimensions
     pub box_sizing: BoxSizing,
@@ -421,6 +440,9 @@ pub struct ComputedStyle {
     /// first.
     pub decorations: Option<Rc<Vec<Decoration>>>,
     pub list_style_type: ListStyleType,
+    /// `list-style-position: inside`.
+    // shortcut: only the triangle of a `<summary>` heeds it; the other markers are outside whatever it says.
+    pub list_inside: bool,
     /// `oblique` too.
     pub italic: bool,
     /// Not with `collapse` either.
@@ -482,6 +504,7 @@ impl ComputedStyle {
     pub fn initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
+            list_item: false,
             box_sizing: BoxSizing::ContentBox,
             width: Length::Auto,
             height: Length::Auto,
@@ -538,6 +561,7 @@ impl ComputedStyle {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            list_inside: false,
             italic: false,
             visible: true,
             white_space: WhiteSpace::Normal,
@@ -573,6 +597,7 @@ impl ComputedStyle {
         child.text_align = self.text_align;
         child.font_family = Rc::clone(&self.font_family);
         child.list_style_type = self.list_style_type;
+        child.list_inside = self.list_inside;
         child.decorations = self.decorations.clone();
         child.italic = self.italic;
         child.visible = self.visible;
@@ -599,6 +624,7 @@ mod tests {
         let zero = Length::Px(0.0);
         let want = ComputedStyle {
             display: Display::Inline,
+            list_item: false,
             box_sizing: BoxSizing::ContentBox,
             width: Length::Auto,
             height: Length::Auto,
@@ -655,6 +681,7 @@ mod tests {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            list_inside: false,
             italic: false,
             visible: true,
             white_space: WhiteSpace::Normal,
@@ -707,12 +734,13 @@ mod tests {
     fn white_space_words() {
         use WhiteSpace::*;
         let of = |w: WhiteSpace| (w.keeps_spaces(), w.keeps_newlines(), w.wraps());
-        assert_eq!([Normal, Nowrap, Pre, PreWrap, PreLine].map(of), [
+        assert_eq!([Normal, Nowrap, Pre, PreWrap, PreLine, PreLineNowrap].map(of), [
             (false, false, true),
             (false, false, false),
             (true, true, false),
             (true, true, true),
             (false, true, true),
+            (false, true, false),
         ]);
     }
 

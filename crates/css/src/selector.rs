@@ -95,6 +95,8 @@ pub enum Pseudo {
 pub enum PseudoElement {
     Before,
     After,
+    /// Only its `content` counts, and only for a `<summary>`.
+    Marker,
 }
 
 impl Compound {

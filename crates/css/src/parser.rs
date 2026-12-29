@@ -296,7 +296,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The value and whether it ended with `!important`. `None` if it is one with a `var()` or for one
+    /// The value and whether it ended with `!important`. `None` if it is one with a `var()` or `env()` or for one
     /// (`custom`) and malformed. All other values are checked by their properties.
     fn build_value(&self, toks: &[Spanned], custom: bool) -> Option<(Value, bool)> {
         let toks = trim_whitespace(toks);
@@ -418,21 +418,25 @@ fn count_compounds(toks: &[Spanned]) -> usize {
 }
 
 fn is_var(tok: &Token) -> bool {
-    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var"))
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var")) || is_env(tok)
+}
+
+fn is_env(tok: &Token) -> bool {
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("env"))
 }
 
 /// What closes the blocks that `toks` leaves open at the end of the source, so that text can come after them.
-/// `None` if `toks` is no `<declaration-value>` (CSS Syntax 3, 8.2) or has a malformed `var()`.
+/// `None` if `toks` is no `<declaration-value>` (CSS Syntax 3, 8.2) or has a malformed `var()` or `env()`.
 // shortcut: a string without its end at the end of the source stays open, and a bad url passes; the
 // tokenizer has to tell both.
 fn missing_closers(toks: &[Spanned]) -> Option<String> {
-    // The closer of each open block, and whether it is that of a `var()`.
+    // The closer of each open block, and whether it is that of a `var()` or `env()`.
     let mut open: Vec<(Token, bool)> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         match &t.tok {
             Token::Function(_) => {
                 let var = is_var(&t.tok);
-                if var && !starts_with_name(&toks[i + 1..]) {
+                if var && !starts_with_name(&toks[i + 1..], is_env(&t.tok)) {
                     return None;
                 }
                 open.push((Token::RightParen, var));
@@ -460,11 +464,12 @@ fn missing_closers(toks: &[Spanned]) -> Option<String> {
     Some(open.iter().rev().map(closer).collect())
 }
 
-/// Whether the arguments of a `var()` start with a name, and only a comma follows it.
-fn starts_with_name(toks: &[Spanned]) -> bool {
+/// Whether the arguments of a `var()` start with a name, and only a comma follows it. Those of an `env()` can have any
+/// name, and whole numbers after it.
+fn starts_with_name(toks: &[Spanned], env: bool) -> bool {
     let mut toks = toks.iter().map(|t| &t.tok).filter(|tok| **tok != Token::Whitespace);
-    matches!(toks.next(), Some(Token::Ident(name)) if name.starts_with("--") && name.len() > 2)
-        && matches!(toks.next(), None | Some(Token::Comma | Token::RightParen))
+    matches!(toks.next(), Some(Token::Ident(name)) if env || (name.starts_with("--") && name.len() > 2))
+        && matches!(toks.find(|tok| !matches!(tok, Token::Number(n) if env && *n >= 0.0 && n.fract() == 0.0)), None | Some(Token::Comma | Token::RightParen))
 }
 
 /// How many tokens the first component value has, and whether it is closed: it is one token, or a
@@ -488,6 +493,43 @@ pub(crate) fn component_len(toks: &[Spanned]) -> (usize, bool) {
         }
     }
     (toks.len(), false)
+}
+
+/// `component_len` for the many blocks in `toks`, which it reads only once.
+pub(crate) struct Blocks<'a> {
+    toks: &'a [Spanned],
+    /// Where each block or function ends, by its first token. `usize::MAX` is for one that is not closed.
+    ends: Vec<usize>,
+}
+
+impl<'a> Blocks<'a> {
+    pub(crate) fn new(toks: &'a [Spanned]) -> Blocks<'a> {
+        let mut ends = vec![usize::MAX; toks.len()];
+        // Only where they start: each can be as many as the bytes of a sheet.
+        let mut open: Vec<usize> = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            if matches!(t.tok, Token::LeftParen | Token::Function(_) | Token::LeftBracket | Token::LeftBrace) {
+                open.push(i);
+                continue;
+            }
+            let closes = open.last().is_some_and(|start: &usize| match toks[*start].tok {
+                Token::LeftBracket => t.tok == Token::RightBracket,
+                Token::LeftBrace => t.tok == Token::RightBrace,
+                _ => t.tok == Token::RightParen,
+            });
+            if closes && let Some(start) = open.pop() {
+                ends[start] = i + 1;
+            }
+        }
+        Blocks { toks, ends }
+    }
+
+    /// `component_len` of `part`, which is a part of `toks` that starts with a block or function.
+    pub(crate) fn len(&self, part: &[Spanned]) -> (usize, bool) {
+        let at = self.toks.partition_point(|t| t.start < part[0].start);
+        let len = self.ends[at] - at;
+        (len.min(part.len()), len <= part.len())
+    }
 }
 
 /// The parts between the commas that are in no block or function.
@@ -701,6 +743,7 @@ impl Parser<'_> {
         let pseudo = match name.as_str() {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
+            "marker" => Some(PseudoElement::Marker),
             _ => None,
         };
         builder.set_element(name, pseudo);

@@ -326,8 +326,8 @@ fn long_texts_are_cut() {
     // All of a page.
     let (doc, _) = style(&format!("<input value={}>", &long[..60_000]).repeat(100), "");
     let all: usize = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("::value")).map(|n| text(&doc, n).len()).sum();
-    assert!((4 << 20..(4 << 20) + 400).contains(&all), "{all}");
+    assert!((1 << 20..(1 << 20) + 400).contains(&all), "{all}");
     let (doc, _) = style(&"<textarea rows=999999999></textarea>".repeat(1000), "");
     let lines: usize = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("::rows")).map(|n| text(&doc, n).matches(EMPTY).count()).sum();
-    assert!((260_000..265_000).contains(&lines), "{lines}");
+    assert!((65_000..67_000).contains(&lines), "{lines}");
 }

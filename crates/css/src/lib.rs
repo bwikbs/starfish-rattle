@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn pseudo_element_without_a_box_matches_nothing() {
-        for css in ["p::marker", "p:first-line", "p::first-letter", "p::selection", "::slotted(a)", "::-webkit-foo"] {
+        for css in ["p::backdrop", "p:first-line", "p::first-letter", "p::selection", "::slotted(a)", "::-webkit-foo"] {
             let c = compound(css);
             assert!(matches!(c.pseudos[..], [Pseudo::Never]), "{css}: {c:?}");
         }

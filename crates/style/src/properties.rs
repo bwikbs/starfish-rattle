@@ -135,7 +135,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
                 copy(style, from, name, is_parent, pending);
             }
         }
-        "display" => style.display = from.display,
+        "display" => (style.display, style.list_item) = (from.display, from.list_item),
         "box-sizing" => style.box_sizing = from.box_sizing,
         "width" => style.width = from.width,
         "height" => style.height = from.height,
@@ -242,9 +242,12 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         }
         "text-align" => style.text_align = from.text_align,
         "text-decoration" | "text-decoration-line" => style.text_decoration_line = from.text_decoration_line,
-        "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
+        "list-style-type" => style.list_style_type = from.list_style_type,
+        "list-style-position" => style.list_inside = from.list_inside,
+        "list-style" => (style.list_style_type, style.list_inside) = (from.list_style_type, from.list_inside),
         "visibility" => style.visible = from.visible,
         "white-space" => style.white_space = from.white_space,
+        "text-wrap" | "text-wrap-mode" => style.white_space = style.white_space.with_wrap(from.white_space.wraps()),
         "text-transform" => style.text_transform = from.text_transform,
         "word-break" => style.word_break = from.word_break,
         "overflow-wrap" | "word-wrap" => style.overflow_wrap = from.overflow_wrap,
@@ -333,7 +336,13 @@ pub(crate) fn apply_declaration(
         return apply_border(style, comps, sides, part, units, pending);
     }
     match physical(&decl.name) {
-        "display" => set(&mut style.display, display_of(comps)),
+        "display" => {
+            // shortcut: that of a page is not valid; needs the markers of all elements in layout.
+            let item = units.is_ua && single(comps, |c| is_word(c, "list-item").then_some(())).is_some();
+            let valid = set(&mut style.display, if item { Some(Display::Block) } else { display_of(comps) });
+            style.list_item = if valid { item } else { style.list_item };
+            valid
+        }
         "box-sizing" => set(
             &mut style.box_sizing,
             one_of(comps, &[("content-box", BoxSizing::ContentBox), ("border-box", BoxSizing::BorderBox)]),
@@ -461,6 +470,11 @@ pub(crate) fn apply_declaration(
         "text-indent" => set(&mut style.text_indent, single(comps, any)),
         "text-transform" => set(&mut style.text_transform, text_transform_of(comps)),
         "white-space" => set(&mut style.white_space, white_space_of(comps)),
+        name @ ("text-wrap" | "text-wrap-mode") => {
+            let wraps = text_wrap_of(comps, name == "text-wrap");
+            let of = style.white_space;
+            set(&mut style.white_space, wraps.map(|wraps| of.with_wrap(wraps)))
+        }
         "word-break" => {
             // It works like `overflow-wrap: anywhere` (CSS Text 3 §5.2).
             // shortcut: an `overflow-wrap` after it takes it away; needs a value of its own in `WordBreak`.
@@ -490,7 +504,12 @@ pub(crate) fn apply_declaration(
         }
         "text-decoration" => set(&mut style.text_decoration_line, text_decoration_of(comps, units)),
         "list-style-type" => set(&mut style.list_style_type, list_style_type_of(comps)),
-        "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
+        "list-style-position" => set(&mut style.list_inside, one_of(comps, &[("inside", true), ("outside", false)])),
+        "list-style" => {
+            let kind = list_style_of(comps);
+            let inside = kind.map(|_| comps.iter().any(|c| is_word(c, "inside")));
+            set(&mut style.list_style_type, kind) && set(&mut style.list_inside, inside)
+        }
         "table-layout" => set(&mut style.table_fixed, one_of(comps, &[("auto", false), ("fixed", true)])),
         // All other words look as `auto` does.
         "appearance" | "-webkit-appearance" => {
@@ -908,6 +927,19 @@ fn white_space_of(comps: &[Component]) -> Option<WhiteSpace> {
     ])
 }
 
+/// Whether lines wrap with `text-wrap`, or with `text-wrap-mode` if that has no `styles`.
+// shortcut: all styles break lines as `auto` does; needs a value in `ComputedStyle` and the breaks of `balance`.
+fn text_wrap_of(comps: &[Component], styles: bool) -> Option<bool> {
+    let mode = |c: &Component| if is_word(c, "nowrap") { Some(false) } else { is_word(c, "wrap").then_some(true) };
+    let is_style = |c: &Component| styles && ["auto", "balance", "pretty", "stable"].iter().any(|word| is_word(c, word));
+    match comps {
+        [c] if is_style(c) => Some(true),
+        [c] => mode(c),
+        [c, style] | [style, c] if is_style(style) => mode(c),
+        _ => None,
+    }
+}
+
 /// `flex: none | initial | [<grow> <shrink>? || <basis>]` as (grow, shrink, basis).
 fn flex_of(comps: &[Component], basis: impl Fn(&Component) -> Option<Length>) -> Option<(f32, f32, Length)> {
     let words = [("none", (0.0, 0.0, Length::Auto)), ("initial", (0.0, 1.0, Length::Auto))];
@@ -1000,13 +1032,14 @@ fn list_style_type_of(comps: &[Component]) -> Option<ListStyleType> {
         ("circle", ListStyleType::Circle),
         ("square", ListStyleType::Square),
         ("decimal", ListStyleType::Decimal),
+        ("disclosure-closed", ListStyleType::Disclosure),
         ("none", ListStyleType::None),
     ])
 }
 
 /// The type in `list-style: <type> || <position> || <image>`. A `none` is for the type or the image,
 /// whichever is not there.
-// shortcut: `inside` and an image are ignored; upgrade when `ComputedStyle` has them.
+// shortcut: an image is ignored; upgrade when `ComputedStyle` has it.
 fn list_style_of(comps: &[Component]) -> Option<ListStyleType> {
     let mut kind = None;
     let (mut position, mut image, mut nones) = (false, false, 0);
@@ -1209,7 +1242,7 @@ fn is_substitution(c: &Component) -> bool {
         return false;
     };
     match name.as_str() {
-        "env" | "attr" | "if" => !raw_args.is_empty(),
+        "attr" | "if" => !raw_args.is_empty(),
         // A function of the page's own.
         _ => name.starts_with("--") && name.len() > 2,
     }

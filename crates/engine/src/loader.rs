@@ -12,9 +12,10 @@ use starfish_url::{Url, decode_data};
 use crate::charset::decode_html;
 use crate::files::read;
 
-/// The limit of the text of all sheets of a page, in bytes. That of `<style>` counts, but is never left out.
+/// The limit of the text of all sheets of a page, in bytes, as they came and as UTF-8. That of `<style>` counts, but is never
+/// left out.
 pub const MAX_PAGE_SHEETS: u64 = 8 * 1024 * 1024;
-/// The limit of a page that a server sends, in bytes.
+/// The limit of a page that a server sends, in bytes, as it came and as UTF-8.
 pub const MAX_PAGE_HTML: u64 = 8 * 1024 * 1024;
 /// The limit of one image, in bytes.
 pub const MAX_IMAGE_FILE: u64 = 64 * 1024 * 1024;
@@ -54,7 +55,8 @@ pub struct Loader {
     requests: u32,
     /// How many bytes the page itself may have, if it is from a server.
     html: u64,
-    /// How many bytes of sheets the page may still have. One that is larger is as a missing one, and takes nothing.
+    /// How many bytes of sheets the page may still have. One that is larger is as a missing one, and takes nothing, unless
+    /// it is only its text that is.
     pub(crate) text: u64,
     /// And of images. One that goes over it leaves nothing for those after it.
     pub(crate) images: u64,
@@ -218,7 +220,11 @@ pub fn load_page(input: &str) -> Result<(String, Loader), String> {
         // The time for what is in it starts anew.
         loader.until = None;
         loader.page = page.url;
-        return Ok((decode_html(&page.bytes, page.content_type.as_deref(), false), loader));
+        let html = decode_html(&page.bytes, page.content_type.as_deref(), false);
+        if html.len() as u64 > MAX_PAGE_HTML {
+            return Err(format!("reading {input}: its text is too large"));
+        }
+        return Ok((html, loader));
     }
     let named = if has_scheme("file:") {
         let path = Url::parse(input, None).and_then(|url| url.to_path());

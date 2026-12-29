@@ -1142,20 +1142,20 @@ mod tests {
     }
 
     /// Each is laid out twice, once for its height and once in its place, however wide or high it
-    /// is (promise 14).
+    /// is (promise 14), and however many tables are around it.
     #[test]
-    fn a_cell_is_measured_once_for_each_table_around_it() {
+    fn a_cell_is_measured_once() {
         let html = "<table id=t1><tr><td id=a colspan=2>x<td id=b rowspan=2 style='height:90px'>y<tr><td>z</table>";
         let nested = format!(
             "<table style='height:200px'><tr><td id=c><table><tr><td>{html}</table></table>"
         );
-        for (html, outer) in [(html.to_string(), 0), (nested, 2)] {
+        for html in [html.to_string(), nested] {
             let (doc, t) = build(&html, "td{height:50%}");
             let tree = layout(&doc, &t, 300.0, &DefaultMeasurer);
             assert_placed_once(&tree);
             for id in ["a", "b"] {
                 let cell = tree.box_for(by_id(&tree, &doc, id).style.node()).unwrap();
-                assert_eq!(tree.memo[cell.index()].visits, (1, 1 + outer), "{id}");
+                assert_eq!(tree.memo[cell.index()].visits, (1, 1), "{id}");
             }
         }
         // Three boxes for each element: more of them would go over the stack of a test (see

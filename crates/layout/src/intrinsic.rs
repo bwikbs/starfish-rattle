@@ -199,7 +199,8 @@ fn flex_widths<M: TextMeasurer>(
         }
         gap_before = gap;
     }
-    (min, max)
+    // The margins of the items can be negative. `max` is no less than `min`.
+    (min.max(0.0), max)
 }
 
 /// The content height of an item that is stretched to that of the only line of the row `id`,

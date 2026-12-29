@@ -372,6 +372,12 @@ impl Run {
                 Bit::Newline => self.word(Piece::Break(None), b.style, true),
                 Bit::Space => {
                     let at = self.words.len();
+                    // The text starts after the triangle of a <summary>, and has no space there.
+                    if let Some(last) = self.words.last()
+                        && cx.doc.tag_name(last.style.node()) == Some("::marker")
+                    {
+                        continue;
+                    }
                     if let Some(aside) = self.asides.last_mut().filter(|a| a.word == at) {
                         aside.before_space = true;
                     }

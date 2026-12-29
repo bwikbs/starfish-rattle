@@ -1,7 +1,7 @@
 //! Form controls: where they are, how large they are, and where their text is. All was compared with
 //! Chrome 159, whose letters have other widths.
 
-use starfish_css::{Media, parse_stylesheet};
+use starfish_css::{Media, Stylesheet, parse_stylesheet};
 use starfish_dom::Document;
 use starfish_html::parse;
 use starfish_layout::{
@@ -38,8 +38,17 @@ struct Page {
 /// 400 px wide, in 14px DejaVu Sans.
 fn page(html: &str) -> Page {
     let css = "body, input, button, select, textarea { margin: 0; font: 14px 'DejaVu Sans' }";
+    of_sheets(html, &[parse_stylesheet(css)])
+}
+
+/// The same with this sheet, in 16px.
+fn styled(html: &str, css: &str) -> Page {
+    of_sheets(html, &[parse_stylesheet("body { margin: 0; font-size: 16px }"), parse_stylesheet(css)])
+}
+
+fn of_sheets(html: &str, sheets: &[Stylesheet]) -> Page {
     let mut doc = parse(&format!("<!DOCTYPE html>{html}"));
-    let styled = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
+    let styled = style_page(&mut doc, sheets, &Media::default());
     let view = Viewport::from_width(400.0);
     let tree = layout(&doc, &styled, view, &ImageSizes::new(), &Fixed);
     Page { doc, tree }
@@ -369,4 +378,76 @@ fn many_controls_and_large_numbers() {
     for tag in ["input", "textarea", "select"] {
         assert!(p.one(tag).iter().all(|v| v.is_finite()), "{tag}");
     }
+}
+
+/// `content` is all that is heeded of a `::marker`, and Chrome does not heed its `display` either.
+#[test]
+fn a_marker_without_content_hides_the_triangle() {
+    let none = "summary::marker { content: '' }";
+    for (css, x) in [
+        (none, 0.0),
+        ("summary::marker { content: none }", 0.0),
+        ("summary::marker { content: '' / 'a' }", 0.0),
+        ("summary { --e: '' } summary::marker { content: var(--e) }", 0.0),
+        ("summary::marker { content: var(--no) }", 16.9375),
+        ("summary::marker { content: normal }", 16.9375),
+        ("summary::marker { content: bad }", 16.9375),
+        ("::marker { content: '' }", 0.0),
+        ("details > summary::marker { content: '' }", 0.0),
+        ("summary::marker, summary::-webkit-details-marker { display: none; content: '' }", 0.0),
+        ("details::marker { content: '' }", 16.9375),
+        ("summary::marker { display: none }", 16.9375),
+        ("summary::-webkit-details-marker { display: none; content: '' }", 16.9375),
+        (&format!("{none} summary::marker {{ content: normal }}"), 16.9375),
+        (&format!("{none} summary::marker {{ all: initial }}"), 16.9375),
+        ("summary::marker { content: '' !important } summary::marker { content: normal }", 0.0),
+        ("summary::before { content: ''; padding-left: 9px }", 25.9375),
+    ] {
+        // Two, as the second takes over the style of the first.
+        let page = styled("<details><summary>a</summary></details><details><summary>Title</summary></details>", css);
+        assert_eq!(page.word("Title")[0], x, "{css}");
+    }
+}
+
+/// Where the text of a <summary> is in Chrome, which has a triangle before some.
+#[test]
+fn a_summary_has_room_for_its_triangle() {
+    let details = |style: &str, html: &str| {
+        format!("<div style='font-size:16px'><details style='{style}'>{html}</details></div>")
+    };
+    let own = |style: &str| details("", &format!("<summary style='{style}'>Title</summary>x"));
+    for (html, x) in [
+        (own(""), 16.9375),
+        ("<details open style='font-size:16px'><summary>Title</summary>x</details>".to_string(), 16.9375),
+        (details("", "<summary>\n Title</summary>"), 16.9375),
+        (details("font-size:13px", "<summary>Title</summary>"), 13.765625),
+        (details("font-size:20px", "<summary>Title</summary>"), 21.1875),
+        (details("font-size:33px", "<summary>Title</summary>"), 34.953125),
+        (own("text-indent:20px"), 36.9375),
+        (own("float:left"), 16.9375),
+        (own("display:block"), 0.0),
+        (own("display:flex"), 0.0),
+        (own("list-style:none"), 0.0),
+        (own("list-style-type:none"), 0.0),
+        (own("list-style:outside"), 0.0),
+        (own("list-style:outside disclosure-closed"), 0.0),
+        (own("list-style:disclosure-closed"), 0.0),
+        (own("list-style:inside disclosure-closed"), 16.9375),
+        (own("list-style-position:outside"), 0.0),
+        (own("list-style-position:outside;list-style-position:inside"), 16.9375),
+        (own("list-style-position:bad"), 16.9375),
+        (own("list-style-position:unset"), 0.0),
+        (details("list-style-position:outside", "<summary>Title</summary>"), 16.9375),
+        (details("", "<summary><p>Title</p></summary>"), 0.0),
+        (details("width:20px", "<summary>Title</summary>"), 0.0),
+        ("<summary>Title</summary>".to_string(), 0.0),
+        ("<details open><summary>a</summary><summary>Title</summary></details>".to_string(), 0.0),
+        ("<details open><div><summary>Title</summary></div></details>".to_string(), 0.0),
+    ] {
+        assert_eq!(page(&html).word("Title")[0], x, "{html}");
+    }
+    // It makes no line higher, and the open one is wider than high.
+    let all = page("<details><summary>a</summary></details><details open><summary>b</summary></details>");
+    assert_eq!(all.all("summary").iter().map(|b| b[3]).collect::<Vec<f32>>(), [16.0, 16.0]);
+    assert_eq!(all.all("::marker"), [[0.0, 3.0, 8.0, 10.0], [0.0, 20.0, 10.0, 8.0]]);
 }

@@ -193,6 +193,23 @@ mod tests {
         assert!(error(&["dump", "dom", &input]).starts_with(&format!("reading {input}: ")));
     }
 
+    /// PLAN-M3, 8.6: 0x80 is one byte of windows-1252, and three of UTF-8.
+    #[test]
+    fn a_page_from_a_server_has_a_limit_for_its_text() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let input = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1000]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n");
+                let _ = stream.write_all(&[0x80; 3_000_000]);
+            }
+        });
+        assert_eq!(error(&["dump", "dom", &input]), format!("reading {input}: its text is too large"));
+    }
+
     #[test]
     fn bad_arguments_are_errors() {
         let cases: [(&[&str], &str); 10] = [

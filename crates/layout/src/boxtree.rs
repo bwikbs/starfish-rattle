@@ -789,6 +789,7 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         ListStyleType::Circle => "\u{25E6}".to_string(),
         ListStyleType::Square => "\u{25AA}".to_string(),
         ListStyleType::Decimal => format!("{number}."),
+        ListStyleType::Disclosure => "\u{25B8}".to_string(),
     };
     let mut marker = LayoutBox::new(BoxKind::Marker, style);
     marker.text = Some(text);
@@ -1111,7 +1112,7 @@ pub fn marker_symbol(kind: ListStyleType, ascent: f32) -> Option<(f32, f32)> {
         ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
             Some((offset, ((offset + 1.0) / 2.0).floor()))
         }
-        ListStyleType::Decimal | ListStyleType::None => None,
+        ListStyleType::Decimal | ListStyleType::Disclosure | ListStyleType::None => None,
     }
 }
 

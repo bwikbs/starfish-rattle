@@ -1459,3 +1459,18 @@ fn lines_and_middles_are_whole_64ths() {
         assert_eq!(got.join(", "), want, "{css}");
     }
 }
+
+/// The width that a flex container in another one has of its content is not negative (Chrome).
+#[test]
+fn negative_margins_make_no_negative_width() {
+    for (css, x) in [("", 0.0), ("flex-direction:column", 0.0), ("flex-wrap:wrap", 0.0), ("padding:0 3px", 6.0)] {
+        for width in [0, 300] {
+            let css = format!(
+                "body,p{{margin:0}} #o{{float:left;display:flex}} #f{{display:flex;{css}}} #w{{width:{width}px}} \
+                 b{{flex:none;width:7px}} p{{width:5px;margin-left:-20px}}"
+            );
+            let page = build("<div id=w><div id=o><div id=f><p></p></div><b id=n></b></div></div>", &css);
+            assert_eq!((page.content("n").x, page.content("o").width), (x, x + 7.0), "{css}");
+        }
+    }
+}
