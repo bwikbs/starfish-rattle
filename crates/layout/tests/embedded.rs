@@ -82,6 +82,12 @@ const PAGES: &str = r##"
 8 8 200 60 | 208 8 300 60 | <div style=display:flex;height:60px><video id=a width=100 height=30 style=width:auto;height:auto></video><iframe id=b style=border:0></iframe></div>
 50 8 300 150 | - | <div style='display:flex;flex-direction:column;align-items:center;height:60px'><iframe id=a style=border:0></iframe></div>
 10 10 306 60 | 318 10 72 60 | <table><tr><td id=a><iframe width=100% height=50></iframe><td id=b><canvas width=70 height=10></canvas></table>
+# Nothing of an <svg> is there yet.
+- | - | <svg width=50 height=20><iframe id=a></iframe></svg>
+- | - | <svg width=50 height=20><canvas id=a></canvas></svg>
+- | - | <svg width=50 height=20><video id=a></video></svg>
+- | - | <svg width=50 height=20><g><audio id=a controls></audio></g></svg>
+- | - | <svg width=50 height=20><object id=a></object></svg>
 "##;
 
 #[test]

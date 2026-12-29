@@ -70,7 +70,8 @@ dialog { position: absolute; border: solid; padding: 1em; background: white; col
 iframe { border: 2px solid; border-color: #9a9a9a #eee #eee #9a9a9a }
 audio  { width: 300px; height: 54px }
 [hidden], dialog:not([open]) { display: none }
-audio:not([controls]), embed:not([src]):not([type]) { display: none !important }
+audio:not([controls]), embed:not([src]):not([type]), svg iframe, svg video, svg canvas, svg audio, svg object {
+  display: none !important }
 input, button, select, textarea {
   margin: 0; font: 13.3333px Arial; letter-spacing: normal; text-transform: none; text-indent: 0; text-align: start;
   color: black; appearance: auto }
