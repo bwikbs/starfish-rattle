@@ -769,3 +769,43 @@ fn shared_styles_have_the_size_of_their_parent() {
         .collect();
     assert_eq!(sizes, [13.0, 13.0, 16.0, 16.0]);
 }
+
+/// `text-wrap` is a half of `white-space`, and the last of the two counts for that half (Chrome 159).
+#[test]
+fn text_wrap_and_white_space() {
+    use WhiteSpace::*;
+    for (css, want) in [
+        ("text-wrap: nowrap", Nowrap),
+        ("text-wrap-mode: nowrap", Nowrap),
+        ("text-wrap: balance nowrap", Nowrap),
+        ("text-wrap: NOWRAP pretty", Nowrap),
+        ("text-wrap: nowrap; text-wrap: wrap", Normal),
+        ("text-wrap: nowrap; text-wrap-mode: wrap", Normal),
+        ("text-wrap: nowrap; text-wrap: balance", Normal),
+        ("text-wrap: nowrap; text-wrap: pretty", Normal),
+        ("text-wrap: nowrap; text-wrap: stable", Normal),
+        ("text-wrap: nowrap; text-wrap: auto", Normal),
+        ("white-space: nowrap; text-wrap: wrap", Normal),
+        ("white-space: pre; text-wrap: wrap", PreWrap),
+        ("white-space: pre-wrap; text-wrap: nowrap", Pre),
+        ("white-space: pre-line; text-wrap: nowrap", PreLineNowrap),
+        ("white-space: pre-line; text-wrap: nowrap; text-wrap: wrap", PreLine),
+        ("text-wrap: nowrap; white-space: normal", Normal),
+        ("text-wrap: nowrap; white-space: pre-wrap", PreWrap),
+        ("text-wrap: nowrap !important; white-space: pre-wrap", Pre),
+        ("white-space: pre; text-wrap: initial", PreWrap),
+        ("white-space: pre; text-wrap-mode: unset", PreWrap),
+        ("text-wrap: env(x, nowrap)", Nowrap),
+        // Not valid.
+        ("text-wrap: nowrap; text-wrap: wrap wrap", Nowrap),
+        ("text-wrap: nowrap; text-wrap: balance pretty", Nowrap),
+        ("text-wrap: nowrap; text-wrap: avoid-orphans", Nowrap),
+        ("text-wrap: nowrap; text-wrap-mode: balance", Nowrap),
+        ("text-wrap: nowrap; text-wrap-mode: wrap balance", Nowrap),
+    ] {
+        assert_eq!(p(&format!("p {{ {css} }}")).white_space, want, "{css}");
+    }
+    // Each half is inherited alone.
+    assert_eq!(p("div { white-space: pre-line } p { text-wrap: nowrap }").white_space, PreLineNowrap);
+    assert_eq!(p("div { text-wrap: nowrap } p { white-space: pre-wrap; text-wrap: inherit }").white_space, Pre);
+}

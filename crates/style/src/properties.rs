@@ -245,6 +245,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
         "visibility" => style.visible = from.visible,
         "white-space" => style.white_space = from.white_space,
+        "text-wrap" | "text-wrap-mode" => style.white_space = style.white_space.with_wrap(from.white_space.wraps()),
         "text-transform" => style.text_transform = from.text_transform,
         "word-break" => style.word_break = from.word_break,
         "overflow-wrap" | "word-wrap" => style.overflow_wrap = from.overflow_wrap,
@@ -461,6 +462,11 @@ pub(crate) fn apply_declaration(
         "text-indent" => set(&mut style.text_indent, single(comps, any)),
         "text-transform" => set(&mut style.text_transform, text_transform_of(comps)),
         "white-space" => set(&mut style.white_space, white_space_of(comps)),
+        name @ ("text-wrap" | "text-wrap-mode") => {
+            let wraps = text_wrap_of(comps, name == "text-wrap");
+            let of = style.white_space;
+            set(&mut style.white_space, wraps.map(|wraps| of.with_wrap(wraps)))
+        }
         "word-break" => {
             // It works like `overflow-wrap: anywhere` (CSS Text 3 §5.2).
             // shortcut: an `overflow-wrap` after it takes it away; needs a value of its own in `WordBreak`.
@@ -906,6 +912,19 @@ fn white_space_of(comps: &[Component]) -> Option<WhiteSpace> {
         // shortcut: its spaces hang at the end of a line, and do not wrap; needs a value in `WhiteSpace`.
         ("break-spaces", WhiteSpace::PreWrap),
     ])
+}
+
+/// Whether lines wrap with `text-wrap`, or with `text-wrap-mode` if that has no `styles`.
+// shortcut: all styles break lines as `auto` does; needs a value in `ComputedStyle` and the breaks of `balance`.
+fn text_wrap_of(comps: &[Component], styles: bool) -> Option<bool> {
+    let mode = |c: &Component| if is_word(c, "nowrap") { Some(false) } else { is_word(c, "wrap").then_some(true) };
+    let is_style = |c: &Component| styles && ["auto", "balance", "pretty", "stable"].iter().any(|word| is_word(c, word));
+    match comps {
+        [c] if is_style(c) => Some(true),
+        [c] => mode(c),
+        [c, style] | [style, c] if is_style(style) => mode(c),
+        _ => None,
+    }
 }
 
 /// `flex: none | initial | [<grow> <shrink>? || <basis>]` as (grow, shrink, basis).
