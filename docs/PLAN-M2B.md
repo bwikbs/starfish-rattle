@@ -195,8 +195,11 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `width`와 `height` 속성이 다 있는 `<video>`에 CSS가 `width: auto; height: auto`를 주면 Chrome은 폭을 가득 채우고, 여기서는 300px이다. quirks 모드의 셀에서 `<video>`와 `<audio>` 옆의 글은 나뉜다(Chrome은 이미지처럼 붙여 둔다).
 - 논리 속성은 언제나 왼쪽에서 오른쪽, 위에서 아래다: `direction`과 `writing-mode`를 읽지 않는다. `border-start-start-radius` 등은 없다(`border-top-left-radius` 등 모서리 하나의 속성도 아직 없다).
 - `<body>`의 `vlink`와 `alink`는 읽지 않는다: 방문했거나 누르고 있는 링크가 없다.
-- 빈 블록만 든 `<li>`의 마커는 내용 폭에 맞춘 상자(float, flex 아이템, 셀)의 폭에 들지 않는다(Chrome은 점의 폭 7px을 더한다). 인라인이 쪼개진 높이 있는 블록(`<li><a><div style="height:5px">`)은 마커와 같은 줄로 내려가지 않는다. 빈 `<table>`만 든 `<li>`에는 마커의 자리가 없다.
-- `<li>`는 `display: block`이어도 목록의 항목이다(Chrome에서는 마커가 없다).
+- 빈 블록만 든 `<li>`의 마커는 내용 폭에 맞춘 상자(float, flex 아이템, 셀)의 폭에 들지 않는다(Chrome은 점의 폭 7px을 더한다). 인라인이 쪼개진 높이 있는 블록(`<li><a><div style="height:5px">`)은 마커와 같은 줄로 내려가지 않는다. 빈 `<table>`이나 블록인 이미지(`<iframe>` 등도)만 든 `<li>`에는 마커도 그 자리도 없다. 세로 flex 아이템인 `<li>`는 마커보다 낮게 줄어든다. `height: 0`이고 빈 블록이 든 `<li>`의 다음 항목은 16px 위에 있다.
+- `<li>`는 `display: block`이어도 목록의 항목이다(Chrome에서는 마커가 없다): `height: 1px`이고 빈 블록이 든 것은 19px 높이이고(Chrome 1px), `<hr>`만 든 것도 그렇다(Chrome 2px). `list-style: none`이면 같다. 385쪽 가운데 그런 `<li>`에 점이 보이는 쪽은 하나다.
+- quirks 모드에서 목록 밖의 `<li>`는 첫 내용이 블록이면 마커가 한 줄을 차지하지만, 점은 항목의 왼쪽 밖에 있다(Chrome은 안쪽에 둔다). 첫 내용이 글이면 Chrome은 글을 점의 폭만큼 민다. `display: block`인 것에도 그 줄이 있다(Chrome은 없다).
+- quirks 모드에서 높이를 모르는 상자 안의 이미지는 `min-height`와 `max-height`의 `%`를 바깥 높이로 계산한다. Chrome은 깨진 이미지에만 그렇게 한다(`<iframe>` 등은 Chrome과 같다).
+- `<svg>` 안의 `<iframe>`, `<video>`, `<canvas>`, `<audio>`, `<object>`는 상자가 없다. `<svg>` 자체의 자리가 없는 것은 그대로다.
 - 블록이 쪼갠 인라인이 다음 줄에서 닫히면 그 줄의 높이에 들지 않는다.
 - 비었거나 float만 든 인라인은, 뒤의 낱말이 다음 줄이나 float 아래로 내려갈 때 Chrome과 다른 줄의 높이에 들 수 있다(`vertical-align`이나 `line-height`가 있으면 보인다).
 - 첫 블록이 flex 컨테이너이거나 안쪽 목록의 `<li>`이면 마커가 없다(`boxtree.rs`의 `insert_marker`). 첫 블록이 반투명하면 마커도 함께 반투명하다.

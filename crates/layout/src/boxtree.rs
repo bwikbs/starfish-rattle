@@ -207,7 +207,8 @@ pub(crate) struct Memo {
     pub reads_height: bool,
     /// Whether percentages of a height in it are of the next box around it: in quirks mode, where it has
     /// no height of its own. Not for a block in a cell (as in Chrome). An anonymous block has that of the
-    /// block it is in.
+    /// block it is in. For embedded content: whether it is in such a box, whose height does not count
+    /// for `min-height` and `max-height` then.
     pub passes_height: bool,
     /// The marker of the list item it is a child of is on its first line.
     pub has_marker: bool,
@@ -913,7 +914,7 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
         .copied()
         .filter(|_| gives);
     // From the innermost ones outwards.
-    for id in ids.into_iter().rev() {
+    for id in ids.iter().rev().copied() {
         let stretches = is_flex(&tree, id, styled);
         let is_block = |c: &&BoxId| tree.get(**c).level == Level::Block;
         let blocks: Vec<BoxId> = tree
@@ -968,6 +969,22 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
             }
         });
         tree.memo[id.index()].reads_height = reads;
+    }
+    if doc.mode == Mode::Quirks {
+        for id in ids {
+            let passes = tree.memo[id.index()].passes_height && !fills_height(&tree, id, doc);
+            for c in tree.get(id).children.clone() {
+                let b = tree.get(c);
+                // shortcut: in Chrome an <img> that is not broken is as these; have it here when pages
+                // need it.
+                let is_embedded = b.kind == BoxKind::Image
+                    && b.level != Level::Positioned
+                    && doc.tag_name(b.style.node()) != Some("img");
+                if is_embedded || b.kind == BoxKind::InlineBox {
+                    tree.memo[c.index()].passes_height = passes;
+                }
+            }
+        }
     }
     tree
 }

@@ -2,7 +2,7 @@
 //! The size of an image, and of the room for embedded content.
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, integer};
+use starfish_style::{ComputedStyle, Length, integer};
 
 use crate::Cx;
 use crate::measure::TextMeasurer;
@@ -82,6 +82,15 @@ pub(crate) fn natural<M: TextMeasurer>(node: NodeId, cx: &Cx<M>) -> Natural {
     }
 }
 
+/// Has `min-height` and `max-height` not count if they are percentages.
+pub(crate) fn drop_percent_limits(style: &mut ComputedStyle) {
+    for limit in [&mut style.min_height, &mut style.max_height] {
+        if limit.has_percent() {
+            *limit = Length::Auto;
+        }
+    }
+}
+
 /// The other side of an image one side of which is `v` long, and `from` by nature.
 pub(crate) fn other_side(v: f32, from: f32, to: f32) -> f32 {
     cut(v * to / from)
@@ -129,7 +138,7 @@ pub(crate) fn replaced_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_style::{BoxSizing, Length};
+    use starfish_style::BoxSizing;
 
     const AUTO: Length = Length::Auto;
     const PICTURE: Natural = Natural {

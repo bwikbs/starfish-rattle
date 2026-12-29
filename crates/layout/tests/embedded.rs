@@ -82,6 +82,20 @@ const PAGES: &str = r##"
 8 8 200 60 | 208 8 300 60 | <div style=display:flex;height:60px><video id=a width=100 height=30 style=width:auto;height:auto></video><iframe id=b style=border:0></iframe></div>
 50 8 300 150 | - | <div style='display:flex;flex-direction:column;align-items:center;height:60px'><iframe id=a style=border:0></iframe></div>
 10 10 306 60 | 318 10 72 60 | <table><tr><td id=a><iframe width=100% height=50></iframe><td id=b><canvas width=70 height=10></canvas></table>
+# In quirks mode, limits in percent do not count in a box with `height: auto`, but `height` does, and all
+# do for a broken <img>.
+8 8 384 1000 | - | quirks:<div><video id=a width=600 height=1000 style=max-width:100%;max-height:100%></video></div>
+8 8 300 1000 | - | quirks:<div><canvas id=a width=300 height=1000 style=display:block;max-height:50%></canvas></div>
+8 8 304 24 | - | quirks:<div><b><iframe id=a height=20 style=min-height:50%></iframe></b></div>
+8 8 300 1000 | 8 8 300 1000 | quirks:<div id=b style=float:left><canvas id=a width=300 height=1000 style=max-height:50%></canvas></div>
+8 8 300 1000 | 8 8 300 1000 | quirks:<div id=b style=float:left><b><canvas id=a width=300 height=1000 style=max-height:50%></canvas></b></div>
+8 8 18 60 | - | quirks:<div><canvas id=a width=300 height=1000 style=max-height:60px></canvas></div>
+8 8 284 142 | - | quirks:<div><canvas id=a style=height:50%></canvas></div>
+8 8 45 150 | - | quirks:<div><canvas id=a width=300 height=1000 style=position:absolute;max-height:50%></canvas></div>
+8 8 304 146 | - | quirks:<iframe id=a height=20 style=min-height:50%></iframe>
+8 43 304 146 | - | quirks:<p>x</p><iframe id=a height=20 style=min-height:50%></iframe>
+8 8 30 100 | - | quirks:<div style=height:200px><canvas id=a width=300 height=1000 style=max-height:50%></canvas></div>
+8 8 300 142 | - | quirks:<div><img id=a src=no.png width=300 height=1000 style=max-height:50%></div>
 # Nothing of an <svg> is there yet.
 - | - | <svg width=50 height=20><iframe id=a></iframe></svg>
 - | - | <svg width=50 height=20><canvas id=a></canvas></svg>
