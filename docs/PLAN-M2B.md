@@ -207,6 +207,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - `frame`, `bordercolor` 속성과 `empty-cells`는 읽지 않는다. `rules="groups"`는 묶음 사이의 선을 그리지 않는다.
 - 붙은 테두리: `hidden`은 `none`과 같다(그래서 `border` 없는 `rules`의 바깥 선이 남는다). 안쪽 선이 굵을 때 Chrome이 표의 오른쪽 테두리를 넓히는 것은 따르지 않는다. 셀이 빠진 행에서는 선이 다를 수 있다. 한 페이지에서 셀 자리가 2,000,000개를 넘으면 그 뒤의 표는 셀마다 테두리를 따로 그린다.
 - 블록이 쪼갠 `position: relative` 인라인의 `left`·`top`은 그 안의 블록을 옮기지 않는다. 줄이 없는 곳에 있는 빈 인라인이 `absolute` 상자의 기준일 때, 그 인라인의 `vertical-align`은 자리에 들지 않는다.
+- `position: relative`인 인라인 요소에서 `absolute` 상자 뒤에 오는 글은 그 상자 위에 그려진다. Chrome은 `z-index`가 없어도 상자를 글 위에 그린다(`::before`로 만든 덮개). 여러 줄에 걸친 반투명한 인라인에서는 뒤의 줄이 앞 줄의 상자 위로 비친다.
 - `<col style="min-width:40px" span=2>` 옆에 `%` 폭의 `<col>`이 있으면 auto 표의 폭이 Chrome보다 좁다.
 - 폼 컨트롤은 Chrome의 모양이 아니라 1px 테두리의 단순한 상자다. 글꼴은 DejaVu Sans 13.333px이라 폭을 적지 않은 단추의 폭이 Chrome과 다르다.
 - 컨트롤에 없는 그림: `<select>`의 화살표(자리는 있다), 체크 표시(체크된 상자는 파란 바탕만), `range`·`color`·`file`의 모양, 목록에서 고른 줄의 배경과 굵은 묶음 이름. `progress`와 `meter`는 보통 인라인이다.

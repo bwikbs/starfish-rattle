@@ -17,7 +17,8 @@ use crate::measure::{FontQuery, TextMeasurer};
 use crate::sizes::{edges, nearest};
 
 /// The most `InlineBox`es of a page, as each line can have one for each element around it.
-// shortcut: with more, those that come later are not painted; raise it if a page needs it.
+// shortcut: with more, those that come later are not painted, and absolute boxes go by the box around
+// them; raise it if a page needs it.
 pub(super) const MAX_FRAGMENTS: usize = 500_000;
 
 /// An inline box that `has_box`, on the line that is being placed.
