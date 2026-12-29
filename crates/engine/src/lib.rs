@@ -11,7 +11,7 @@ use starfish_css::{Media, parse_stylesheet_for};
 use starfish_dom::Document;
 use starfish_font::FaceError;
 use starfish_layout::{BoxTree, Viewport, layout};
-use starfish_paint::{FontMeasurer, paint};
+use starfish_paint::{FontMeasurer, ImageStore, paint};
 use starfish_style::StyledTree;
 
 pub use dump::{DumpStage, dump};
@@ -91,9 +91,8 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
 /// Renders a page. `css` is one more author sheet, after those of the document. What it imports is not read. Infallible.
 /// `loader` is for the images and sheets that the page names. Without it none is loaded.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, mut loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled) = style_page(html, css, viewport_width, loader.as_deref_mut());
-    let images = load_images(&doc, loader);
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
+    let (doc, styled, images) = style_page(html, css, viewport_width, loader);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, &images, width, height)
@@ -105,14 +104,21 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
         .expect("a pixmap is never empty and has 4 bytes for each pixel")
 }
 
-fn style_page(html: &str, css: Option<&str>, viewport_width: f32, loader: Option<&mut Loader>) -> (Document, StyledTree) {
+fn style_page(
+    html: &str,
+    css: Option<&str>,
+    viewport_width: f32,
+    mut loader: Option<&mut Loader>,
+) -> (Document, StyledTree, ImageStore) {
     let mut doc = starfish_html::parse(html);
     let Viewport { width, height } = Viewport::from_width(viewport_width);
     let media = Media { width, height };
-    let mut sheets = sheets::author_sheets(&doc, &media, loader);
+    let mut sheets = sheets::author_sheets(&doc, &media, loader.as_deref_mut());
+    // Before the styles, as they take what is in a `<select>` out of the document, and a `<base>` can be there.
+    let images = load_images(&doc, loader);
     sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
     let styled = starfish_style::style_page(&mut doc, &sheets, &media);
-    (doc, styled)
+    (doc, styled, images)
 }
 
 fn image_size(viewport_width: f32, tree: &BoxTree) -> (u32, u32) {
@@ -148,7 +154,7 @@ mod tests {
         let page = "<style media='(max-width: 400px)'>p { width: 50vw }</style>
             <style>@media (max-height: 300px) { p { height: 10vh } }</style><p>";
         let paragraph = |css: Option<&str>, width: f32| {
-            let (doc, styled) = style_page(page, css, width, None);
+            let (doc, styled, _) = style_page(page, css, width, None);
             let p = (0..doc.len()).map(starfish_dom::NodeId::from_index).find(|id| doc.tag_name(*id) == Some("p"));
             let style = styled.computed(p.unwrap());
             (style.width, style.height)

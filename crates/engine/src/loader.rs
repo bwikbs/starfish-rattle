@@ -367,6 +367,17 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn a_base_in_a_select_is_for_sheets_and_images() {
+        let folder = folder("select");
+        std::fs::write(folder.join("sub/x.css"), "body{margin:0;background:#0000ff}img{display:block}select{display:none}").unwrap();
+        std::fs::write(folder.join("sub/pic.png"), px_png()).unwrap();
+        let html = "<select><base href=sub/></select><link rel=stylesheet href=x.css><img src=pic.png>";
+        let pm = draw(html, 9.0, &mut loader(&folder));
+        assert_eq!((pm.pixel(0, 0), pm.pixel(8, 0)), (Some([255, 0, 0, 255]), Some([0, 0, 255, 255])));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// Each as in Chrome. The page is `file:///a/page.html`.
     #[test]
     fn which_base_counts() {
