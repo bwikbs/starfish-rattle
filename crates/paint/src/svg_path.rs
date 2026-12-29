@@ -20,9 +20,9 @@ pub(crate) enum Seg {
 /// The corners of a contour, and whether it is closed. That matters for its stroke only.
 pub(crate) type Contour = (Vec<(f32, f32)>, bool);
 
-/// How far a line can be from its curve, in px, and the most lines of a curve. With both, a quarter of a circle of
-/// 1300 px is as exact as that.
-const FLATNESS: f32 = 0.1;
+/// How far a line can be from its curve, in px, which is 6 of the 255 of a pixel, and the most lines of a curve. With
+/// these a quarter of a circle of 330 px is as exact as that, and one of 1300 px is 0.1 px off.
+const FLATNESS: f32 = 0.025;
 const MAX_CURVE_LINES: f32 = 64.0;
 
 /// The distance of the controls from the ends of a quarter of a circle with a radius of 1.
@@ -528,11 +528,17 @@ mod tests {
             let middle = |p: &[(f32, f32)]| ((p[0].0 + p[1].0) / 2.0, (p[0].1 + p[1].1) / 2.0);
             points.windows(2).map(middle).map(|(x, y)| (r - (x * x + y * y).sqrt()) * scale).fold(0.0, f32::max)
         };
-        for (r, scale) in [(0.5, 1.0), (9.7, 1.0), (9.7, 100.0), (1300.0, 1.0), (1e-3, 1e6)] {
-            assert!(off(r, scale) <= FLATNESS * 1.1, "{r} {scale}: {}", off(r, scale));
+        for (r, scale, most) in [
+            (0.5, 1.0, FLATNESS),
+            (9.7, 1.0, FLATNESS),
+            (3.3, 100.0, FLATNESS),
+            (1e-3, 3e5, FLATNESS),
+            (1300.0, 1.0, 0.1),
+        ] {
+            assert!(off(r, scale) <= most * 1.1, "{r} {scale}: {}", off(r, scale));
         }
         // No more than needed, and no more than there can be.
-        assert_eq!([(0.1, 1.0), (9.7, 1.0), (1e9, 1.0)].map(|(r, scale)| circle(r, scale).len() - 1), [1, 6, 64]);
+        assert_eq!([(0.02, 1.0), (9.7, 1.0), (1e9, 1.0)].map(|(r, scale)| circle(r, scale).len() - 1), [1, 12, 64]);
         assert_eq!(flatten(&[Move((0.0, 0.0)), Cubic((f32::NAN, 0.0), (0.0, f32::INFINITY), (1.0, 1.0))], 1.0, &mut all_lines()).len(), 1);
     }
 

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Filled shapes with straight edges</title>
+<style>
+body { margin: 4px; font: 16px "DejaVu Sans", sans-serif; background: white }
+.row { display: flex; gap: 8px; margin-bottom: 8px }
+.row svg { flex: none }
+</style>
+<!-- Lines that slant, and corners between the pixels. -->
+<div class="row">
+  <svg width="40" height="40"><polygon points="3.2,4.7 33.1,9.4 12.6,31.8"/></svg>
+  <svg width="40" height="40"><rect x="3.3" y="4.6" width="20.5" height="9.2"/></svg>
+  <svg width="40" height="40"><rect x="3.5" y="4.5" width="33" height="31"/></svg>
+  <svg width="40" height="40"><path d="M20 2L31 36 2 15H38L9 36Z"/></svg>
+  <svg width="40" height="40"><path fill-rule="evenodd" d="M20 2L31 36 2 15H38L9 36Z"/></svg>
+  <svg width="40" height="40"><path d="M4 4H10.5V20H4ZM30 4H36.5V20H30Z"/><path d="M10.5 4H20V20H10.5Z"/></svg>
+</div>
+<!-- Icons of lines. -->
+<div class="row">
+  <svg width="16" height="16" viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>
+  <svg width="16" height="16" viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></svg>
+  <svg width="20" height="20" viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>
+  <svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></svg>
+  <svg width="24" height="24" viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>
+  <svg width="24" height="24" viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></svg>
+  <svg width="40" height="40" viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>
+  <svg width="40" height="40" viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></svg>
+</div>
+<!-- Turned, and stretched. -->
+<div class="row">
+  <svg width="40" height="40"><rect x="10" y="10" width="20" height="20" transform="rotate(17 20 20)"/></svg>
+  <svg width="40" height="40"><path transform="matrix(.9 .2 -.3 .8 9 2)" d="M2 2H30V20H9V30H2Z"/></svg>
+  <svg width="60" height="30" viewBox="0 0 24 24" preserveAspectRatio="none"><polygon points="2 2 22 5 12 22"/></svg>
+  <svg width="40" height="40"><path d="M1 1L39 2 39 3 1 2ZM5 6L6 38 5.5 38ZM10 8L38 38 37 39Z"/></svg>
+</div>
+<!-- With its ends far away. -->
+<div class="row">
+  <svg width="40" height="40"><path d="M-1e4-1e4L1e4 1e4 1e4 1.2e4-1e4-0.8e4Z"/></svg>
+  <svg width="40" height="40"><path d="M-900 7.3L900 18.8V900H-900Z"/></svg>
+</div>
