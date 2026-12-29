@@ -3,3 +3,6 @@ link tests/fixtures/m3/link.html 400 chrome
 import tests/fixtures/m3/import.html 400 chrome
 data tests/fixtures/m3/data.html 400 chrome
 base tests/fixtures/m3/base.html 400 chrome
+enc1252 tests/fixtures/m3/enc1252.html 400 chrome
+enc16 tests/fixtures/m3/enc16.html 400 chrome
+enclate tests/fixtures/m3/enclate.html 400 chrome

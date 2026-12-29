@@ -1,6 +1,7 @@
 // Ported from starfish-rs crates/paint/src/lib.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! The pipeline: HTML → DOM → styles → boxes → display list → pixels → PNG.
 
+mod charset;
 mod dump;
 mod files;
 mod images;

@@ -6,6 +6,7 @@ use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_within};
 use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_url::Url;
 
+use crate::charset::decode_css;
 use crate::loader::{Kind, Loader, elements, find_base};
 
 /// The limit of the compound selectors and declarations of all sheets of a page together, which take far more memory than
@@ -77,7 +78,6 @@ impl Sheets<'_> {
     }
 
     /// The sheet that `address` names. One that imports itself is not loaded again.
-    // shortcut: all files are read as UTF-8, and a byte order mark is a part of the text; upgrade when other encodings are read.
     fn add_linked(&mut self, address: &str, base: Option<&Url>) {
         let Some(loader) = &mut self.loader else { return };
         if self.open.len() > MAX_IMPORT_DEPTH || loader.is_spent() || self.left == 0 {
@@ -85,7 +85,7 @@ impl Sheets<'_> {
         }
         let Some(url) = Url::parse(address, base).filter(|url| !self.open.contains(url)) else { return };
         let Ok(sheet) = loader.get(&url, Kind::Sheet) else { return };
-        let css = String::from_utf8_lossy(&sheet.bytes).into_owned();
+        let css = decode_css(&sheet.bytes, sheet.content_type.as_deref());
         drop(sheet.bytes);
         self.open.push(url);
         // The only address that is relative to a `data:` is its own, and it can be long.
@@ -457,6 +457,30 @@ mod tests {
             ("data:text/css,@import 'data:text/css,b%257B%257D';a{}", vec!["b{}", "a{}"]),
         ] {
             assert_eq!(texts(&format!("<link rel=stylesheet href=\"{address}\">"), &folder), expected, "{address}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn sheets_are_read_by_their_encoding() {
+        let folder = folder("encodings");
+        for (name, bytes) in [
+            ("mark.css", "\u{FEFF}a{b:\u{E9}}".as_bytes()), ("named.css", b"@charset \"latin1\";a{b:\xE9}"),
+            ("16.css", b"\xFE\xFF\0a\0{\0b\0:\0\xE9\0}"), ("import.css", b"@charset \"latin1\";@import 'mark.css';a{c:\xE9}"),
+            ("none.css", b"a{b:\xE9}"),
+        ] {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+        for (address, expected) in [
+            ("mark.css", vec!["a{b:\u{E9}}"]),
+            ("named.css", vec!["a{b:\u{E9}}"]),
+            ("16.css", vec!["a{b:\u{E9}}"]),
+            ("import.css", vec!["a{b:\u{E9}}", "a{c:\u{E9}}"]),
+            ("none.css", vec!["a{b:\u{FFFD}}"]),
+            ("data:text/css,a{b:%E9}", vec!["a{b:\u{FFFD}}"]),
+            ("data:text/css;charset=latin1,a{b:%E9}", vec!["a{b:\u{E9}}"]),
+        ] {
+            assert_eq!(texts(&format!("<link rel=stylesheet href='{address}'>"), &folder), expected, "{address}");
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

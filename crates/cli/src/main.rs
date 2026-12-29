@@ -204,8 +204,7 @@ mod tests {
     #[test]
     fn unusable_files_are_errors() {
         let folder = env!("CARGO_MANIFEST_DIR");
-        for input in ["/nonexistent.html", folder, DEFAULT_REGULAR_PATH] {
-            // The last one is not UTF-8.
+        for input in ["/nonexistent.html", folder] {
             let message = error(&["dump", "dom", input]);
             assert!(message.starts_with(&format!("reading {input}: ")), "{message}");
         }
