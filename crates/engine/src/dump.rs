@@ -25,7 +25,7 @@ pub fn dump(
     base: Option<&Path>,
     fonts: &FontDb,
 ) -> String {
-    let (doc, styled) = style_page(html, css, viewport_width);
+    let (doc, styled) = style_page(html, css, viewport_width, base);
     match stage {
         DumpStage::Dom => return doc.serialize(doc.root()) + "\n",
         DumpStage::Style => return dump_styles(&doc, &styled),

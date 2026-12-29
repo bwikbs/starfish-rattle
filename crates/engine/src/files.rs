@@ -8,15 +8,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::images::{Budget, MAX_IMAGE_FILE};
-
-/// The file that `src` means in a page of the folder `base`, by the rules for `file:` URLs: `\` is a `/`, the query and
-/// the fragment do not count, `%` escapes a byte, and `..` takes away the name before it, also that of a link.
-/// `None` for a URL with a scheme or a host.
-pub(crate) fn resolve(src: &str, base: &Path) -> Option<PathBuf> {
+/// `src` as the path of a `file:` URL, with its escapes and with a scheme or a host: `\` is a `/`, and the query and the
+/// fragment do not count.
+pub(crate) fn url_path(src: &str) -> String {
     let src = src.trim_matches(|c: char| c <= ' ');
     let src: String = src.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let src = src.split(|c: char| c == '?' || c == '#').next()?.replace('\\', "/");
+    src.split(|c: char| c == '?' || c == '#').next().unwrap_or("").replace('\\', "/")
+}
+
+/// The file that `src` means in a page of the folder `base`, by the rules for `file:` URLs: `%` escapes a byte, and
+/// `..` takes away the name before it, also that of a link.
+/// `None` for a URL with a scheme or a host.
+pub(crate) fn resolve(src: &str, base: &Path) -> Option<PathBuf> {
+    let src = url_path(src);
     let scheme = src.split_once(':').map_or("", |(scheme, _)| scheme);
     let is_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
     if scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(is_scheme) {
@@ -66,29 +70,31 @@ fn unescape(part: &str) -> Option<Vec<u8>> {
     (!out.contains(&b'/') && !out.contains(&0)).then_some(out)
 }
 
-pub(crate) fn read(path: &Path, budget: &mut Budget) -> Option<Vec<u8>> {
+/// The bytes of a regular file of 1 to `max` bytes, which are taken from `left`. One that goes over that leaves nothing.
+pub(crate) fn read(path: &Path, max: u64, left: &mut u64) -> Option<Vec<u8>> {
     // Before opening it, too, as that alone can make a device do something.
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
-    let (file, len) = open(path)?;
-    let limit = MAX_IMAGE_FILE.min(budget.bytes);
+    let (file, len) = open(path, max)?;
+    let limit = max.min(*left);
     // With one more it takes no second buffer to see the end, or that the file is too large.
     let mut data = Vec::with_capacity(len.min(limit) as usize + 1);
     let result = file.take(limit + 1).read_to_end(&mut data);
     let len = data.len() as u64;
-    budget.bytes = budget.bytes.saturating_sub(len);
+    *left = left.saturating_sub(len);
     (result.is_ok() && len <= limit).then_some(data)
 }
 
 /// Linux's `O_NONBLOCK`: opening a pipe does not wait for a writer. It changes nothing for a regular file.
 const O_NONBLOCK: i32 = 0o4000;
 
-/// The file and its length, if it can be an image. It asks the open file, as `path` can be another one at any time.
-pub(crate) fn open(path: &Path) -> Option<(File, u64)> {
+/// The file and its length, if it is a regular one of 1 to `max` bytes. It asks the open file, as `path` can be
+/// another one at any time.
+pub(crate) fn open(path: &Path, max: u64) -> Option<(File, u64)> {
     let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).ok()?;
     let meta = file.metadata().ok()?;
     // The files in /proc are regular and can be endless or wait, but say that they are empty.
-    let fits = meta.is_file() && meta.len() != 0 && meta.len() <= MAX_IMAGE_FILE;
+    let fits = meta.is_file() && meta.len() != 0 && meta.len() <= max;
     fits.then_some((file, meta.len()))
 }

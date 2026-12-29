@@ -26,8 +26,8 @@ pub fn load_images(doc: &Document, base: Option<&Path>) -> ImageStore {
 }
 
 /// What the rest of the page may use. The image that goes over it leaves nothing for those after it.
-pub(crate) struct Budget {
-    pub(crate) bytes: u64,
+struct Budget {
+    bytes: u64,
     pixels: u64,
 }
 
@@ -48,7 +48,7 @@ fn load(doc: &Document, base: Option<&Path>, budget: &mut Budget) -> ImageStore 
         let image = match seen.get(&path) {
             Some(image) => *image,
             None => {
-                let data = read(Path::new(&path), budget);
+                let data = read(Path::new(&path), MAX_IMAGE_FILE, &mut budget.bytes);
                 let image = data.and_then(|data| decode(data, budget)).map(|image| store.add(image));
                 seen.insert(path, image);
                 image
@@ -372,7 +372,8 @@ mod tests {
         drop(writer);
         let pipe = format!("/proc/self/fd/{}", reader.as_raw_fd());
         // As if it took the place of a file after `read` looked. Without a writer, opening it can wait forever, too.
-        assert!(open(Path::new(&pipe)).is_none());
+        assert!(open(Path::new(&pipe), MAX_IMAGE_FILE).is_none());
+        assert!(open(Path::new("/"), MAX_IMAGE_FILE).is_none());
         std::fs::write(folder.join("empty"), "").unwrap();
         let special = ["/dev/zero", "/dev/stdin", "/proc/self/pagemap", "/proc/self/mem", "/", &pipe];
         let mut srcs: Vec<String> = special.map(|s| s.to_string()).to_vec();

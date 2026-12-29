@@ -4,11 +4,12 @@
 mod dump;
 mod files;
 mod images;
+mod sheets;
 
 use std::path::Path;
 
-use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_for};
-use starfish_dom::{Document, NodeKind};
+use starfish_css::{Media, parse_stylesheet_for};
+use starfish_dom::Document;
 use starfish_font::FaceError;
 use starfish_layout::{BoxTree, Viewport, layout};
 use starfish_paint::{FontMeasurer, paint};
@@ -16,6 +17,7 @@ use starfish_style::StyledTree;
 
 pub use dump::{DumpStage, dump};
 pub use images::{MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, MAX_PAGE_FILES, MAX_PAGE_PIXELS, load_images};
+pub use sheets::MAX_PAGE_SHEETS;
 pub use starfish_font::FontDb;
 pub use starfish_raster::Pixmap;
 
@@ -86,35 +88,11 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
     paths.iter().find_map(|path: &&'a str| Some((*path, usable(path)?)))
 }
 
-/// The text of each `<style>` element whose `media` is true of `media`, in document order. Each is a sheet of
-/// its own, so that an unclosed comment or block ends with its element.
-pub fn extract_css(doc: &Document, media: &Media) -> Vec<String> {
-    let mut sheets = Vec::new();
-    let mut stack = vec![doc.root()];
-    while let Some(id) = stack.pop() {
-        let children = doc.children(id);
-        if doc.tag_name(id) == Some("style") && media_matches(doc.get_attribute(id, "media").unwrap_or(""), media) {
-            let mut css = String::new();
-            for &c in &children {
-                if let NodeKind::Text(t) = doc.kind(c) {
-                    css.push_str(t);
-                }
-            }
-            sheets.push(css);
-        }
-        // What is in a template is no part of the page.
-        if doc.tag_name(id) != Some("template") {
-            stack.extend(children.into_iter().rev());
-        }
-    }
-    sheets
-}
-
 /// Renders a page. `css` is one more author sheet, after those of the document. Infallible.
-/// `base` is the folder that the paths of images start from. Without it no image is read.
+/// `base` is the folder that the paths of images and linked sheets start from. Without it none is read.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
 pub fn render(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled) = style_page(html, css, viewport_width);
+    let (doc, styled) = style_page(html, css, viewport_width, base);
     let images = load_images(&doc, base);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
@@ -127,12 +105,11 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
         .expect("a pixmap is never empty and has 4 bytes for each pixel")
 }
 
-fn style_page(html: &str, css: Option<&str>, viewport_width: f32) -> (Document, StyledTree) {
+fn style_page(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>) -> (Document, StyledTree) {
     let mut doc = starfish_html::parse(html);
     let Viewport { width, height } = Viewport::from_width(viewport_width);
     let media = Media { width, height };
-    let mut sheets: Vec<Stylesheet> =
-        extract_css(&doc, &media).iter().map(|css: &String| parse_stylesheet_for(css, &media)).collect();
+    let mut sheets = sheets::author_sheets(&doc, &media, base);
     sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
     let styled = starfish_style::style_page(&mut doc, &sheets, &media);
     (doc, styled)
@@ -167,26 +144,11 @@ mod tests {
     }
 
     #[test]
-    fn extract_css_collects_style_text() {
-        let doc = starfish_html::parse(
-            "<html><head><style>p{color:red}</style></head><body><div><style>a{}</style></div><style>b{}</style></body></html>",
-        );
-        let media = Media::default();
-        assert_eq!(extract_css(&doc, &media), ["p{color:red}", "a{}", "b{}"]);
-        assert!(extract_css(&starfish_html::parse("<p>style</p>"), &media).is_empty());
-        let template = "<template><style>p{color:red}</style></template><style>a{}</style>";
-        assert_eq!(extract_css(&starfish_html::parse(template), &media), ["a{}"]);
-        let queries = "<style media=print>a{}</style><style media='(min-width:800px)'>b{}</style><style media=' '>c{}</style>
-            <style media>d{}</style><style media='foo('>e{}</style>";
-        assert_eq!(extract_css(&starfish_html::parse(queries), &media), ["b{}", "c{}", "d{}"]);
-    }
-
-    #[test]
     fn the_viewport_reaches_the_styles() {
         let page = "<style media='(max-width: 400px)'>p { width: 50vw }</style>
             <style>@media (max-height: 300px) { p { height: 10vh } }</style><p>";
         let paragraph = |css: Option<&str>, width: f32| {
-            let (doc, styled) = style_page(page, css, width);
+            let (doc, styled) = style_page(page, css, width, None);
             let p = (0..doc.len()).map(starfish_dom::NodeId::from_index).find(|id| doc.tag_name(*id) == Some("p"));
             let style = styled.computed(p.unwrap());
             (style.width, style.height)
