@@ -38,7 +38,6 @@ const PAGES: &str = r##"
 48 16 344 19 | 48 35 344 19 | <ul><li id=a style=max-height:5px><div style=height:50px></div></li><li id=b>
 48 16 344 35 | 48 67 344 19 | <ul><li id=a style=font-size:30px><div></div></li><li id=b>
 48 16 344 19 | 48 35 344 19 | <ul><li id=a><div style=display:flex></div></li><li id=b>
-48 16 344 19 | 48 35 344 19 | <ul><li id=a><iframe style=display:block;border:0 width=9 height=6></iframe></li><li id=b>
 # The margins stay as in an item without height.
 48 43 344 19 | 48 78 344 19 | <div>x</div><ul><li id=a><div></div></li><li id=b>
 53 40 334 19 | 48 64 344 19 | <ul><li>x<li id=a style=margin:5px><div></div></li><li id=b>
@@ -56,6 +55,17 @@ const PAGES: &str = r##"
 48 16 344 19 | 88 16 304 19 | <ul><li id=a><div></div><ul><li id=b><div></div></li></ul></li></ul>
 48 8 344 19 | 48 35 344 19 | quirks:<ul><li id=a><div></div></li><li id=b>
 48 8 344 38 | 88 27 304 19 | quirks:<ul><li id=a><ul><li id=b><div></div></li></ul></li></ul>
+# In quirks mode it has a line of its own outside of a list, before a block.
+8 8 384 19 | 8 43 384 19 | quirks:<li id=a><div></div></li><p id=b>x
+8 8 384 24 | 8 27 384 5 | quirks:<li id=a><div id=b style=height:5px></div></li>
+8 8 384 38 | 8 27 384 19 | quirks:<div><li id=a><b></b><div id=b>x</div></li></div>
+8 8 384 38 | 8 27 384 19 | quirks:<li id=a>x<div id=b>x</div></li>
+48 8 344 19 | 48 8 344 19 | quirks:<menu><div><li id=a><div id=b>x</div></li></div></menu>
+48 8 344 19 | 48 8 344 19 | quirks:<dir><li id=a><div id=b>x</div></li></dir>
+48 8 344 19 | 48 8 344 19 | quirks:<ol><li id=a><div id=b>x</div></li></ol>
+8 8 384 19 | 8 8 384 19 | <li id=a><div id=b>x</div></li>
+# An image has no marker beside it if it is a block.
+48 16 344 6 | 48 16 9 6 | <ul><li id=a style=display:block><iframe id=b style=display:block;border:0 width=9 height=6></iframe></li></ul>
 "##;
 
 #[test]

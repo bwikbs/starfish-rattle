@@ -795,11 +795,22 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         let b = tree.get(*c);
         b.level == Level::Block && matches!(doc.tag_name(b.style.node()), Some("ul" | "ol"))
     });
+    let is_line = |c: &BoxId| {
+        let b = tree.get(*c);
+        b.level != Level::Block || b.kind == BoxKind::AnonymousBlock
+    };
+    let mut children = tree.get(li).children.iter();
+    let first = children.find(|c| !is_line(c) || !is_blank(tree, **c, styled));
+    let starts_with_block = first.is_some_and(|c| !is_line(c));
     let is_blank_block = |c: &BoxId| tree.get(*c).level != Level::Block || is_blank(tree, *c, styled);
     let mut blocks = tree.get(li).children.iter();
     let has_block = blocks.clone().any(|c| tree.get(*c).level == Level::Block);
     let hangs = has_block && blocks.all(is_blank_block);
-    let has_own_line = doc.mode == Mode::Quirks && starts_with_list;
+    // Outside of a list, too, but only before a block.
+    // shortcut: Chrome has this marker inside the item, and here it hangs left of it; move it when
+    // pages need it.
+    let has_own_line = doc.mode == Mode::Quirks
+        && (starts_with_list || starts_with_block && !is_in_list(doc, style.node()));
     if has_own_line || hangs {
         let mut line = vec![tree.push(marker)];
         let mut children = Vec::new();
@@ -847,13 +858,24 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
     }
 }
 
+fn is_in_list(doc: &Document, li: NodeId) -> bool {
+    let mut around = doc.parent(li);
+    while let Some(node) = around {
+        if matches!(doc.tag_name(node), Some("ul" | "ol" | "menu" | "dir")) {
+            return true;
+        }
+        around = doc.parent(node);
+    }
+    false
+}
+
 /// A box with no line in it: of nothing but whitespace, empty inline boxes and blocks, and boxes
 /// out of the flow.
 fn is_blank(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
     let b = tree.get(id);
     match (b.level, b.kind) {
         _ if b.part == Some(TablePart::Table) => false,
-        (Level::Float | Level::Positioned, _) | (Level::Block, BoxKind::Image) => true,
+        (Level::Float | Level::Positioned, _) => true,
         (_, BoxKind::BlockContainer | BoxKind::AnonymousBlock | BoxKind::InlineBox) => {
             let takes_room =
                 b.kind == BoxKind::InlineBox && inline_edges(styled, b, 0.0) != [0.0; 2];
