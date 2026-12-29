@@ -229,7 +229,9 @@ fn image_widths<M: TextMeasurer>(
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
     let outside = d.margin.left + pb + d.margin.right;
-    let natural = natural(b.style.node(), cx);
+    // There is no room yet. As in Chrome, one with a percentage has the width of one without a ratio.
+    let room = if style.width.has_percent() { 300.0 } else { 0.0 };
+    let natural = natural(b.style.node(), cx).filled(room);
     let (width, _) = match height {
         Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
         None => replaced_size(&style, natural, None, cb_height),

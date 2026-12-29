@@ -263,6 +263,16 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_is_only_its_box() {
+        // No frame, as that of an image that is not there, and nothing of what is in it.
+        let page = "<svg width=20 height=10>text<rect width=9 height=9></rect><desc>x</desc></svg>";
+        assert_eq!(list(page, "body{margin:0}"), []);
+        let cmds = list(page, "body{margin:0} svg{display:block;background:#ff0000;padding:1px}");
+        assert_eq!(fills(&cmds), [(rect(0.0, 0.0, 22.0, 12.0), RED)]);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
     fn transparent_no_border_emits_no_fillrect() {
         let cmds = list("<html><body><p>hi</p></body></html>", "body{margin:0}");
         assert_eq!(fills(&cmds), []);

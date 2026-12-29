@@ -1,20 +1,21 @@
 // Ported from starfish-rs crates/layout/src/inline.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
-//! The size of an image, and of the room for embedded content.
+//! The size of an image, an `<svg>`, and of the room for embedded content.
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Length, integer};
+use starfish_style::{ComputedStyle, Length, Overflow, integer, svg_length};
 
-use crate::Cx;
+use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::measure::TextMeasurer;
-use crate::sizes::{cut, edges, height_limits, width_limits};
+use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
+use crate::{Cx, root_element};
 
-/// Whether the element shows something else than its children. An `<object>` does if it has no
+/// Whether the element shows something else than boxes of its children. An `<object>` does if it has no
 /// fallback content: nothing is loaded, so else that shows.
 // shortcut: Chrome gives no room to one without fallback whose `type` is that of a page or an image
 // and that does not load; do so when pages need it.
 pub(crate) fn is_replaced(doc: &Document, id: NodeId) -> bool {
     match doc.tag_name(id) {
-        Some("img" | "iframe" | "video" | "canvas" | "embed" | "audio") => true,
+        Some("img" | "iframe" | "video" | "canvas" | "embed" | "audio" | "svg") => true,
         Some("object") => {
             let mut child = doc.first_child(id);
             while let Some(c) = child {
@@ -33,20 +34,130 @@ pub(crate) fn is_replaced(doc: &Document, id: NodeId) -> bool {
     }
 }
 
+/// Whether `overflow` cuts the replaced box `id`, which then has no automatic minimum as a flex item. That
+/// of what holds a page of its own is for this page (as in Chrome).
+pub(crate) fn cuts_picture(
+    tree: &BoxTree,
+    id: BoxId,
+    style: &ComputedStyle,
+    doc: &Document,
+) -> bool {
+    let b = tree.get(id);
+    let holds_page = || {
+        matches!(
+            doc.tag_name(b.style.node()),
+            Some("iframe" | "embed" | "object")
+        )
+    };
+    b.kind == BoxKind::Image && style.overflow != Overflow::Visible && !holds_page()
+}
+
 /// What an element that `is_replaced` has without its style.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Natural {
     pub size: (f32, f32),
     /// A width and a height, both more than 0, that the ratio of the two is of.
     pub ratio: Option<(f32, f32)>,
+    /// There is a ratio and no size: it is as wide as there is room, which `filled` tells.
+    pub fills: bool,
 }
 
 impl Natural {
     /// The ratio is that of the size.
     pub(crate) fn of(size: (f32, f32)) -> Natural {
         let ratio = Some(size).filter(|(w, h)| *w > 0.0 && *h > 0.0);
-        Natural { size, ratio }
+        Natural {
+            size,
+            ratio,
+            fills: false,
+        }
     }
+
+    /// If it `fills`, with this room for its content.
+    pub(crate) fn filled(mut self, room: f32) -> Natural {
+        if self.fills {
+            self.size.0 = room;
+        }
+        self
+    }
+
+    /// If it `fills`, the limits of its content width. Its height and the limits of that count, too, by the
+    /// ratio. With a size of its own both limits are that.
+    pub(crate) fn fill_limits(
+        self,
+        style: &ComputedStyle,
+        cb_width: f32,
+        cb_height: Option<f32>,
+    ) -> Option<Limits> {
+        let width = |room| replaced_size(style, self.filled(room), Some(cb_width), cb_height).0;
+        self.fills.then(|| Limits {
+            size: None,
+            min: width(0.0),
+            max: width(f32::INFINITY),
+        })
+    }
+}
+
+/// The numbers of a `viewBox`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A valid `viewBox`. One of its sides can be 0: then nothing is drawn, and there is no ratio.
+pub fn view_box(value: &str) -> Option<ViewBox> {
+    let is_space = |c: char| c.is_ascii_whitespace();
+    let mut rest = value.trim_matches(is_space);
+    let mut numbers = [0.0f32; 4];
+    for (i, number) in numbers.iter_mut().enumerate() {
+        if i > 0 {
+            rest = rest.trim_start_matches(is_space);
+            rest = rest.strip_prefix(',').unwrap_or(rest);
+            rest = rest.trim_start_matches(is_space);
+        }
+        let (first, after) = rest.split_at(number_len(rest));
+        *number = first.parse().ok().filter(|n: &f32| n.is_finite())?;
+        rest = after;
+    }
+    let [x, y, width, height] = numbers;
+    (rest.is_empty() && width >= 0.0 && height >= 0.0).then_some(ViewBox {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// How many bytes of a number `s` starts with. Unlike in CSS and in `f32::from_str`, no point ends it (SVG 1.1 §4.2).
+fn number_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let sign = |i: usize| i + usize::from(matches!(b.get(i), Some(b'+' | b'-')));
+    let digits = |i: usize| i + b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut len = digits(sign(0));
+    if b.get(len) == Some(&b'.') && digits(len + 1) > len + 1 {
+        len = digits(len + 1);
+    }
+    if matches!(b.get(len), Some(b'e' | b'E')) {
+        // Without digits it is no number, as it should be.
+        len = digits(sign(len + 1));
+    }
+    len
+}
+
+/// A ratio that a page gives. As in Chrome, there is none of two very small numbers, or one that is 0 as an `f32`.
+fn ratio_of(width: f32, height: f32) -> Option<(f32, f32)> {
+    let (least, larger) = (width.min(height), width.max(height));
+    if larger < 1e-6 || least / larger < f32::MIN_POSITIVE {
+        return None;
+    }
+    if least >= 1e-9 && larger <= 1e9 {
+        return Some((width, height));
+    }
+    // Else a length times one of them can be infinite.
+    Some(((width / larger).max(1e-9), (height / larger).max(1e-9)))
 }
 
 /// A broken image has nothing, and the style gives an `<audio>` all it has.
@@ -70,14 +181,38 @@ pub(crate) fn natural<M: TextMeasurer>(node: NodeId, cx: &Cx<M>) -> Natural {
             };
             let ratio = Natural::of(px("width").zip(px("height")).unwrap_or_default()).ratio;
             Natural {
-                size: default,
                 ratio,
+                ..Natural::of(default)
             }
         }
         Some("iframe" | "embed" | "object") => Natural {
-            size: default,
             ratio: None,
+            ..Natural::of(default)
         },
+        Some("svg") => {
+            let font_size = |n: NodeId| cx.styled.get(n).map_or(0.0, |s| s.font_size);
+            let rem = root_element(cx.doc).map_or(0.0, font_size);
+            let viewport = (cx.viewport.width, cx.viewport.height);
+            let px = |name: &str| {
+                let value = cx.doc.get_attribute(node, name)?;
+                svg_length(value, font_size(node), rem, viewport)
+            };
+            let (width, height) = (px("width"), px("height"));
+            let view_box = || view_box(cx.doc.get_attribute(node, "viewbox")?);
+            let ratio = width
+                .zip(height)
+                .and_then(|(w, h)| ratio_of(w, h))
+                .or_else(|| view_box().and_then(|v| ratio_of(v.width, v.height)));
+            let (w, h) = match (width, height, ratio) {
+                (None, Some(h), Some((w, of))) => (other_side(h, of, w), h),
+                _ => (width.unwrap_or(default.0), height.unwrap_or(default.1)),
+            };
+            Natural {
+                size: (cut(w), cut(h)),
+                ratio,
+                fills: width.or(height).is_none() && ratio.is_some(),
+            }
+        }
         _ => Natural::of(cx.images.get(node).unwrap_or_default()),
     }
 }
@@ -144,6 +279,7 @@ mod tests {
     const PICTURE: Natural = Natural {
         size: (40.0, 20.0),
         ratio: Some((40.0, 20.0)),
+        fills: false,
     };
 
     fn px(v: f32) -> Length {
@@ -175,6 +311,72 @@ mod tests {
             (1920.0, 3.0, 7.0, 4480.0),
         ] {
             assert_eq!(other_side(side / 64.0, from, to), want / 64.0);
+        }
+    }
+
+    #[test]
+    fn a_view_box_is_four_numbers() {
+        // What Chrome takes is what gives a ratio there, but for the sides that are 0.
+        for (value, want) in [
+            ("1 2 3 4", [1.0, 2.0, 3.0, 4.0]),
+            (" 1,2 , 3\n4\t", [1.0, 2.0, 3.0, 4.0]),
+            ("0-5 40 20", [0.0, -5.0, 40.0, 20.0]),
+            ("-1.5.5 +40 .4e2", [-1.5, 0.5, 40.0, 40.0]),
+            ("0 0 1E+2 2e-1", [0.0, 0.0, 100.0, 0.2]),
+            ("0 0 0 9", [0.0, 0.0, 0.0, 9.0]),
+        ] {
+            let [x, y, width, height] = want;
+            let want = ViewBox {
+                x,
+                y,
+                width,
+                height,
+            };
+            assert_eq!(view_box(value), Some(want), "{value}");
+        }
+        for value in [
+            "",
+            " ",
+            "none",
+            "0 0 40",
+            "0 0 40 20 5",
+            "0 0 40 20,",
+            ",0 0 40 20",
+            "0,,0 40 20",
+            "0 0 40 20px",
+            "0 0 40 20;",
+            "0 0 40. 20",
+            "0 0 40e 20",
+            "0 0 40e+ 20",
+            "0 0 -1 10",
+            "0 0 1 -1",
+            "0 0 1e40 1",
+            "1e40 0 1 1",
+            "0 0 inf 1",
+            "0 0 nan 1",
+            "0 0 0x9 1",
+            "0 0 + 1",
+            "0 0 4\u{e9} 1",
+            "0 0 40\u{a0}20",
+        ] {
+            assert_eq!(view_box(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_ratio_stays_finite() {
+        for (w, h, want) in [
+            (40.0, 20.0, Some((40.0, 20.0))),
+            (4e37, 2e37, Some((1.0, 0.5))),
+            (1e-30, 1e30, None),
+            (1e-7, 3e38, None),
+            (1.0, 1e30, Some((1e-9, 1.0))),
+            (f32::MAX, f32::MAX, Some((1.0, 1.0))),
+            (2e-7, 4e-7, None),
+            (0.0, 0.0, None),
+            (0.0, 9.0, None),
+        ] {
+            assert_eq!(ratio_of(w, h), want, "{w} {h}");
         }
     }
 

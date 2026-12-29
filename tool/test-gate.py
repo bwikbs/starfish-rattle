@@ -24,7 +24,7 @@ case $1 in
   render) name=$(basename "$6" .png); from=out/test-gate/$name.png
     if [[ $M2B && $html = */m2b/* && $name != cut ]]; then eval "$M2B"; fi
     [ -e "$from" ] || from=tests/golden/m2b/$name.png; [ -e "$from" ] || from=tests/golden/m2/$name.png
-    [ -e "$from" ] || from=tests/golden/m3/$name.png
+    [ -e "$from" ] || from=tests/golden/m3/$name.png; [ -e "$from" ] || from=tests/golden/m4/$name.png
     [ -e "$from" ] || from=tests/golden/$name.png; cp "$from" "$6" ;;
   dump) from=out/test-gate/$name.txt; [ -e "$from" ] || from=tests/vectors/m2/$name-display.txt
     [ -e "$from" ] || from=tests/vectors/$name-display.txt; cat "$from" ;;
@@ -74,7 +74,7 @@ OUT.mkdir(parents=True)
 (OUT / "starfish").write_text(STAND_IN)
 (OUT / "starfish").chmod(0o755)
 
-listed = [line.split() for table in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt")
+listed = [line.split() for table in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt", "m4-pages.txt")
           for line in (ROOT / "tool" / table).read_text().splitlines() if line and line[0] != "#"]
 names = [line[0] for line in listed if "skip" not in line]
 expect("every golden and vector passes", ["tool/gate-m2.sh", *names], 0)
@@ -87,6 +87,7 @@ for name in ("gate-m2.sh", "pngdiff.py"):
 (few / "tool/m2-pages.txt").write_text("page tests/fixtures/page.html 400 ref\n")
 (few / "tool/m2b-pages.txt").write_text("sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT\n")
 (few / "tool/m3-pages.txt").write_text("")
+(few / "tool/m4-pages.txt").write_text("")
 gate = ["bash", str(few / "tool/gate-m2.sh")]
 expect("a page that waits passes", gate, 1)
 expect("a page that waits is wrong", gate, 0, M2B="from=tests/golden/m2/page.png")
@@ -191,6 +192,7 @@ empty = OUT / "empty"
 (empty / "tool/m2-pages.txt").write_text("# no page\n")
 (empty / "tool/m2b-pages.txt").write_text("")
 (empty / "tool/m3-pages.txt").write_text("")
+(empty / "tool/m4-pages.txt").write_text("")
 expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 (empty / "tool/m2-pages.txt").unlink()
 expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)

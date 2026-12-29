@@ -5,12 +5,14 @@
 //! The value of a hint is read into a number, a color or a word of a list here, and only that becomes CSS.
 //! So a value such as `red;position:fixed` adds no declaration.
 
-use starfish_css::{Declaration, Specificity, Value, color, parse_declarations};
+use starfish_css::{Component, Declaration, Media, Specificity, Value, color, parse_components, parse_declarations};
 use starfish_dom::{Document, NodeId};
 
 use crate::cascade::{Origin, OwnDecls};
+use crate::computed::Length;
 use crate::matching::Subject;
 use crate::properties::in_range;
+use crate::values::{Units, is_negative, length, number};
 
 /// The presentational attributes that `element` has. Only these reach [`hint`], because siblings share a
 /// style by comparing them.
@@ -22,7 +24,7 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "img" | "object" => &["width", "height", "border", "hspace", "vspace", "align"],
         "embed" => &["width", "height", "hspace", "vspace", "align"],
         "iframe" => &["width", "height", "frameborder", "align"],
-        "video" => &["width", "height"],
+        "video" | "svg" => &["width", "height"],
         "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
@@ -81,6 +83,20 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
 /// The CSS of one attribute, `None` if its value is invalid.
 fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
     Some(match name {
+        "width" | "height" if tag == "svg" => {
+            // A negative one is none. But as in Chrome, one in a function has to be so whatever the units
+            // are: with these, all that hangs on them is NaN, which is 0 as a length.
+            let units = Units::new(f32::NAN, f32::NAN, &Media { width: f32::NAN, height: f32::NAN });
+            match svg_size(value, &units) {
+                Some((c, _)) if is_negative(&c) => return None,
+                Some((_, Length::Px(v) | Length::Percent(v))) if v < 0.0 => return None,
+                Some((c, _)) => match number(&c) {
+                    Some(px) => format!("{name}: {px}px"),
+                    None => format!("{name}: {value}"),
+                },
+                None => format!("{name}: 100%"),
+            }
+        }
         "width" | "height" => {
             let size = dimension(value)?;
             // HTML, "maps to the dimension property (ignoring zero)".
@@ -204,6 +220,32 @@ fn dimension(value: &str) -> Option<String> {
     let number = in_range(value[..len].parse::<f32>().ok()?);
     let unit = if value[len..].starts_with('%') { "%" } else { "px" };
     Some(format!("{number}{unit}"))
+}
+
+/// The longest `width` or `height` of an `<svg>` that is read, in bytes.
+const MAX_SVG_SIZE: usize = 1024;
+
+/// The `width` or `height` of an `<svg>` as it is and as a length: a number is in px.
+// shortcut: `var()` and `env()` are invalid here, and Chrome reads them; add them when a page needs it.
+fn svg_size(value: &str, units: &Units) -> Option<(Component, Length)> {
+    // Layout reads it again and again.
+    if value.len() > MAX_SVG_SIZE {
+        return None;
+    }
+    let mut components = parse_components(value);
+    let c = components.pop().filter(|_| components.is_empty())?;
+    let size = number(&c).map(Length::Px).or_else(|| length(&c, units))?;
+    Some((c, size))
+}
+
+/// The natural size in px that the `width` or `height` of an `<svg>` gives, whose font is `em` large, and that
+/// of the root `rem`. `None` for one with a percentage or that is invalid. As in Chrome, a negative one is 0,
+/// but no hint.
+pub fn svg_length(value: &str, em: f32, rem: f32, (width, height): (f32, f32)) -> Option<f32> {
+    match svg_size(value, &Units::new(em, rem, &Media { width, height }))?.1 {
+        Length::Px(px) => Some(px.max(0.0)),
+        _ => None,
+    }
 }
 
 /// HTML, "rules for parsing non-negative integers". `None` also for one that is too large.

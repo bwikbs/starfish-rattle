@@ -7,6 +7,7 @@ use crate::Cx;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
+use crate::replaced::cuts_picture;
 use crate::sizes::{Limits, edges, gap, height_limits, width_limits};
 use crate::table::table_widths;
 
@@ -290,7 +291,7 @@ fn basis_of<M: TextMeasurer>(
         grows: style.flex_grow > 0.0,
         shrinks: style.flex_shrink > 0.0,
         limits: width_limits(&style, None, pb),
-        auto_min: style.min_width == Length::Auto,
+        auto_min: style.min_width == Length::Auto && !cuts_picture(tree, id, &style, cx.doc),
         height: height_limits(&style, cb_height, pb_v).known(),
     })
 }

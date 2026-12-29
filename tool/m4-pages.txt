@@ -1,0 +1,2 @@
+# The pages of M4 (docs/PLAN-M4.md, 5), as those in m3-pages.txt. The goldens are in tests/golden/m4.
+svgbox tests/fixtures/m4/svgbox.html 400 chrome

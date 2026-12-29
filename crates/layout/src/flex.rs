@@ -7,9 +7,7 @@
 
 use std::ops::Range;
 
-use starfish_style::{
-    AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length, Overflow,
-};
+use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Length};
 
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
@@ -18,7 +16,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, 
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::replaced::{Natural, natural, other_side, replaced_size};
+use crate::replaced::{Natural, cuts_picture, natural, other_side, replaced_size};
 use crate::sizes::{
     Limits, cut, gap, height_limits, nearest, resolve_if_known, width_limits,
 };
@@ -252,7 +250,8 @@ impl Flex {
             } else {
                 [s.height, s.min_height, s.max_height] = [Length::Auto; 3];
             }
-            let (w, h) = replaced_size(&s, natural, Some(width), self.known[Y]);
+            let room = width - pb[X] - margin[X][0] - margin[X][1];
+            let (w, h) = replaced_size(&s, natural.filled(room), Some(width), self.known[Y]);
             Image {
                 natural,
                 main: [w, h][self.main],
@@ -267,7 +266,7 @@ impl Flex {
             // What is cut does not have to fit (§4.5).
             auto_min: is_auto([s.min_width, s.min_height][self.main])
                 && !clips(tree, id, cx.styled)
-                && (b.kind != BoxKind::Image || s.overflow == Overflow::Visible),
+                && !cuts_picture(tree, id, &s, cx.doc),
             image,
             align,
             stretch: align == AlignItems::Stretch
@@ -435,7 +434,7 @@ impl Flex {
             if let Some(image) = it.image.as_ref().filter(|_| fills.is_none()) {
                 let limits = it.limits[X];
                 let of_height = || {
-                    let Natural { size, ratio } = image.natural;
+                    let Natural { size, ratio, .. } = image.natural;
                     ratio.map_or(size.0, |(w, h)| other_side(it.size[Y], h, w))
                 };
                 it.size[X] = limits.clamp(limits.size.unwrap_or_else(of_height));
@@ -705,7 +704,8 @@ fn flex_line(items: &mut [Item], main: usize, room: f32) {
     let mut rest = 0.0;
     for it in items {
         let size = it.size[main] + rest;
-        it.size[main] = -nearest(-size);
+        // Not `-nearest(-size)`, which is -0.0 for 0.
+        it.size[main] = 0.0 - nearest(-size);
         rest = size - it.size[main];
     }
 }

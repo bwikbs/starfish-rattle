@@ -35,6 +35,7 @@ pub use boxtree::{
 };
 pub use dimensions::{Dimensions, EdgeSizes, Rect};
 pub use measure::{DefaultMeasurer, FontQuery, LineMetrics, TextMeasurer};
+pub use replaced::{ViewBox, view_box};
 pub use starfish_dom::NodeId;
 
 /// First element child of the document root (typically `<html>`).
@@ -1338,6 +1339,65 @@ mod tests {
             first: None,
         };
         assert_eq!(measure(&mut tree, img, key, &cx), want);
+    }
+
+    /// The content box of the box with the id `a`, in a page 800 px wide.
+    fn content_of_a(html: &str, css: &str) -> Rect {
+        let (doc, t) = build(html, &format!("body,p{{margin:0}} {css}"));
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        by_id(&tree, &doc, "a").dimensions.content
+    }
+
+    #[test]
+    fn svg_box_sized_from_attrs_inline_replaced() {
+        let (doc, t) = build(
+            "<svg id=a width=100 height=100><rect/>x<p>y</svg>",
+            "body{margin:0}",
+        );
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        let svg = by_id(&tree, &doc, "a");
+        assert_eq!((svg.kind, svg.level), (BoxKind::Image, Level::Inline));
+        assert!(svg.children.is_empty(), "no box for what is in it");
+        let size = svg.dimensions.content;
+        assert_eq!((size.width, size.height), (100.0, 100.0));
+    }
+
+    #[test]
+    fn svg_attrs_are_its_natural_size_under_css() {
+        // `auto` and not the `max-content` of starfish-rs, which is not read here.
+        let css = "svg{display:block;height:auto}";
+        let size = |attrs: &str| {
+            let r = content_of_a(&format!("<svg id=a {attrs} viewBox='0 0 4 1'></svg>"), css);
+            (r.width, r.height)
+        };
+        assert_eq!(size("height=40"), (160.0, 40.0));
+        assert_eq!(size("width=40 height=40"), (40.0, 40.0));
+        // In whole 1/64 px, as all lengths.
+        assert_eq!(size("style=width:auto width=20.7").0, 20.6875);
+    }
+
+    #[test]
+    fn svg_box_default_300x150() {
+        let r = content_of_a("<svg id=a><rect/></svg>", "");
+        assert_eq!((r.width, r.height), (300.0, 150.0));
+    }
+
+    #[test]
+    fn svg_box_from_viewbox_only() {
+        let r = content_of_a("<svg id=a viewBox='0 0 40 20'><rect/></svg>", "");
+        assert_eq!((r.width, r.height), (800.0, 400.0));
+    }
+
+    #[test]
+    fn block_svg_negative_top_margin_centred() {
+        let html = "<div><p id=b>x</p><svg id=a width=44 height=44></svg><p id=c>y</p></div>";
+        let css = "body,p{margin:0} div{width:600px} svg{display:block;margin:-10px auto 0}";
+        let (doc, t) = build(html, css);
+        let tree = layout(&doc, &t, 800.0, &DefaultMeasurer);
+        let [svg, b, c] = ["a", "b", "c"].map(|id| by_id(&tree, &doc, id).dimensions.content);
+        assert_eq!((svg.x, svg.width, svg.height), (278.0, 44.0, 44.0));
+        assert_eq!(svg.y, b.y + b.height - 10.0);
+        assert_eq!(c.y, svg.y + 44.0);
     }
 
     #[test]
