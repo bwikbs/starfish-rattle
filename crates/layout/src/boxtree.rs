@@ -3,6 +3,7 @@
 //! `BoxTree` arena, whitespace collapsing, and the anonymous-block rule.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_style::{
@@ -32,7 +33,8 @@ pub enum BoxKind {
     /// `LineBox`es, and either can have `Float` and `Positioned` boxes among them.
     BlockContainer,
     /// A `display: inline` element. Layout flattens it into lines. There one with something to paint
-    /// has a box on each line, without children, right before the first word in it.
+    /// or in `BoxTree::holders` has a box on each line, without children, right before the first word
+    /// in it.
     InlineBox,
     /// Synthesized block wrapping a run of inline-level siblings, or an anonymous `part` of a table
     /// that is not in a line.
@@ -98,7 +100,7 @@ pub struct LayoutBox {
     pub trail_decorations: usize,
     /// Of an `InlineBox`: whether its left and its right end are in this box. Else `[true, true]`.
     /// Before layout, one split around blocks has an empty box before its content and one after it,
-    /// if it takes room or there is something to paint of it.
+    /// if it takes room, there is something to paint of it, or a box goes by it.
     pub ends: [bool; 2],
     /// The children of a `Table` are `Caption`s, `Group`s and `Row`s, those of a `Group` `Row`s,
     /// and those of a `Row` `Cell`s (CSS 2.1 §17.2.1). What is missing of these is an anonymous
@@ -247,6 +249,10 @@ pub struct BoxTree {
     /// The `<body>`, if its `overflow` is that of the viewport, as the root has none (CSS Overflow 3
     /// §3.3).
     body: Option<BoxId>,
+    /// By the index of an `absolute` element: the inline one that is its containing block.
+    held: BTreeMap<usize, NodeId>,
+    /// The indices of these inline elements. They have `InlineBox`es also if they are not painted.
+    pub(crate) holders: BTreeSet<usize>,
 }
 
 impl BoxTree {
@@ -259,6 +265,8 @@ impl BoxTree {
             in_sized: false,
             fragments: 0,
             body: None,
+            held: BTreeMap::new(),
+            holders: BTreeSet::new(),
         }
     }
 
@@ -313,6 +321,12 @@ impl BoxTree {
         })
     }
 
+    /// The inline element that the element `node` goes by, if it is `absolute` and the nearest
+    /// positioned one around it is inline.
+    pub fn holder(&self, node: NodeId) -> Option<NodeId> {
+        self.held.get(&node.index()).copied()
+    }
+
     /// How high the page is, with what overflows the root but for what one cannot scroll to.
     pub fn page_height(&self) -> f32 {
         self.page_height
@@ -326,6 +340,8 @@ impl BoxTree {
 pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
     let root = tree.get(tree.root()).dimensions.margin_box();
     let mut lowest = root.y + root.height;
+    // Of each of the `holders`: whether it is clipped.
+    let mut holders = BTreeMap::new();
     // The root, then the absolute boxes without a positioned ancestor.
     let mut groups = vec![tree.root()];
     while let Some(group) = groups.pop() {
@@ -346,11 +362,16 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
                 if position == Position::Fixed {
                     continue;
                 }
-                if !held {
+                let holder = tree.holder(b.style.node());
+                if !held && holder.is_none() {
                     groups.push(id);
                     continue;
                 }
-                clipped = clips_absolute;
+                let clips_holder = holder.and_then(|n| holders.get(&n.index()).copied());
+                clipped = clips_holder.unwrap_or(clips_absolute);
+            }
+            if b.kind == BoxKind::InlineBox {
+                holders.insert(b.style.node().index(), clipped);
             }
             let r = b.dimensions.border_box();
             if r.width > 0.0 && r.height > 0.0 && !clipped {
@@ -363,8 +384,10 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
                 clips_absolute = clipped;
             }
             stack.extend(
+                // In document order, as a holder comes before what goes by it.
                 b.children
                     .iter()
+                    .rev()
                     .map(|c| (*c, held, clipped, clips_absolute)),
             );
         }
@@ -373,6 +396,29 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
         }
     }
     lowest
+}
+
+/// The `BoxTree::held` of a page.
+fn find_held(doc: &Document, styled: &StyledTree) -> BTreeMap<usize, NodeId> {
+    let mut held = BTreeMap::new();
+    for node in (0..doc.len()).map(NodeId::from_index) {
+        let of = |n: NodeId| styled.get(n).filter(|s| s.display != Display::None);
+        if of(node).is_none_or(|s| s.position != Position::Absolute) {
+            continue;
+        }
+        let mut next = doc.parent(node);
+        while let Some((n, s)) = next.and_then(|n| Some((n, of(n)?))) {
+            if s.position != Position::Static {
+                // One that is a block all the same (CSS 2.1 §9.7) has no `InlineBox` to go by.
+                if s.position == Position::Relative && s.display == Display::Inline {
+                    held.insert(node.index(), n);
+                }
+                break;
+            }
+            next = doc.parent(n);
+        }
+    }
+    held
 }
 
 /// What an element generates: the kind of its box, its level and its part of a table, or `None` for
@@ -514,12 +560,14 @@ fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, paren
             // Moved: a copy at each level would take depth times blocks.
             let mut content = std::mem::take(&mut tree.get_mut(b).children);
             let style = tree.get(b).style;
+            let shows = ends_show(&style_of(styled, style))
+                || tree.holders.contains(&style.node().index());
             let mut end = |ends: [bool; 2]| {
                 let mut end = LayoutBox::new(BoxKind::InlineBox, style);
                 end.ends = ends;
                 tree.push(end)
             };
-            if ends_show(&style_of(styled, style)) {
+            if shows {
                 raw.push(end([true, false]));
                 raw.append(&mut content);
                 raw.push(end([false, true]));
@@ -796,6 +844,8 @@ fn is_blank(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
 pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: NodeId) -> BoxTree {
     let root = LayoutBox::new(BoxKind::BlockContainer, BoxStyleRef::Node(root_element));
     let mut tree = BoxTree::with_root(root);
+    tree.held = find_held(doc, styled);
+    tree.holders = tree.held.values().map(|n| n.index()).collect();
     let root = tree.root();
     build_children(&mut tree, doc, styled, root);
     tree.memo.resize(tree.len(), Memo::default());

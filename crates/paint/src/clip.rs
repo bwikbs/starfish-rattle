@@ -32,10 +32,9 @@ struct Cut {
     around: Option<BoxId>,
 }
 
-/// A box to look at, with the nearest box that has a style of its own.
+/// A box to look at.
 struct Spot {
     id: BoxId,
-    parent: NodeId,
     /// What cuts it in the flow, and as an `absolute` box.
     flow: Option<BoxId>,
     absolute: Option<BoxId>,
@@ -52,13 +51,14 @@ impl Clips {
         }
         clips.of_box = vec![None; tree.len()];
         let root = tree.root();
-        let root_node = tree.get(root).style.node();
         // The `overflow` of the root is that of the viewport, or the body's is, and the picture is all of the page.
         let is_body = |id: &BoxId| doc.tag_name(tree.get(*id).style.node()) == Some("body");
-        let body = tree.get(root).children.iter().copied().find(is_body).filter(|_| !hides(root_node));
+        let body = tree.get(root).children.iter().copied().find(is_body).filter(|_| !hides(tree.get(root).style.node()));
 
-        let mut stack = vec![Spot { id: root, parent: root_node, flow: None, absolute: None, item: None }];
-        while let Some(Spot { id, parent, flow, absolute, item }) = stack.pop() {
+        // What cuts the inline elements that are containing blocks, by their index.
+        let mut holders = BTreeMap::new();
+        let mut stack = vec![Spot { id: root, flow: None, absolute: None, item: None }];
+        while let Some(Spot { id, flow, absolute, item }) = stack.pop() {
             let b = tree.get(id);
             let style = own_style(b, styled);
             let position = style.map_or(Position::Static, |s| s.position);
@@ -66,10 +66,16 @@ impl Clips {
                 // Layout puts it into the first block of its item, which may cut.
                 _ if b.kind == BoxKind::Marker => item,
                 Position::Fixed => None,
-                Position::Absolute if !is_in_positioned_inline(b.style.node(), parent, doc, styled) => absolute,
+                Position::Absolute => {
+                    let holder = tree.holder(b.style.node());
+                    holder.and_then(|n| holders.get(&n.index()).copied()).unwrap_or(absolute)
+                }
                 _ => flow,
             };
             clips.of_box[id.index()] = by;
+            if b.kind == BoxKind::InlineBox {
+                holders.insert(b.style.node().index(), by);
+            }
             let mut inside = by;
             if let Some(s) = style
                 && s.overflow == Overflow::Hidden
@@ -90,8 +96,8 @@ impl Clips {
             let absolute = if position != Position::Static { inside } else { absolute };
             let is_item = style.is_some() && doc.tag_name(b.style.node()) == Some("li");
             let item = if is_item { inside } else { item };
-            let parent = if style.is_some() { b.style.node() } else { parent };
-            stack.extend(b.children.iter().map(|&id| Spot { id, parent, flow: inside, absolute, item }));
+            // In document order, as an inline element comes before what is in it.
+            stack.extend(b.children.iter().rev().map(|&id| Spot { id, flow: inside, absolute, item }));
         }
         clips
     }
@@ -120,19 +126,6 @@ impl Clips {
         round.reverse();
         PaintCmd::Clip { rect: by.and_then(get).map(|cut| cut.rect), round }
     }
-}
-
-/// Whether an element between `node` and the element `parent` around it, which has a box, is positioned. Layout has
-/// no box for it, but it is what an `absolute` box in it goes by.
-fn is_in_positioned_inline(node: NodeId, parent: NodeId, doc: &Document, styled: &StyledTree) -> bool {
-    let mut next = doc.parent(node);
-    while let Some(node) = next.filter(|n| *n != parent) {
-        if styled.get(node).is_some_and(|s| s.position != Position::Static) {
-            return true;
-        }
-        next = doc.parent(node);
-    }
-    false
 }
 
 /// What is in both. It has no size if there is nothing.
@@ -218,11 +211,19 @@ mod tests {
         assert_eq!(drawn(&html), "F1, C 0 0 50 40, F2, F3");
         let html = div("r", 1, "height:50px", &div("o", 2, "", &div("x a", 3, "", "")));
         assert_eq!(drawn(&html), "F1, F2, F3");
-        // That one can be an inline element, which has no box.
+        // That one can be an inline element.
         let html = format!("<div class=o><b class=r><b>{}</b></b></div>", div("x a", 2, "", ""));
         assert_eq!(drawn(&html), "C 0 0 50 40, F2");
         let html = format!("<div class=o><b><b>{}</b></b></div>", div("x a", 2, "", ""));
         assert_eq!(drawn(&html), "F2");
+        // With a block between the two, which may cut, too.
+        let html = format!("<div class=o><b class=r>{}</b></div>", div("", 1, "", &div("x a", 2, "", "")));
+        assert_eq!(drawn(&html), "C 0 0 50 40, F1, F2");
+        let html = format!("<b class=r>{}</b>", div("o", 1, "", &div("x a", 2, "", "")));
+        assert_eq!(drawn(&html), "F1, F2");
+        // One that floats has a box as any other.
+        let html = format!("<b class=r style='float:left'>{}</b>", div("o", 1, "", &div("x a", 2, "", "")));
+        assert_eq!(drawn(&html), "F1, F2");
     }
 
     #[test]

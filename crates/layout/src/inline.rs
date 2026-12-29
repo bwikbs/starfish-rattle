@@ -147,7 +147,7 @@ struct Met {
 enum Mark {
     /// A box out of the flow.
     Out(BoxId),
-    /// The start of the margin box of a painted inline box, in `Inlines::all`.
+    /// The start of the margin box of an inline box that `has_box`, in `Inlines::all`.
     Open(usize),
     /// The end of the last one that is open.
     Close,
@@ -177,8 +177,7 @@ struct Line {
     /// What it takes above and below its baseline.
     above: f32,
     below: f32,
-    /// The painted inline boxes on it that are not on its baseline, in `Inlines::all`, and how far above
-    /// it.
+    /// Those of `Inlines::all` on it that `has_box` and are not on its baseline, and how far above it.
     rises: Vec<(usize, f32)>,
 }
 
@@ -750,13 +749,13 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
                 self.include(inline);
-                if self.inlines.all[inline].is_painted {
+                if self.inlines.all[inline].has_box {
                     self.mark(word, left, Mark::Open(inline));
                 }
             }
             What::Close { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
-                if self.inlines.all[inline].is_painted {
+                if self.inlines.all[inline].has_box {
                     self.mark(word, self.line.pen.end(), Mark::Close);
                 }
             }
@@ -935,6 +934,7 @@ mod tests {
             images: &images,
             viewport,
             m: &DefaultMeasurer,
+            holders: &tree.holders.clone(),
         };
         f(&mut tree, a, &cx)
     }
