@@ -9,7 +9,7 @@ use starfish_paint::{ImageId, ImageStore};
 use starfish_raster::Image;
 use starfish_url::Url;
 
-use crate::loader::{Kind, Loader, elements, find_base};
+use crate::loader::{Kind, Loader, MAX_PAGE_REQUESTS, elements, find_base};
 
 /// The limit of one image. That of its bytes is with `Loader`.
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
@@ -38,7 +38,7 @@ pub(crate) fn find_images(doc: &Document, page: &Url) -> PageImages {
     PageImages { elements: images, base }
 }
 
-/// Loads and decodes the images in their order, each address once. Without a loader there are none.
+/// Loads and decodes the images in their order, each address once, for the first `MAX_PAGE_REQUESTS` texts of `src`. Without a loader there are none.
 pub(crate) fn load_images(doc: &Document, images: Option<PageImages>, loader: Option<&mut Loader>) -> ImageStore {
     images.zip(loader).map_or_else(ImageStore::new, |(images, loader)| load(doc, &images, loader, &mut { MAX_PAGE_PIXELS }))
 }
@@ -47,23 +47,26 @@ pub(crate) fn load_images(doc: &Document, images: Option<PageImages>, loader: Op
 fn load(doc: &Document, images: &PageImages, loader: &mut Loader, pixels: &mut u64) -> ImageStore {
     let mut store = ImageStore::new();
     let page = loader.page().clone();
-    let mut seen: BTreeMap<Url, Option<ImageId>> = BTreeMap::new();
+    let mut loaded: BTreeMap<Url, Option<ImageId>> = BTreeMap::new();
+    // By their text, as a page can have many of them, and each `Url` is as long as the base.
+    let mut seen: BTreeMap<(bool, &str), Option<ImageId>> = BTreeMap::new();
     for &(id, is_after) in &images.elements {
         let base = if is_after { images.base.as_ref() } else { Some(&page) };
-        let Some(url) = doc.get_attribute(id, "src").and_then(|src| Url::parse(src, base)) else { continue };
-        let image = match seen.get(&url) {
-            Some(image) => *image,
-            // The addresses would be kept for nothing.
-            None if loader.is_spent() => None,
-            None => {
+        let Some(src) = doc.get_attribute(id, "src") else { continue };
+        if !seen.contains_key(&(is_after, src)) && seen.len() < MAX_PAGE_REQUESTS as usize {
+            let image = Url::parse(src, base).and_then(|url| {
+                if let Some(image) = loaded.get(&url) {
+                    return *image;
+                }
                 let data = loader.get(&url, Kind::Image).ok();
                 let image = data.and_then(|data| decode(data.bytes, pixels)).map(|image| store.add(image));
-                seen.insert(url, image);
+                loaded.insert(url, image);
                 image
-            }
-        };
-        if let Some(image) = image {
-            store.assign(id, image);
+            });
+            seen.insert((is_after, src), image);
+        }
+        if let Some(Some(image)) = seen.get(&(is_after, src)) {
+            store.assign(id, *image);
         }
     }
     store
@@ -281,6 +284,20 @@ mod tests {
     }
 
     // Not from there.
+
+    #[test]
+    fn a_page_has_a_limit_of_addresses() {
+        let folder = folder("addresses");
+        let max = MAX_PAGE_REQUESTS as usize;
+        let forms: Vec<String> = (0..=max).map(|i| format!("px.png?{i}")).collect();
+        let mut srcs: Vec<&str> = forms.iter().map(|src: &String| src.as_str()).collect();
+        srcs.push("px.png?0");
+        let (widths, bytes, _) = widths(&srcs, &folder, 1000, 4);
+        // It is one file. The last form is one too many, but the first is known.
+        assert_eq!((&widths[..max], widths[max], widths[max + 1]), (&vec![2; max][..], 0, 2));
+        assert_eq!(bytes, 1000 - std::fs::metadata(folder.join("px.png")).unwrap().len());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn without_a_loader_no_file_is_read() {
