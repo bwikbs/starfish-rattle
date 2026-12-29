@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 use starfish_dom::{Document, NodeId};
 use starfish_url::{Url, decode_data};
 
+use crate::charset::decode_html;
 use crate::files::read;
 
 /// The limit of the text of all sheets of a page, in bytes. That of `<style>` counts, but is never left out.
@@ -36,6 +37,7 @@ pub struct Loader {
 pub(crate) struct Resource {
     /// What the addresses in it start from.
     pub url: Url,
+    pub content_type: Option<String>,
     pub bytes: Vec<u8>,
 }
 
@@ -63,7 +65,7 @@ impl Loader {
             Kind::Sheet => (self.text, &mut self.text),
             Kind::Image => (MAX_IMAGE_FILE, &mut self.images),
         };
-        let bytes = match url {
+        let (content_type, bytes) = match url {
             Url::File(path) => {
                 if !self.page.is_file() {
                     return Err("only a page that is a file may read one".to_string());
@@ -73,7 +75,7 @@ impl Loader {
                     return Err("the name of a style sheet ends with .css".to_string());
                 }
                 let path = url.to_path().ok_or("no file can have this name")?;
-                read(&path, max, left).ok_or("it is no file that can be read, or too large")?
+                (None, read(&path, max, left).ok_or("it is no file that can be read, or too large")?)
             }
             Url::Data(rest) => {
                 let (media_type, bytes) = decode_data(rest).ok_or("the data: URL is malformed")?;
@@ -89,11 +91,11 @@ impl Loader {
                 if !fits {
                     return Err("it is too large".to_string());
                 }
-                bytes
+                (Some(media_type), bytes)
             }
             Url::Http { .. } => return Err("nothing is loaded over http:".to_string()),
         };
-        Ok(Resource { url: url.clone(), bytes })
+        Ok(Resource { url: url.clone(), content_type, bytes })
     }
 }
 
@@ -112,7 +114,7 @@ pub fn load_page(input: &str) -> Result<(String, Loader), String> {
     };
     let path = named.as_deref().unwrap_or(Path::new(input));
     let failed = |e: std::io::Error| format!("reading {input}: {e}");
-    let html = std::fs::read_to_string(path).map_err(failed)?;
+    let html = decode_html(&std::fs::read(path).map_err(failed)?, None, true);
     let mut absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map_err(failed)?.join(path) };
     // The system has followed a link before a `..`, which `from_path` takes away as text.
     if let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name())
@@ -362,6 +364,22 @@ mod tests {
         }
         for input in ["file:///nonexistent.html", "/nonexistent.html", "data:,x", ""] {
             assert!(load_page(input).unwrap_err().starts_with(&format!("reading {input}: ")), "{input}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_page_is_read_by_its_encoding() {
+        let folder = folder("encoding");
+        let path = folder.join("page.html");
+        for (bytes, html) in [
+            (&b"<p>caf\xE9"[..], "<p>caf\u{E9}"),
+            ("<p>caf\u{E9}".as_bytes(), "<p>caf\u{E9}"),
+            ("<meta charset=latin1>\u{E9}".as_bytes(), "<meta charset=latin1>\u{C3}\u{A9}"),
+            (b"\xFF\xFEa\0\x5C\xD5", "a\u{D55C}"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(load_page(path.to_str().unwrap()).unwrap().0, html);
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
