@@ -50,14 +50,14 @@ pub fn cover(lines: &[[f32; 4]], clip: [i32; 4], even_odd: bool) -> Option<Cover
     for line in lines {
         add_cut(&mut acc, *line, area);
     }
-    let mut data = Vec::with_capacity(width * height);
-    for row in acc.cells.chunks_exact(stride) {
+    let mut data = vec![0; width * height];
+    for (row, covered) in acc.cells.chunks_exact(stride).zip(data.chunks_exact_mut(width)) {
         let mut sum = 0.0f32;
-        for cell in &row[..width] {
+        for (cell, covered) in row.iter().zip(covered) {
             sum += cell;
             let turns = sum.abs();
-            let covered = if even_odd { 1.0 - (turns - 2.0 * (turns / 2.0).floor() - 1.0).abs() } else { turns.min(1.0) };
-            data.push((covered * 255.0 + 0.5) as u8);
+            let part = if even_odd { 1.0 - (turns - 2.0 * (turns / 2.0).floor() - 1.0).abs() } else { turns.min(1.0) };
+            *covered = (part * 255.0 + 0.5) as u8;
         }
     }
     Some(Coverage { area, data })

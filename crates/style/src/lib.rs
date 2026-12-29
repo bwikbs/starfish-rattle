@@ -26,11 +26,11 @@ pub use computed::{
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
-pub use hints::{integer, svg_length};
+pub use hints::{integer, svg_coordinate, svg_length};
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
-pub use svg::{sin_cos, svg_number};
+pub use svg::{Matrix, SvgPaint, SvgStyle, multiply, sin_cos, svg_number};
 pub use vars::CustomProps;
 
 use cascade::{Origin, OwnDecls, cascade, place_rules};

@@ -12,6 +12,7 @@ use crate::cascade::{Origin, OwnDecls};
 use crate::computed::Length;
 use crate::matching::Subject;
 use crate::properties::in_range;
+use crate::svg::transform_attribute;
 use crate::values::{Units, is_negative, length, number};
 
 /// The presentational attributes that `element` has. Only these reach [`hint`], because siblings share a
@@ -24,7 +25,15 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "img" | "object" => &["width", "height", "border", "hspace", "vspace", "align"],
         "embed" => &["width", "height", "hspace", "vspace", "align"],
         "iframe" => &["width", "height", "frameborder", "align"],
-        "video" | "svg" => &["width", "height"],
+        "video" => &["width", "height"],
+        "svg" => {
+            &["width", "height", "color", "display", "visibility", "opacity", "fill", "fill-opacity", "fill-rule"]
+        }
+        // shortcut: outside of an `<svg>` they count too, and those of the `<a>` in one do not: more to look up for
+        // each link; tell what is in one when a page needs it.
+        "g" | "path" | "rect" | "circle" | "ellipse" | "polyline" | "polygon" => {
+            &["color", "display", "visibility", "opacity", "fill", "fill-opacity", "fill-rule", "transform"]
+        }
         "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
@@ -66,6 +75,15 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
                 value: Value { raw: value.to_string(), components: Vec::new() },
                 important: false,
             }),
+            // The same words as in a sheet, so what else is in `value` makes it invalid.
+            "display" | "visibility" | "opacity" | "fill" | "fill-opacity" | "fill-rule" => {
+                hints.extend(svg_property(name, value))
+            }
+            "color" if subject.tag != "font" => hints.extend(svg_property(name, value)),
+            "transform" => hints.extend(transform_attribute(value).and_then(|m| {
+                let numbers = m.map(|v| v.to_string()).join(",");
+                svg_property(name, &format!("matrix({numbers})"))
+            })),
             _ => hints.extend(parse_declarations(&hint(subject.tag, name, value).unwrap_or_default())),
         }
     }
@@ -78,6 +96,12 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
         out.push(OwnDecls { origin: Origin::Author, specificity, declarations: parse_declarations(style) });
     }
     out
+}
+
+/// A presentation attribute of SVG, which is as the property but for `!important`.
+fn svg_property(name: &str, value: &str) -> Option<Declaration> {
+    let read = || Value { raw: value.to_string(), components: parse_components(value) };
+    (value.len() <= MAX_SVG_VALUE).then(|| Declaration { name: name.to_string(), value: read(), important: false })
 }
 
 /// The CSS of one attribute, `None` if its value is invalid.
@@ -222,14 +246,14 @@ fn dimension(value: &str) -> Option<String> {
     Some(format!("{number}{unit}"))
 }
 
-/// The longest `width` or `height` of an `<svg>` that is read, in bytes.
-const MAX_SVG_SIZE: usize = 1024;
+/// The longest attribute of SVG that is read, in bytes, but for the data of a shape.
+pub(crate) const MAX_SVG_VALUE: usize = 1024;
 
 /// The `width` or `height` of an `<svg>` as it is and as a length: a number is in px.
 // shortcut: `var()` and `env()` are invalid here, and Chrome reads them; add them when a page needs it.
 fn svg_size(value: &str, units: &Units) -> Option<(Component, Length)> {
     // Layout reads it again and again.
-    if value.len() > MAX_SVG_SIZE {
+    if value.len() > MAX_SVG_VALUE {
         return None;
     }
     let mut components = parse_components(value);
@@ -246,6 +270,12 @@ pub fn svg_length(value: &str, em: f32, rem: f32, (width, height): (f32, f32)) -
         Length::Px(px) => Some(px.max(0.0)),
         _ => None,
     }
+}
+
+/// `x`, `r` and the like of a shape, `None` if it is invalid. The units of the viewport are 0.
+// shortcut: Chrome reads `var()` here, too, and these properties in a sheet; add them when a page needs it.
+pub fn svg_coordinate(value: &str, em: f32, rem: f32) -> Option<Length> {
+    Some(svg_size(value, &Units::new(em, rem, &Media { width: 0.0, height: 0.0 }))?.1)
 }
 
 /// HTML, "rules for parsing non-negative integers". `None` also for one that is too large.

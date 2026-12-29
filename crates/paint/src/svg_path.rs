@@ -551,7 +551,8 @@ mod tests {
 
     #[test]
     fn a_page_has_only_so_many_lines() {
-        let mut left = Budget::with_lines(10);
+        let mut left = Budget::new();
+        left.take_lines(MAX_LINES - 10);
         assert_eq!(flatten(&parse_path("M0 0H1V1Z"), 1.0, &mut left).len(), 1);
         assert_eq!(flatten(&parse_path("M0 0H1V1H0V0H1V1Z"), 1.0, &mut left).len(), 0);
         // None after that, not even a small one.

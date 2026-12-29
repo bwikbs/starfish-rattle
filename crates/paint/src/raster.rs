@@ -250,7 +250,9 @@ fn cost(cmd: &PaintCmd, clip: [i32; 4], corners: &[[i32; 4]], fonts: &FontDb, im
             around = font.size.min(4096.0) as i32;
             2
         }
-        PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } | PaintCmd::FillPath { .. } => 4,
+        PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } => 4,
+        // With Rattle, which takes twice as long as rustc here.
+        PaintCmd::FillPath { .. } => 7,
         PaintCmd::Gradient { corners, gradient, .. } if is_straight(corners, gradient) => 1,
         PaintCmd::Gradient { .. } => 20,
         PaintCmd::Shadow { blur, .. } => {

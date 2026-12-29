@@ -6,6 +6,7 @@ use std::rc::Rc;
 pub use starfish_css::Rgba;
 
 use crate::properties::MEDIUM_FONT;
+use crate::svg::SvgStyle;
 use crate::vars::CustomProps;
 
 /// Computed length for box-model sizing/spacing. `em`/`rem` are resolved to
@@ -458,6 +459,8 @@ pub struct ComputedStyle {
     /// Across and down.
     pub border_spacing: [f32; 2],
     pub custom: Option<Rc<CustomProps>>,
+    /// What the element itself declares of the properties of SVG. Not inherited: who draws does that.
+    pub svg: Option<Rc<SvgStyle>>,
 
     // the rest, not inherited
     pub vertical_align: VerticalAlign,
@@ -573,6 +576,7 @@ impl ComputedStyle {
             border_collapse: false,
             border_spacing: [0.0; 2],
             custom: None,
+            svg: None,
             vertical_align: VerticalAlign::Baseline,
             z_index: None,
             overflow: Overflow::Visible,
@@ -693,6 +697,7 @@ mod tests {
             border_collapse: false,
             border_spacing: [0.0; 2],
             custom: None,
+            svg: None,
             vertical_align: VerticalAlign::Baseline,
             z_index: None,
             overflow: Overflow::Visible,
@@ -727,6 +732,7 @@ mod tests {
         parent.table_fixed = true;
         parent.native = true;
         parent.control = Control::Button;
+        parent.svg = Some(Rc::new(SvgStyle::initial()));
         assert_eq!(parent.inherit_from(), want);
     }
 
