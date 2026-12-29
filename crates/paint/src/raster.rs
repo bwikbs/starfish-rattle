@@ -4,6 +4,7 @@
 //! Draws a display list onto a white page.
 
 use starfish_font::{FontDb, FontSpec, ShapedGlyph};
+use starfish_glyph::{Coverage, MAX_COVER, cover};
 use starfish_layout::Rect;
 use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
 use starfish_style::{GradientLine, GradientStop, Length, LinearGradient, Rgba};
@@ -30,6 +31,9 @@ const FADED_COST: usize = 2;
 const CLIP_COST: usize = 4;
 /// That of each row and column of a mask, which goes along its outline.
 const MASK_LINE_COST: usize = 100;
+/// That of a line of a path, in each band that it is looked at in, and of each pixel that it goes through.
+const PATH_LINE_COST: usize = 20;
+const PATH_STEP_COST: usize = 6;
 
 /// From how many pixels on `fill_large` takes less time than what it stands for.
 const LARGE: i64 = 1 << 11;
@@ -246,7 +250,7 @@ fn cost(cmd: &PaintCmd, clip: [i32; 4], corners: &[[i32; 4]], fonts: &FontDb, im
             around = font.size.min(4096.0) as i32;
             2
         }
-        PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } => 4,
+        PaintCmd::FillRound { .. } | PaintCmd::FillRing { .. } | PaintCmd::FillPath { .. } => 4,
         PaintCmd::Gradient { corners, gradient, .. } if is_straight(corners, gradient) => 1,
         PaintCmd::Gradient { .. } => 20,
         PaintCmd::Shadow { blur, .. } => {
@@ -273,9 +277,27 @@ fn cost(cmd: &PaintCmd, clip: [i32; 4], corners: &[[i32; 4]], fonts: &FontDb, im
     // `fill_large` copies a color in a third of a ns.
     let of_pixels = match cmd {
         PaintCmd::FillRect { color, .. } if color.a == 255 && pixels_in(area) >= LARGE as usize => pixels_in(area) / 3,
+        PaintCmd::FillPath { lines, .. } => pixels_in(area) * for_pixel + cost_of_lines(lines, area),
         _ => pixels_in(area) * for_pixel,
     };
     of_pixels + lines_of(area) * for_line + corners.iter().map(cut).sum::<usize>()
+}
+
+/// The part of the time of a path that hangs on its lines.
+fn cost_of_lines(lines: &[[f32; 4]], area: [i32; 4]) -> usize {
+    let (width, height) = (area[0].abs_diff(area[2]) as f32, area[1].abs_diff(area[3]) as f32);
+    let steps = lines.iter().fold(0.0f64, |sum, [x0, y0, x1, y1]| {
+        let is_seen = y0.max(*y1) > area[1] as f32 && y0.min(*y1) < area[3] as f32;
+        sum + if is_seen { ((x1 - x0).abs().min(width) + (y1 - y0).abs().min(height)) as f64 } else { 0.0 }
+    });
+    lines.len() * bands(area).len() * PATH_LINE_COST + steps as usize * PATH_STEP_COST
+}
+
+/// `area` in parts that `cover` takes.
+fn bands([left, top, right, bottom]: [i32; 4]) -> Vec<[i32; 4]> {
+    // No page is 2^22 px wide.
+    let rows = (MAX_COVER / left.abs_diff(right).max(1) as usize).max(1);
+    (top..bottom).step_by(rows).map(|y| [left, y, right, bottom.min(y.saturating_add(rows as i32))]).collect()
 }
 
 /// What is painted in place of `cmd` when there is no time left: opaque rects or nothing.
@@ -385,6 +407,14 @@ fn cmd_area(cmd: &PaintCmd, page: [i32; 4], fonts: &FontDb) -> Option<[i32; 4]> 
         | PaintCmd::FillRing { outer: rect, .. }
         | PaintCmd::Gradient { rect, .. }
         | PaintCmd::Image { dest: rect, .. } => of_rect(rect, 0.0),
+        PaintCmd::FillPath { lines, clip, .. } => {
+            let mut around = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for [x0, y0, x1, y1] in lines {
+                around = [around[0].min(x0.min(*x1)), around[1].min(y0.min(*y1)), around[2].max(x0.max(*x1)), around[3].max(y0.max(*y1))];
+            }
+            let [left, top, right, bottom] = around;
+            pixels(left.max(clip.x), top.max(clip.y), right.min(clip.x + clip.width), bottom.min(clip.y + clip.height))
+        }
         // The blur looks 3 times half of `blur` far, and its radius is rounded.
         PaintCmd::Shadow { rect, blur, spread, offset, .. } => {
             of_rect(&moved(rect, *offset), spread + blur.clamp(0.0, 256.0) * 1.5 + 3.0)
@@ -488,6 +518,15 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, fonts: &FontDb, images: &ImageStore
             let (outer, inner) = (round_rect(outer, outer_corners), round_rect(inner, inner_corners));
             if let Some(mask) = Mask::new(&outer, Some(&inner), pixmap.clip()) {
                 pixmap.fill_mask(&mask, rgba8(*color));
+            }
+        }
+        PaintCmd::FillPath { lines, even_odd, color, clip } => {
+            let seen = Clip::new(Some(clip), &[], pixmap.clip()).area;
+            for band in cmd_area(cmd, seen, fonts).map_or(Vec::new(), bands) {
+                if let Some(Coverage { area: [x, y, right, bottom], data }) = cover(lines, band, *even_odd) {
+                    let (width, height) = (x.abs_diff(right) as usize, y.abs_diff(bottom) as usize);
+                    pixmap.fill_mask(&Mask { x, y, width, height, coverage: data }, rgba8(*color));
+                }
             }
         }
         PaintCmd::Gradient { rect, corners, gradient } => draw_gradient(pixmap, rect, corners, gradient),
@@ -937,6 +976,65 @@ mod tests {
         let pm = ring(rect(8.0, 8.0, 24.0, 24.0));
         assert_eq!([(4, 4), (20, 6), (20, 20)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0], [255; 3]]);
         assert_eq!(rgb(&ring(rect(20.0, 20.0, 0.0, 24.0)), 20, 20), [255, 0, 0]);
+    }
+
+    fn path(points: &[(f32, f32)], clip: Rect) -> PaintCmd {
+        let ends = points.iter().zip(points.iter().cycle().skip(1));
+        let lines = ends.map(|(a, b)| [a.0, a.1, b.0, b.1]).collect();
+        PaintCmd::FillPath { lines, even_odd: false, color: BLACK, clip }
+    }
+
+    #[test]
+    fn a_path_is_filled_inside_its_clip() {
+        let square = path(&[(-9.0, 4.5), (20.5, 4.5), (20.5, 90.0), (-9.0, 90.0)], rect(2.0, 1.0, 30.0, 30.0));
+        let seen = |cmds: &[PaintCmd]| {
+            let pm = draw_all(cmds);
+            [(1, 9), (2, 9), (9, 3), (9, 4), (19, 9), (20, 9), (21, 9), (9, 30), (9, 31)].map(|(x, y)| rgb(&pm, x, y)[0])
+        };
+        let want = [255, 0, 255, 127, 0, 127, 255, 0, 255];
+        assert_eq!(seen(&[square.clone()]), want);
+        // In a layer and in the clip of the page, too.
+        assert_eq!(seen(&layer(1.0, &[square.clone()])), want);
+        let clip = PaintCmd::Clip { rect: Some(rect(0.0, 0.0, 20.0, 9.0)), round: Vec::new() };
+        assert_eq!(seen(&[clip, square]), [255, 255, 255, 127, 255, 255, 255, 255, 255]);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(rgb(&draw_all(&[path(&[(0.0, 0.0), (bad, 0.0), (9.0, 30.0)], rect(0.0, 0.0, 40.0, 40.0))]), 5, 5), [255; 3]);
+        }
+    }
+
+    #[test]
+    fn a_large_path_has_no_seams() {
+        // An edge that goes down at 45 degrees, on a page with more pixels than `cover` takes: the second band starts at 998.
+        let clip = rect(0.0, 0.0, 4200.0, 1100.0);
+        let cmd = path(&[(0.0, 0.0), (4200.0, 0.0), (4200.0, 1100.0), (1100.0, 1100.0)], clip);
+        assert_eq!(bands([0, 0, 4200, 1100]), [[0, 0, 4200, 998], [0, 998, 4200, 1100]]);
+        let pm = rasterize(&[cmd], 4200, 1100, &fonts(), &ImageStore::new());
+        for y in 1..1099 {
+            let [before, half, after, last] = [y - 1, y, y + 1, 4199].map(|x| pm.pixel(x, y).unwrap()[0]);
+            assert!((before, after, last) == (255, 0, 0) && matches!(half, 127 | 128), "row {y}: {before} {half} {after} {last}");
+        }
+    }
+
+    #[test]
+    fn a_path_takes_its_time() {
+        // As `rects_beyond_the_time`: what goes over the limit is not drawn.
+        let cmd = path(&[(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)], rect(0.0, 0.0, 40.0, 40.0));
+        let one = cost(&cmd, [0, 0, 40, 40], &[], &fonts(), &ImageStore::new());
+        assert!(one >= 40 * 40, "{one}");
+        let drawn = |work: usize| {
+            let limits = Limits { work, ..LIMITS };
+            rgb(&rasterize_within(limits, &[cmd.clone()], 40, 40, &fonts(), &ImageStore::new()), 9, 9)[0]
+        };
+        assert_eq!([drawn(one), drawn(one - 1)], [0, 255]);
+        // Its lines count too, but only where they are in the way.
+        let many = |y: f32| PaintCmd::FillPath {
+            lines: vec![[0.0, y, 1e9, y + 1e9]; 1000],
+            even_odd: false,
+            color: BLACK,
+            clip: rect(0.0, 0.0, 40.0, 40.0),
+        };
+        let [seen, below] = [0.0, 41.0].map(|y| cost(&many(y), [0, 0, 40, 40], &[], &fonts(), &ImageStore::new()));
+        assert!(seen > 1000 * 80 && below == 0, "{seen} {below}");
     }
 
     #[test]

@@ -3,6 +3,10 @@
 //! Rasterises one glyph from its outline. The order of the float operations is part of the result:
 //! the coverage is fontdue's, byte for byte.
 
+mod cover;
+
+pub use cover::{Coverage, MAX_COVER, cover};
+
 /// A glyph's 8-bit coverage mask and its place relative to the pen origin on the baseline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphBitmap {

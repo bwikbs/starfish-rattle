@@ -126,7 +126,8 @@ fn dump_boxes(tree: &BoxTree) -> String {
 
 /// A letter for the command, then its fields in the order of `PaintCmd`, but the color of `F`, `R`, `O` and
 /// `T` near the end: docs/PLAN-M2.md 2.2. A gradient has the number of its stops before them, an image has its
-/// corners only if one is round, and a `Clip` is `C` with `-` for no rect.
+/// corners only if one is round, a `Clip` is `C` with `-` for no rect, and a path is `V` with its clip, color, whether
+/// it is `evenodd`, and the number of its lines before them.
 fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
     let mut out = String::new();
     for cmd in cmds {
@@ -149,6 +150,10 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
             PaintCmd::FillRing { outer, outer_corners, inner, inner_corners, color: c } => {
                 let (outer_corners, inner_corners) = (corners(outer_corners), corners(inner_corners));
                 format!("O {} {outer_corners} {} {inner_corners} {}", rect(outer), rect(inner), color(*c))
+            }
+            PaintCmd::FillPath { lines, even_odd, color: c, clip } => {
+                let places: String = lines.iter().map(|l| format!(" {}", l.map(bits).join(" "))).collect();
+                format!("V {} {} {} {}{places}", rect(clip), color(*c), *even_odd as u8, lines.len())
             }
             PaintCmd::Gradient { rect: r, corners: k, gradient: g } => {
                 let mut line = format!("G {} {} {} {}", rect(r), corners(k), gradient_line(g.line), g.stops.len());
@@ -421,6 +426,7 @@ mod tests {
             PaintCmd::Image { dest: rect(1.0), corners: Corners { y: [1.0, 0.0, 0.0, 2.0], ..corners(1.0) }, image },
             PaintCmd::Clip { rect: Some(rect(0.0)), round: vec![(rect(1.0), corners(1.0)), (rect(0.0), corners(0.5))] },
             PaintCmd::Clip { rect: None, round: Vec::new() },
+            PaintCmd::FillPath { lines: vec![[0.0, 1.0, 2.0, 0.5]; 2], even_odd: true, color: red, clip: rect(1.0) },
             PaintCmd::PopLayer,
         ];
         let (at0, at1) = ("00000000 3f800000 40000000 3f000000", "3f800000 3f800000 40000000 3f000000");
@@ -437,6 +443,7 @@ mod tests {
             format!("I {at1} 3 1 3f800000 00000000 00000000 00000000 3f800000 00000000 00000000 40000000"),
             format!("C {at0} {at1} {c1} {at0} {c5}"),
             "C -".to_string(),
+            format!("V {at1} ff000080 1 2 00000000 3f800000 40000000 3f000000 00000000 3f800000 40000000 3f000000"),
             "P".to_string(),
         ];
         assert_eq!(dump_commands(&cmds, &images).lines().collect::<Vec<_>>(), expected);

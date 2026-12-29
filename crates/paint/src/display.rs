@@ -48,6 +48,9 @@ pub enum PaintCmd {
     Shadow { rect: Rect, corners: Corners, color: Rgba, blur: f32, spread: f32, offset: (f32, f32) },
     /// `corners` are those of `dest`, which is inside the border and the padding.
     Image { dest: Rect, corners: Corners, image: ImageId },
+    /// A shape of an `<svg>`: closed contours as lines `[x0, y0, x1, y1]` on the page, cut to `clip`, which is on whole
+    /// pixels. Nothing is rounded to them but the clip.
+    FillPath { lines: Vec<[f32; 4]>, even_odd: bool, color: Rgba, clip: Rect },
     /// What follows is painted only inside `rect`, if there is one, and inside all of `round`, up to the next `Clip`.
     /// It has no end of its own, and layers do not matter to it. `rect` is on whole pixels and in all of `round`.
     Clip { rect: Option<Rect>, round: Vec<(Rect, Corners)> },
