@@ -64,9 +64,14 @@ pub fn is_public(address: IpAddr) -> bool {
             [0 | 10 | 127 | 224.., ..] | [100, 64..=127, ..] | [169, 254, ..] | [172, 16..=31, ..] | [192, 168, ..]
                 // For protocols between two networks, and to measure them.
                 | [192, 0, 0, _] | [198, 18 | 19, ..]
+                // For examples, and the relays of 6to4.
+                | [192, 0, 2, _] | [198, 51, 100, _] | [203, 0, 113, _] | [192, 88, 99, _]
         ),
-        // 2000::/3. An IPv4 address within one of IPv6 is outside of it.
-        IpAddr::V6(v6) => v6.octets()[0] >> 5 == 1,
+        // 2000::/3, without what is for protocols, such as Teredo, for examples, or 6to4. So none has an IPv4 address within.
+        IpAddr::V6(v6) => {
+            matches!(v6.segments(), [0x2000..=0x3FFF, ..])
+                && !matches!(v6.segments(), [0x2001, 0..=0x1FF | 0xDB8, ..] | [0x2002, ..] | [0x3FFF, 0..=0xFFF, ..])
+        }
     }
 }
 

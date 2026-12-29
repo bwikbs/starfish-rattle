@@ -212,6 +212,16 @@ fn which_addresses_are_public() {
         (["::", "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"], ["2000::", "2000::"]),
         (["4000::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"], ["3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2606::1"]),
         (["::1", "::ffff:8.8.8.8"], ["8.8.8.8", "2001:4860:4860::8888"]),
+        (["192.0.2.0", "192.0.2.255"], ["192.0.1.255", "192.0.3.0"]),
+        (["198.51.100.0", "198.51.100.255"], ["198.51.99.255", "198.51.101.0"]),
+        (["203.0.113.0", "203.0.113.255"], ["203.0.112.255", "203.0.114.0"]),
+        (["192.88.99.0", "192.88.99.255"], ["192.88.98.255", "192.88.100.0"]),
+        (["2001::", "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff"], ["2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2001:200::"]),
+        (["2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"], ["2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", "2001:db9::"]),
+        (["2002::", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"], ["2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2003::"]),
+        (["3fff::", "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"], ["3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "3fff:1000::"]),
+        // This computer, by 6to4.
+        (["2002:7f00:1::", "2002:7f00:1::1"], ["1.1.1.1", "2606:4700::1111"]),
         (["fe80::1", "fc00::1"], ["93.184.216.34", "2a00::1"]),
     ] {
         for address in inside {
