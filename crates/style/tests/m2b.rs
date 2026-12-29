@@ -415,8 +415,8 @@ fn border_values() {
         let want = std::array::from_fn(|j| if i == j { RED } else { BLACK });
         check(&format!("border-{side}-color"), "blue", colors, &[("red", want)], &["red blue", "none", "1px"]);
     }
-    // A border in another direction is not one of these sides.
-    assert_eq!(border_widths(&p("p { border-block: 1px solid; border-tops: 1px solid; border-top-: 1px solid }")), [0.0; 4]);
+    // These are not sides.
+    assert_eq!(border_widths(&p("p { border-blocks: 1px solid; border-tops: 1px solid; border-top-: 1px solid }")), [0.0; 4]);
 }
 
 #[test]

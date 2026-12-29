@@ -2,7 +2,6 @@
 //! Declaration → typed field application.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::rc::Rc;
 
 use starfish_css::tokenizer::{Token, Tokenizer};
@@ -72,13 +71,42 @@ pub(crate) fn unset(style: &mut ComputedStyle, name: &str, parent: &ComputedStyl
     copy(style, &parent.inherit_from(), name, false, pending)
 }
 
+/// The property that the logical one `name` sets, or `name` itself. Those of two sides are supported beside the
+/// physical ones, and those of borders are in [`border_parts`]. Of a logical property and the physical one that sets
+/// the same, the last in the cascade wins.
+// shortcut: text goes from left to right and lines from top to bottom, whatever `direction` and `writing-mode` say;
+// give it those of the element when style has them.
+fn physical(name: &str) -> &str {
+    match name {
+        "inline-size" => "width",
+        "block-size" => "height",
+        "min-inline-size" => "min-width",
+        "min-block-size" => "min-height",
+        "max-inline-size" => "max-width",
+        "max-block-size" => "max-height",
+        "inset-inline-start" => "left",
+        "inset-inline-end" => "right",
+        "inset-block-start" => "top",
+        "inset-block-end" => "bottom",
+        "margin-inline-start" => "margin-left",
+        "margin-inline-end" => "margin-right",
+        "margin-block-start" => "margin-top",
+        "margin-block-end" => "margin-bottom",
+        "padding-inline-start" => "padding-left",
+        "padding-inline-end" => "padding-right",
+        "padding-block-start" => "padding-top",
+        "padding-block-end" => "padding-bottom",
+        _ => name,
+    }
+}
+
 /// Copies what the property `name` sets from `from`, which is the parent or has the initial values of all
 /// properties that do not inherit. `false` if the property is not supported.
 fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: bool, pending: &mut Pending) -> bool {
     if let Some((sides, part)) = border_parts(name) {
         let parent_widths =
             [from.border_top_width, from.border_right_width, from.border_bottom_width, from.border_left_width];
-        for side in sides {
+        for &side in sides {
             if part.is_none_or(|p| p == BorderPart::Width) {
                 // Without a style the parent's width is lost, so it counts as `medium`.
                 let keeps = is_parent && from.border_style[side] != BorderStyle::None;
@@ -94,7 +122,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         }
         return true;
     }
-    match name {
+    match physical(name) {
         "all" => {
             let old = std::mem::replace(style, from.clone());
             // The cascade has set these before, and `all` does not set the last two.
@@ -122,6 +150,9 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "right" => style.right = from.right,
         "bottom" => style.bottom = from.bottom,
         "left" => style.left = from.left,
+        "inset" => (style.top, style.right, style.bottom, style.left) = (from.top, from.right, from.bottom, from.left),
+        "inset-inline" => (style.left, style.right) = (from.left, from.right),
+        "inset-block" => (style.top, style.bottom) = (from.top, from.bottom),
         "flex-direction" => style.flex_direction = from.flex_direction,
         "flex-wrap" => style.flex_wrap = from.flex_wrap,
         "justify-content" => style.justify_content = from.justify_content,
@@ -158,6 +189,11 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.margin_left = from.margin_left;
             style.quirky_margins = from.quirky_margins;
         }
+        "margin-inline" => (style.margin_left, style.margin_right) = (from.margin_left, from.margin_right),
+        "margin-block" => {
+            (style.margin_top, style.margin_bottom) = (from.margin_top, from.margin_bottom);
+            style.quirky_margins = from.quirky_margins;
+        }
         "padding-top" => style.padding_top = from.padding_top,
         "padding-right" => style.padding_right = from.padding_right,
         "padding-bottom" => style.padding_bottom = from.padding_bottom,
@@ -168,6 +204,8 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.padding_bottom = from.padding_bottom;
             style.padding_left = from.padding_left;
         }
+        "padding-inline" => (style.padding_left, style.padding_right) = (from.padding_left, from.padding_right),
+        "padding-block" => (style.padding_top, style.padding_bottom) = (from.padding_top, from.padding_bottom),
         "color" => style.color = from.color,
         "background" => {
             style.background_color = from.background_color;
@@ -234,14 +272,24 @@ enum BorderPart {
     Color,
 }
 
-/// The sides that a border property sets, and which part of them, `None` for all three.
-fn border_parts(name: &str) -> Option<(Range<usize>, Option<BorderPart>)> {
+/// The sides that a border property sets, in the order of its values, and which part of them, `None` for all three.
+fn border_parts(name: &str) -> Option<(&'static [usize], Option<BorderPart>)> {
     let rest = name.strip_prefix("border")?;
-    let side = ["-top", "-right", "-bottom", "-left"].iter().position(|side| rest.starts_with(side));
-    let (sides, part) = match side {
-        Some(i) => (i..i + 1, &rest[["-top", "-right", "-bottom", "-left"][i].len()..]),
-        None => (0..4, rest),
-    };
+    // The logical ones as in `physical`. One that starts with another is before it.
+    let names: [(&str, &'static [usize]); 10] = [
+        ("-top", &[0]),
+        ("-right", &[1]),
+        ("-bottom", &[2]),
+        ("-left", &[3]),
+        ("-block-start", &[0]),
+        ("-block-end", &[2]),
+        ("-block", &[0, 2]),
+        ("-inline-start", &[3]),
+        ("-inline-end", &[1]),
+        ("-inline", &[3, 1]),
+    ];
+    let named = names.iter().find_map(|(side, sides)| Some((*sides, rest.strip_prefix(*side)?)));
+    let (sides, part) = named.unwrap_or((&[0, 1, 2, 3], rest));
     let part = match part {
         "" => None,
         "-width" => Some(BorderPart::Width),
@@ -284,7 +332,7 @@ pub(crate) fn apply_declaration(
     if let Some((sides, part)) = border_parts(&decl.name) {
         return apply_border(style, comps, sides, part, units, pending);
     }
-    match decl.name.as_str() {
+    match physical(&decl.name) {
         "display" => set(&mut style.display, display_of(comps)),
         "box-sizing" => set(
             &mut style.box_sizing,
@@ -307,6 +355,13 @@ pub(crate) fn apply_declaration(
         "right" => set(&mut style.right, single(comps, margin)),
         "bottom" => set(&mut style.bottom, single(comps, margin)),
         "left" => set(&mut style.left, single(comps, margin)),
+        "inset" => {
+            let Some([t, r, b, l]) = four_sides(comps, margin) else { return false };
+            (style.top, style.right, style.bottom, style.left) = (t, r, b, l);
+            true
+        }
+        "inset-inline" => set_two([&mut style.left, &mut style.right], comps, margin),
+        "inset-block" => set_two([&mut style.top, &mut style.bottom], comps, margin),
         "z-index" => set(&mut style.z_index, single(comps, z_index_of)),
         "overflow" => {
             let axes = if comps.len() <= 2 { four_sides(comps, overflow_of) } else { None };
@@ -358,6 +413,12 @@ pub(crate) fn apply_declaration(
             style.margin_left = l;
             set(&mut style.quirky_margins, four_sides(comps, quirky).map(|[top, _, bottom, _]| [top, bottom]))
         }
+        "margin-inline" => set_two([&mut style.margin_left, &mut style.margin_right], comps, margin),
+        "margin-block" => {
+            let taken = set_two([&mut style.margin_top, &mut style.margin_bottom], comps, margin);
+            // The UA sheet does not have it.
+            taken && set(&mut style.quirky_margins, Some([false; 2]))
+        }
 
         "padding-top" => set(&mut style.padding_top, single(comps, padding)),
         "padding-right" => set(&mut style.padding_right, single(comps, padding)),
@@ -371,6 +432,8 @@ pub(crate) fn apply_declaration(
             style.padding_left = l;
             true
         }
+        "padding-inline" => set_two([&mut style.padding_left, &mut style.padding_right], comps, padding),
+        "padding-block" => set_two([&mut style.padding_top, &mut style.padding_bottom], comps, padding),
 
         "opacity" => set(&mut style.opacity, single(comps, |c| opacity_of(c, units))),
         "visibility" => {
@@ -636,6 +699,15 @@ pub(crate) fn fit_font_size(style: &mut ComputedStyle, parent: &ComputedStyle) {
 pub(crate) fn set<T>(slot: &mut T, value: Option<T>) -> bool {
     let Some(v) = value else { return false };
     *slot = v;
+    true
+}
+
+/// Sets a start and an end to one value or to two. Returns whether they are valid.
+fn set_two(slots: [&mut Length; 2], comps: &[Component], parse: impl Fn(&Component) -> Option<Length>) -> bool {
+    let values = if comps.len() <= 2 { four_sides(comps, parse) } else { None };
+    let Some([start, end, ..]) = values else { return false };
+    let [first, last] = slots;
+    (*first, *last) = (start, end);
     true
 }
 
@@ -1143,16 +1215,16 @@ fn is_substitution(c: &Component) -> bool {
     }
 }
 
-/// `sides` and `part` are those of [`border_parts`]. A value for all sides may be one for each.
+/// `sides` and `part` are those of [`border_parts`]. A value for more than one side may be one for each.
 fn apply_border(
     style: &mut ComputedStyle,
     comps: &[Component],
-    sides: Range<usize>,
+    sides: &[usize],
     part: Option<BorderPart>,
     units: &Units,
     pending: &mut Pending,
 ) -> bool {
-    if sides.len() == 1 && part.is_some() && comps.len() != 1 {
+    if part.is_some() && comps.len() > sides.len() {
         return false;
     }
     let (widths, lines, colors) = match part {
@@ -1164,15 +1236,15 @@ fn apply_border(
             (Some([width; 4]), Some([line; 4]), Some([color; 4]))
         }
     };
-    for side in sides {
+    for (i, &side) in sides.iter().enumerate() {
         if let Some(widths) = widths {
-            *border_widths(style)[side] = widths[side];
+            *border_widths(style)[side] = widths[i];
         }
         if let Some(lines) = lines {
-            style.border_style[side] = lines[side];
+            style.border_style[side] = lines[i];
         }
         if let Some(colors) = colors {
-            pending.border_color[side] = colors[side];
+            pending.border_color[side] = colors[i];
         }
     }
     widths.is_some() || lines.is_some() || colors.is_some()
