@@ -1,6 +1,8 @@
 // Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! `position`: how far a relative box moves, and the boxes that are out of the flow.
 
+use std::collections::BTreeMap;
+
 use starfish_style::{ComputedStyle, Length, Position, StyledTree};
 
 use crate::Cx;
@@ -18,6 +20,8 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
         height: cx.viewport.height,
         ..Rect::default()
     };
+    let mut holders = BTreeMap::new();
+    find_parts(tree, tree.root(), &mut holders);
     // Each with the padding box of the nearest positioned box around it (CSS 2.1 §10.1).
     let mut stack = vec![(tree.root(), viewport)];
     while let Some((id, around)) = stack.pop() {
@@ -31,7 +35,14 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
         };
         if b.level == Level::Positioned {
             let fixed = position == Position::Fixed;
-            layout_absolute(tree, id, if fixed { viewport } else { around }, cx);
+            let holder = tree.holder(b.style.node());
+            let cb = match holder.and_then(|n| holders.get(&n.index())) {
+                _ if fixed => viewport,
+                Some(parts) => between(tree, *parts),
+                None => around,
+            };
+            layout_absolute(tree, id, cb, cx);
+            find_parts(tree, id, &mut holders);
         }
         let b = tree.get(id);
         let around = if position == Position::Static {
@@ -40,6 +51,36 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
             b.dimensions.padding_box()
         };
         stack.extend(b.children.iter().rev().map(|c| (*c, around)));
+    }
+}
+
+/// Add the first and the last box of each of the `BoxTree::holders` in `id`, by the index of its
+/// element. Not those in `Positioned` boxes, which are not laid out yet.
+fn find_parts(tree: &BoxTree, id: BoxId, out: &mut BTreeMap<usize, [BoxId; 2]>) {
+    if tree.holders.is_empty() {
+        return;
+    }
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let b = tree.get(id);
+        let node = b.style.node().index();
+        if b.kind == BoxKind::InlineBox && tree.holders.contains(&node) {
+            out.entry(node).or_insert([id; 2])[1] = id;
+        }
+        let laid = |c: &&BoxId| tree.get(**c).level != Level::Positioned;
+        stack.extend(b.children.iter().rev().filter(laid));
+    }
+}
+
+/// The containing block that an inline element gives: from the top left padding edge of its `first`
+/// box to the bottom right one of its `last`. That can be further left, and then it has no width
+/// (as in Chrome).
+fn between(tree: &BoxTree, [first, last]: [BoxId; 2]) -> Rect {
+    let [first, last] = [first, last].map(|id| tree.get(id).dimensions.padding_box());
+    Rect {
+        width: (last.x + last.width - first.x).max(0.0),
+        height: (last.y + last.height - first.y).max(0.0),
+        ..first
     }
 }
 

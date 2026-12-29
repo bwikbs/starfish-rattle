@@ -20,6 +20,8 @@ mod sizes;
 mod table;
 mod text;
 
+use std::collections::BTreeSet;
+
 use starfish_dom::{Document, NodeKind};
 use starfish_style::{Display, StyledTree};
 
@@ -91,6 +93,8 @@ pub(crate) struct Cx<'a, M: TextMeasurer> {
     pub images: &'a ImageSizes,
     pub viewport: Viewport,
     pub m: &'a M,
+    /// A copy of `BoxTree::holders`.
+    pub holders: &'a BTreeSet<usize>,
 }
 
 /// Build the box tree and lay it out in the initial containing block, whose top left is `(0, 0)`.
@@ -116,6 +120,7 @@ pub fn layout<M: TextMeasurer>(
         images,
         viewport,
         m: measurer,
+        holders: &tree.holders.clone(),
     };
     table::collapse_borders(&mut tree, &cx);
     let mut initial_cb = Dimensions::default();
@@ -728,6 +733,7 @@ mod tests {
             images: &images,
             viewport: VIEWPORT,
             m: &DefaultMeasurer,
+            holders: &tree.holders.clone(),
         };
         (f(&mut tree, a, &cx), tree)
     }
@@ -1318,6 +1324,7 @@ mod tests {
             images: &images,
             viewport: VIEWPORT,
             m: &DefaultMeasurer,
+            holders: &tree.holders.clone(),
         };
         // Whatever its height, which only `Measure` heeds.
         let key = MeasureKey {

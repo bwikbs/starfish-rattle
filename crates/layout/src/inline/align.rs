@@ -42,8 +42,8 @@ pub(super) fn fallback_extent<M: TextMeasurer>(word: &Word, cx: &Cx<M>) -> Optio
 /// What an inline box, or the container of the lines, gives the words in it.
 pub(super) struct Inline {
     pub(super) node: NodeId,
-    /// Whether it has a background, border or shadow.
-    pub(super) is_painted: bool,
+    /// Whether it has a background, border or shadow, or is one of the `BoxTree::holders`.
+    pub(super) has_box: bool,
     /// What it takes above its baseline and below it without what is in it (CSS 2.1 §10.8.1).
     above: f32,
     below: f32,
@@ -170,7 +170,7 @@ impl Inline {
         let (above, below) = extent(&style, &metrics);
         let mut inline = Inline {
             node,
-            is_painted: is_painted(&style),
+            has_box: is_painted(&style) || cx.holders.contains(&node.index()),
             above,
             below,
             ascent: metrics.ascent,
@@ -231,7 +231,7 @@ pub(super) struct Inlines {
     /// after the one around it.
     line: usize,
     on: Vec<usize>,
-    /// How many painted boxes were off the baseline of their line.
+    /// How many that have a box were off the baseline of their line.
     raised: usize,
     /// What each `room` was that changed since `keep` or `undo`, and the number of calls of `keep`.
     log: Vec<(usize, Room)>,
@@ -466,7 +466,8 @@ impl Inlines {
         self.on.len()
     }
 
-    /// Find the `rise` of all on the line. Returns those of the painted ones that are not 0.
+    /// Find the `rise` of all on the line. Returns those that are not 0 of the ones with
+    /// a box.
     pub(super) fn rises(&mut self) -> Vec<(usize, f32)> {
         let mut out = Vec::new();
         for k in 0..self.on.len() {
@@ -479,7 +480,7 @@ impl Inlines {
             };
             self.all[i].rise = rise;
             // Each has a fragment on this line.
-            if rise != 0.0 && self.all[i].is_painted && self.raised < MAX_FRAGMENTS {
+            if rise != 0.0 && self.all[i].has_box && self.raised < MAX_FRAGMENTS {
                 self.raised += 1;
                 out.push((i, rise));
             }

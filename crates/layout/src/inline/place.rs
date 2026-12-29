@@ -4,7 +4,7 @@
 use starfish_dom::NodeId;
 use starfish_style::{ComputedStyle, Display, Float, StyledTree};
 
-use super::align::extent;
+use super::align::{Inline, extent};
 use super::run::{HYPHEN, Piece, SOFT_HYPHEN, What, hyphen_width};
 use super::{Breaker, Line, Mark, Met};
 use crate::Cx;
@@ -20,7 +20,7 @@ use crate::sizes::{edges, nearest};
 // shortcut: with more, those that come later are not painted; raise it if a page needs it.
 pub(super) const MAX_FRAGMENTS: usize = 500_000;
 
-/// An inline box that is painted, on the line that is being placed.
+/// An inline box that `has_box`, on the line that is being placed.
 struct Fragment {
     /// In `Inlines::all`.
     inline: usize,
@@ -87,9 +87,15 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         let rest = std::mem::take(&mut self.line);
         let start = self.cb.content.x + rest.left + rest.shift(align);
         for m in &rest.met {
-            if let Mark::Out(id) = m.what {
-                self.place_out(id, m, &rest, start, cb_height);
-                children.push(id);
+            match m.what {
+                Mark::Out(id) => {
+                    self.place_out(id, m, &rest, start, cb_height);
+                    children.push(id);
+                }
+                // As in Chrome, one that begins where there is no line is there for what goes by it,
+                // but not one that only goes on or ends there.
+                Mark::Open(inline) => children.extend(self.place_empty(inline, start + m.x, &rest)),
+                Mark::Close => {}
             }
         }
         children
@@ -126,8 +132,8 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         next
     }
 
-    /// The painted inline boxes that a block split before these lines, the outermost first: those
-    /// around the first word or what is before it.
+    /// The inline boxes that `has_box` and that a block split before these lines, the outermost
+    /// first: those around the first word or what is before it.
     fn open_at_start(&mut self, container: NodeId) -> Vec<Fragment> {
         let parent = |n: NodeId| self.cx.doc.parent(n);
         let aside = self.run.asides.first().filter(|a| a.word == 0);
@@ -144,7 +150,7 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         let mut open = Vec::new();
         while let Some(node) = next.filter(|n| *n != container) {
             let inline = self.inlines.find(node, self.cx);
-            if self.inlines.all[inline].is_painted {
+            if self.inlines.all[inline].has_box {
                 open.push(Fragment { inline, id: None });
             }
             next = self.cx.doc.parent(node);
@@ -215,6 +221,20 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         };
         b.dimensions = d;
         Some(self.tree.push(b))
+    }
+
+    /// A border box without a size for one of the `holders` that begins at `x` where there is no line.
+    // shortcut: `vertical-align` does not move it; have it do so if a page needs it.
+    fn place_empty(&mut self, inline: usize, x: f32, rest: &Line) -> Option<BoxId> {
+        let Inline { node, offset, .. } = self.inlines.all[inline];
+        if !self.cx.holders.contains(&node.index()) {
+            return None;
+        }
+        let id = self.open_fragment(inline, x, true, rest)?;
+        let d = &mut self.tree.get_mut(id).dimensions;
+        d.content.height -= d.border_box().height;
+        d.content.y = self.cb.content.y + rest.top + offset.1 + d.border.top + d.padding.top;
+        Some(id)
     }
 
     /// The end of a box from `open_fragment`, at `x`.

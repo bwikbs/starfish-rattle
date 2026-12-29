@@ -826,8 +826,13 @@ fn a_relative_inline_box_takes_what_is_in_it_along() {
     let html = "a<i>b<b>c<q class=I></q></b><u class=L></u><s class=A></s></i>d";
     let (doc, tree) = lines_of(html, css, 200.0);
     let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
-    let at = |b: &&LayoutBox| (b.dimensions.content.x, b.dimensions.content.y);
-    let got: Vec<(f32, f32)> = kids(&tree, line).iter().map(at).collect();
+    let at = |b: &LayoutBox| (b.dimensions.content.x, b.dimensions.content.y);
+    // `<i>` has a box of its own, as `<s>` goes by it.
+    let places = |tree: &BoxTree, line: &LayoutBox| -> Vec<(f32, f32)> {
+        let boxes = kids(tree, line).into_iter();
+        boxes.filter(|b| b.kind != BoxKind::InlineBox).map(at).collect()
+    };
+    let got = places(&tree, line);
     // The float is at 0, and the box on the baseline at 20, 4 px below which the line ends.
     let want = [
         (30.0, 4.0),
@@ -845,7 +850,7 @@ fn a_relative_inline_box_takes_what_is_in_it_along() {
     let css = format!("{css} q,u{{position:relative;top:1px}}");
     let (doc, tree) = lines_of(html, &css, 200.0);
     let line = kids(&tree, by_id(&tree, &doc, "p"))[0];
-    let got: Vec<(f32, f32)> = kids(&tree, line).iter().map(at).collect();
+    let got = places(&tree, line);
     assert_eq!([got[3], got[4]], [(43.0, 8.0), (3.0, 8.0)]);
 }
 

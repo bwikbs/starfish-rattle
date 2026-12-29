@@ -354,6 +354,116 @@ fn what_is_a_containing_block() {
     ]);
 }
 
+/// The border boxes of the absolute `<u>`s, which fill their containing blocks, as Chrome has them. A `<w>` is
+/// 40 x 20, and there is room for two on a line. The other inline boxes are 6 px high around its bottom.
+#[test]
+fn a_positioned_inline_element_is_a_containing_block() {
+    let css = "html,body{margin:0;font-size:0;line-height:0} body{width:110px} p{margin:0}
+        w{display:inline-block;width:40px;height:20px} .r{position:relative;padding:3px 0}
+        .e{padding:3px 5px;border:2px solid;border-left-width:7px;margin:0 4px}
+        u{position:absolute;top:0;right:0;bottom:0;left:0}";
+    let cases: &[(&str, &[Area])] = &[
+        // One line, and a box beside it.
+        ("<w></w><s class=r><w></w><u></u></s><w></w>", &[(40, 17, 40, 6)]),
+        // Its padding edge, whatever is around it.
+        (r#"<w></w><s class="r e"><w></w><u></u></s>"#, &[(51, 17, 50, 6)]),
+        (r#"<s class="r e"><s class=e><w></w><u></u></s></s>"#, &[(11, 17, 77, 6)]),
+        // Several lines: from the first box to the last, wherever it is met. That can end further left.
+        (r#"<s class="r e"><u></u><w></w><w></w><w></w></s>"#, &[(11, 17, 34, 26)]),
+        ("<w></w><s class=r><w></w><w></w><u></u></s>", &[(40, 17, 0, 26)]),
+        (r#"<w></w><s class=r><w></w><w></w><u style="right:auto;width:9px"></u></s>"#, &[(40, 17, 9, 26)]),
+        (r#"<w></w><s class="r e"><w></w><w></w><u style="left:auto;width:9px"></u></s>"#, &[(42, 17, 9, 26)]),
+        ("<p style=text-align:right><w></w><s class=r><w></w><w></w><u></u><w></w></s></p>", &[(70, 17, 40, 26)]),
+        // Without anything in it, on a line and without one.
+        ("<w></w><s class=r><u></u></s><w></w>", &[(40, 17, 0, 6)]),
+        ("<p style=text-align:center><s class=r style=left:3px;top:5px><u></u></s></p>", &[(58, 5, 0, 0)]),
+        (r#"<s class=r style="border-top:2px solid"><u></u></s>"#, &[(0, 2, 0, 0)]),
+        (r#"<s class=r style="border-top:2px solid"><u style="top:auto;height:9px;width:9px"></u></s>"#, &[(0, -7, 9, 9)]),
+        (r#"<s class="r e"><u></u></s>"#, &[(11, -3, 10, 6)]),
+        // Where no line comes after it, it does not go on.
+        ("<w></w><s class=r><w></w><br><u></u></s>", &[(40, 17, 40, 6)]),
+        ("<w></w><s class=r><w></w><br><u></u></s><w></w>", &[(40, 17, 0, 26)]),
+        // Split around a block, in which the box can be.
+        ("<w></w><s class=r><w></w><div><w></w><u></u></div><w></w></s>", &[(40, 17, 0, 46)]),
+        ("<s class=r><div><w></w><u></u></div></s>", &[(0, 0, 0, 0)]),
+        ("<w></w><s class=r><div><w></w><u></u></div></s>", &[(40, 17, 0, 6)]),
+        ("<s class=r><div><w></w></div><w></w><u></u></s>", &[(0, 0, 40, 43)]),
+        ("<w></w><s class=r><s><div><w></w><u></u></div></s></s><w></w>", &[(40, 17, 0, 46)]),
+        (r#"<w></w><s class="r e"><div><w></w><u></u></div></s><w></w>"#, &[(51, 17, 0, 46)]),
+        // Its offsets, with those of the elements around it.
+        ("<s class=r style=left:3px><s class=r style=top:5px;left:10%><w></w><u></u></s><u></u></s>", &[(14, 22, 40, 6), (3, 17, 40, 6)]),
+        // The nearest one that is positioned.
+        ("<s class=r><w></w><s class=r><w></w><u></u></s></s>", &[(40, 17, 40, 6)]),
+        ("<s class=r><w></w><s><w></w><u></u></s></s>", &[(0, 17, 80, 6)]),
+        ("<p class=r><s><w></w><u></u></s></p>", &[(0, 0, 110, 26)]),
+        ("<s class=r><w></w><s><div class=r><w></w><u></u></div></s></s>", &[(0, 20, 110, 26)]),
+        // In boxes that move after they are laid out.
+        (r#"<w></w><s style="display:inline-block;padding:9px"><s class=r><w></w><u></u></s></s>"#, &[(49, 26, 40, 6)]),
+        (r#"<div style="display:flex;height:50px;align-items:center"><div><s class=r><w></w><u></u></s></div></div>"#, &[(0, 32, 40, 6)]),
+        (r#"<div style="display:table;height:50px"><div style="display:table-cell;vertical-align:middle"><s class=r><w></w><u></u></s></div></div>"#, &[(0, 32, 40, 6)]),
+        ("<p class=r style=left:6px><s class=r><w></w><u></u></s></p>", &[(6, 20, 40, 6)]),
+        (r#"<s class=r><w></w><u style="top:9px;left:9px"><s class=r><w></w><u></u></s></u></s>"#, &[(9, 26, 31, 0), (9, 43, 40, 6)]),
+        // Not one that is a block all the same, and not for `fixed`.
+        (r#"<p class=r><s class=r style="float:left"><w></w><u></u></s></p>"#, &[(0, 3, 40, 26)]),
+        ("<p><s class=r><w></w><u style=position:fixed></u></s></p>", &[(0, 0, 400, 300)]),
+        // Its static position stays where it is.
+        (r#"<s class=r><w></w><u style="top:auto;right:auto;bottom:auto;left:auto;width:9px;height:9px"></u></s>"#, &[(40, 0, 9, 9)]),
+        (r#"<s class=r><w></w><u style="left:auto;right:auto;width:50%"></u></s>"#, &[(40, 17, 20, 6)]),
+    ];
+    for (html, want) in cases {
+        let (doc, tree) = page(html, css, 400.0);
+        let boxes = tree.preorder().into_iter().map(|b| tree.get(b));
+        let got: Vec<Area> = boxes
+            .filter(|b| b.kind == BoxKind::BlockContainer)
+            .filter(|b| doc.tag_name(b.style.node()) == Some("u"))
+            .map(|b| b.dimensions.border_box())
+            .map(|r| (r.x as i32, r.y as i32, r.width as i32, r.height as i32))
+            .collect();
+        assert_eq!(&got, want, "{html}");
+    }
+}
+
+/// Only an element that a box goes by has boxes for it.
+#[test]
+fn other_inline_elements_have_no_boxes() {
+    let css = "s{position:relative} u{position:absolute}";
+    for (inside, want) in [
+        ("<u></u>", 1),
+        ("<b><u></u></b>", 1),
+        ("", 0),
+        ("<u style='position:fixed'></u>", 0),
+        ("<u style='display:none'></u>", 0),
+        ("<b style='display:none'><u></u></b>", 0),
+        ("<b style='position:absolute'><u></u></b>", 1),
+    ] {
+        let (_, tree) = page(&format!("a<s>b{inside}</s>"), css, 400.0);
+        let boxes = tree.preorder().into_iter();
+        let found = boxes.filter(|b| tree.get(*b).kind == BoxKind::InlineBox);
+        assert_eq!(found.count(), want, "{inside}");
+    }
+}
+
+/// `scrollHeight` in Chrome, in a lower window.
+#[test]
+fn the_page_is_as_high_as_what_goes_by_an_inline_element() {
+    let css = "body{margin:0;font-size:0;line-height:0} .r{position:relative} .o{overflow:hidden;height:9px}
+        w{display:inline-block;width:40px;height:20px} u{position:absolute;top:0;width:9px;height:400px}";
+    for (html, want) in [
+        ("<s class=r><w></w><u></u></s>", 420.0),
+        // Over the left edge of the page it counts only with a positioned element around it.
+        ("<s class=r><w></w><u style=left:-60px></u></s>", 420.0),
+        ("<s><w></w><u style=left:-60px></u></s>", 20.0),
+        // Cut by what cuts the element that it goes by.
+        ("<div class=o><s class=r><w></w><u></u></s></div>", 9.0),
+        ("<div class=o><s class=r><div><u></u></div></s></div>", 9.0),
+        ("<s class=r><div class=o><u></u></div></s>", 400.0),
+        ("<div class=o><s><w></w><u></u></s></div>", 400.0),
+        ("<s class=r style=float:left><div class=o><u></u></div></s>", 400.0),
+    ] {
+        assert_eq!(page(html, css, 400.0).1.page_height(), want, "{html}");
+    }
+}
+
 #[test]
 fn images_do_not_stretch() {
     check(&[

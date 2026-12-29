@@ -324,6 +324,7 @@ mod tests {
             images: &ImageSizes::new(),
             viewport: Viewport::from_width(100.0),
             m: &DefaultMeasurer,
+            holders: &tree.holders.clone(),
         };
         let boxes = |tree: &BoxTree| {
             let of = |b: BoxId| format!("{b:?} {:?}", tree.get(b));
