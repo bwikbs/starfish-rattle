@@ -8,6 +8,11 @@ mod effects;
 mod images;
 mod order;
 mod raster;
+// The next commit draws with them.
+#[allow(dead_code)]
+mod svg;
+#[allow(dead_code)]
+mod svg_path;
 
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, FontQuery, LineMetrics, TextMeasurer};

@@ -10,6 +10,7 @@ mod generate;
 mod hints;
 mod matching;
 mod properties;
+mod svg;
 mod ua;
 mod values;
 mod vars;
@@ -29,6 +30,7 @@ pub use hints::{integer, svg_length};
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
+pub use svg::{sin_cos, svg_number};
 pub use vars::CustomProps;
 
 use cascade::{Origin, OwnDecls, cascade, place_rules};

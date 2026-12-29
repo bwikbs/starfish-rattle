@@ -7,7 +7,7 @@ use starfish_font::{FontDb, FontSpec, ShapedGlyph};
 use starfish_glyph::{Coverage, MAX_COVER, cover};
 use starfish_layout::Rect;
 use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
-use starfish_style::{GradientLine, GradientStop, Length, LinearGradient, Rgba};
+use starfish_style::{GradientLine, GradientStop, Length, LinearGradient, Rgba, sin_cos};
 
 use crate::display::{Corners, PaintCmd};
 use crate::images::ImageStore;
@@ -694,29 +694,6 @@ fn stop_places(stops: &[GradientStop], length: f32) -> Vec<f32> {
     places
 }
 
-/// The sine and the cosine of an angle in degrees: `f32::sin` has other last bits in Rattle than in rustc.
-fn sin_cos(degrees: f32) -> (f64, f64) {
-    // Taylor series, within 45 degrees of a multiple of 90. The error is below 3e-8.
-    let turn = (degrees as f64).rem_euclid(360.0);
-    let quarter = (turn / 90.0).round();
-    let x = (turn - quarter * 90.0) * (std::f64::consts::PI / 180.0);
-    let series = |from: u32, first: f64| {
-        let (mut term, mut sum) = (first, first);
-        for n in [from, from + 2, from + 4, from + 6, from + 8] {
-            term *= -x * x / (n * (n + 1)) as f64;
-            sum += term;
-        }
-        sum
-    };
-    let (sin, cos) = (series(2, x), series(1, 1.0));
-    match quarter as u32 {
-        1 => (cos, -sin),
-        2 => (-sin, -cos),
-        3 => (-cos, sin),
-        _ => (sin, cos),
-    }
-}
-
 /// The whole pixels that `fill_rect` takes for `r`, which are none if it is empty.
 pub(crate) fn snapped(r: &Rect) -> Rect {
     let snap = |start: f32, size: f32| {
@@ -1105,34 +1082,6 @@ mod tests {
         assert_eq!(places(&[calc, calc], 0.0), [0.25, 0.25]);
         assert_eq!(places(&[Some(Percent(150.0)), None, None], 200.0), [1.5, 1.5, 1.5]);
         assert_eq!(places(&[Some(Px(-50.0)), Some(Px(5.0))], 0.0), [0.0, 0.0]);
-    }
-
-    #[test]
-    fn sines_and_cosines() {
-        let half = 0.5f64.sqrt();
-        for (degrees, want) in [
-            (0.0, (0.0, 1.0)),
-            (90.0, (1.0, 0.0)),
-            (180.0, (0.0, -1.0)),
-            (270.0, (-1.0, 0.0)),
-            (360.0, (0.0, 1.0)),
-            (-90.0, (-1.0, 0.0)),
-            (450.0, (1.0, 0.0)),
-        ] {
-            assert_eq!(sin_cos(degrees), want, "{degrees}");
-        }
-        for (degrees, sin, cos) in [
-            (45.0, half, half),
-            (135.0, half, -half),
-            (-45.0, -half, half),
-            (30.0, 0.5, 0.75f64.sqrt()),
-            (240.0, -(0.75f64.sqrt()), -0.5),
-            // 1e9 = 360 * 2777777 + 280.
-            (1e9, -0.984807753012208, 0.17364817766693),
-        ] {
-            let got = sin_cos(degrees);
-            assert!((got.0 - sin).abs() < 3e-8 && (got.1 - cos).abs() < 3e-8, "{degrees}: {got:?}");
-        }
     }
 
     #[test]
