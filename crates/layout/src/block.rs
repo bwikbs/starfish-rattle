@@ -390,7 +390,8 @@ fn style_size<M: TextMeasurer>(
             .cb_height
             .map(|h| h - d.margin.top - d.margin.bottom - pb_v);
         inside = fill.map(|h| heights.clamp(h));
-        if is_flex(tree, id, cx.styled) {
+        // Not along the main axis, as in Chrome: there it is only as high as its content for its items.
+        if is_flex(tree, id, cx.styled) && style.flex_direction.is_row() {
             heights.min = inside.unwrap_or(heights.min);
         }
     } else if inside.is_none() && tree.memo[id.index()].passes_height {

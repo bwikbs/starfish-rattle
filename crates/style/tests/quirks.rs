@@ -75,6 +75,9 @@ column-gap: normal | normal | <p id=a style=column-gap:7>
 border-top-left-radius: 0px | 0px | <p id=a style=border-radius:7>
 font-size: 16px | 16px | <p id=a style='font:7 serif'>
 line-height: 70px | 70px | <p id=a style='font-size:10px;line-height:7'>
+# The unit of the browser's sheet is not for others.
+margin-top: 0px | 0px | <div id=a style=margin-top:1__qem>
+margin-top: 0px | 0px | <style>div{margin:calc(1__qem) 0}</style><div id=a>
 # The case of ids and classes.
 color: rgb(255, 0, 0) | rgb(0, 0, 0) | <style>.Foo{color:red}</style><p id=a class=fOO>
 color: rgb(255, 0, 0) | rgb(0, 0, 0) | <style>#A{color:red}</style><p id=a>

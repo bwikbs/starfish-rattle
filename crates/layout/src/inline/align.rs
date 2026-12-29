@@ -385,6 +385,16 @@ impl Inlines {
         }
     }
 
+    /// Have a `<wbr>`, the box `i`, on the line. As with a `<br>`, the font of the box around it counts if
+    /// nothing before it in there does.
+    pub(super) fn put_wbr(&mut self, i: usize) {
+        self.put(i);
+        let around = self.all[i].parent;
+        if self.is_bare(around) {
+            self.put_text(around);
+        }
+    }
+
     /// What Chrome shows in the place of a broken image without a height takes: its `alt`, or an icon.
     // shortcut: layout has nothing there, so such an image has no height without this. Those that Chrome
     // gives a size of their own (`width` alone in quirks mode, `alt` with both in the limited one) and their

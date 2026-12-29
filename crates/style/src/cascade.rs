@@ -208,7 +208,8 @@ pub(crate) fn cascade(
                 font.is_some()
             }
             name => {
-                let units = Units { unitless: quirks && takes_unitless(name), ..units };
+                let is_ua = m.origin == Origin::UserAgent;
+                let units = Units { unitless: quirks && takes_unitless(name), is_ua, ..units };
                 apply_declaration(style, m.declaration, &units, &mut pending)
             }
         };

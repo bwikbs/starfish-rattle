@@ -778,6 +778,9 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
                 self.inlines.put_edge(inline, false);
+                if self.cx.doc.tag_name(node) == Some("wbr") {
+                    self.inlines.put_wbr(inline);
+                }
                 self.include(inline);
                 if self.inlines.all[inline].has_box {
                     self.mark(word, left, Mark::Open(inline));

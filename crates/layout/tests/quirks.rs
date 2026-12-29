@@ -84,6 +84,12 @@ const PAGES: &str = r##"
 8 19 | 8 19 | 8 19 | <body id=a style=float:left>x
 8 284 | 8 19 | 8 19 | <body id=a style=display:flex>x
 8 284 | 8 19 | 8 19 | <body style=display:flex><div id=a>x</div>
+8 284 | 8 19 | 8 19 | <body id=a style=display:flex;flex-direction:column>x
+27 19 | 27 19 | 27 19 | <body style=display:flex;flex-direction:column><div>x</div><div id=a style=flex:1>y</div>
+8 19 | 8 19 | 8 19 | <body style=display:flex;flex-direction:column;justify-content:center><div id=a>x</div>
+27 19 | 27 19 | 27 19 | <body style=display:flex;flex-direction:column-reverse><div id=a>x</div><div>y</div>
+8 200 | 8 200 | 8 200 | <body style=display:flex;flex-direction:column;min-height:200px><div id=a style=flex:1>x</div>
+8 150 | 8 150 | 8 150 | <body style=display:flex;flex-direction:column><div id=a style=position:absolute;height:50%>x</div>
 140.5 19 | 8 19 | 8 19 | <body style=display:flex;align-items:center><div id=a>x</div>
 8 600 | 8 600 | 8 600 | <body id=a><div style=height:600px>x
 8 184 | 8 19 | 8 19 | <html style=height:200px><body id=a>x
@@ -106,6 +112,9 @@ const PAGES: &str = r##"
 36.391 19 | 8 19 | 8 19 | <div id=a style=position:relative;top:10%>x
 8 19 | 8 19 | 8 19 | <div><div id=a style=position:relative;top:10%>x
 8 19 | 8 19 | 8 19 | <div><span id=a style=position:relative;top:10%>x
+27 6 | 27 6 | 36 6 | <div><div>q</div><img id=a src=x width=5 height=6 style=position:relative;top:10%></div>
+55.391 6 | 27 6 | 36 6 | <body><div>q</div><img id=a src=x width=5 height=6 style=position:relative;top:10%>
+35 6 | 35 6 | 44 6 | <div style=height:80px><div>q</div><img id=a src=x width=5 height=6 style=position:relative;top:10%></div>
 30 40 | 39 40 | 37 40 | <table cellpadding=9><tr><td height=80><img id=a src=data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw== width=9 height=50%></table>
 8 19 | 8 19 | 8 19 | <div style=display:flex><div id=a style=height:50%>x</div></div>
 8 19 | 8 19 | 8 19 | <div style=display:inline-flex><div id=a style=min-height:50%>x</div></div>
@@ -142,6 +151,11 @@ const PAGES: &str = r##"
 8 12 | 13 12 | 13 30 | <pre id=a><img src=x width=5 height=6>&#10;<img src=x width=5 height=6></pre>
 8 40 | 8 40 | 8 100 | <div id=a style=line-height:50px;width:30px><small style=line-height:20px>xxx</small> <small style=line-height:20px>yyy</small></div>
 8 110 | 8 110 | 8 110 | <div style=float:left;width:50px;height:30px></div><div style=float:left;clear:left;width:300px;height:30px></div><div id=a><span style=line-height:50px;padding-left:1px><img src=x width=100 height=6></span></div>
+8 50 | 8 50 | 8 50 | <div id=a style=line-height:50px><wbr><span style=line-height:20px>x</span></div>
+8 50 | 8 50 | 8 50 | <div id=a style=line-height:50px><wbr><img src=x width=5 height=6></div>
+8 20 | 8 20 | 8 50 | <div id=a style=line-height:50px><span style=line-height:20px>x</span><wbr></div>
+8 70 | 8 70 | 8 100 | <div id=a style=line-height:50px><span style=line-height:20px>x</span><br><wbr><span style=line-height:20px>x</span></div>
+8 40 | 8 40 | 8 100 | <div id=a style=line-height:50px;width:30px><span style=line-height:20px>xxx</span><wbr><span style=line-height:20px>yyy</span></div>
 # Those of a list item keep that of the item.
 8 38 | 16 38 | 16 38 | <ul><li id=a><img src=x width=5 height=6><br><img src=x width=5 height=6>
 8 15 | 16 15 | 16 19 | <ul><li id=a><div><img src=x width=5 height=6></div>

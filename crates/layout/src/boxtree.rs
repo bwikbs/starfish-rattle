@@ -205,7 +205,8 @@ pub(crate) struct Memo {
     /// item that is stretched to it, give an image its width.
     pub reads_height: bool,
     /// Whether percentages of a height in it are of the next box around it: in quirks mode, where it has
-    /// no height of its own. Not for a block in a cell (as in Chrome).
+    /// no height of its own. Not for a block in a cell (as in Chrome). An anonymous block has that of the
+    /// block it is in.
     pub passes_height: bool,
     /// The marker of the list item it is a child of is on its first line.
     pub has_marker: bool,
@@ -906,7 +907,15 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
             let in_cell = tree.get(id).part == Some(TablePart::Cell);
             for c in tree.get(id).children.clone() {
                 let stops = in_cell && tree.get(c).level == Level::Block;
-                tree.memo[c.index()].passes_height = !stops && is_auto_high(&tree, c, styled);
+                let passes = !stops && is_auto_high(&tree, c, styled);
+                tree.memo[c.index()].passes_height = passes;
+                for inner in tree.get(c).children.clone() {
+                    let b = tree.get(inner);
+                    if b.kind == BoxKind::AnonymousBlock && b.part.is_none() {
+                        tree.memo[inner.index()].passes_height =
+                            passes && !fills_height(&tree, c, doc);
+                    }
+                }
             }
         }
         let children = tree.get(id).children.iter();

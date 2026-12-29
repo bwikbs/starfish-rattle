@@ -17,11 +17,13 @@ pub(crate) struct Units {
     pub vh: f32,
     /// Whether a number is a length in px.
     pub unitless: bool,
+    /// Whether the value is from the UA sheet, which alone has `QUIRKY_EM`.
+    pub is_ua: bool,
 }
 
 impl Units {
     pub(crate) fn new(em: f32, rem: f32, media: &Media) -> Units {
-        Units { em, rem, vw: media.width / 100.0, vh: media.height / 100.0, unitless: false }
+        Units { em, rem, vw: media.width / 100.0, vh: media.height / 100.0, unitless: false, is_ua: false }
     }
 
     /// `unit` is lowercase.
@@ -29,7 +31,8 @@ impl Units {
         // No bars come and go, so the small, the large and the dynamic viewport are one.
         let viewport = unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit);
         Some(match (unit, viewport) {
-            ("em" | QUIRKY_EM, _) => self.em,
+            ("em", _) => self.em,
+            (QUIRKY_EM, _) if self.is_ua => self.em,
             ("rem", _) => self.rem,
             // shortcut: those of DejaVu Sans, whatever the font; upgrade with a look at the font. Hinting makes
             // `ex` whole px in Chrome, which this gives for 8px to 38px but 33px, and is 1px off at some above.
@@ -86,7 +89,7 @@ pub(crate) fn number(c: &Component) -> Option<f32> {
     match c {
         Component::Number(n) => Some(in_range(*n)),
         // No unit makes a number, so what they are does not matter.
-        Component::Function { name, raw_args } => match math(name, raw_args, &Units { em: 0.0, rem: 0.0, vw: 0.0, vh: 0.0, unitless: false })? {
+        Component::Function { name, raw_args } => match math(name, raw_args, &Units { em: 0.0, rem: 0.0, vw: 0.0, vh: 0.0, unitless: false, is_ua: false })? {
             Math::Number(n) => Some(fit(n)),
             Math::Length { .. } => None,
         },

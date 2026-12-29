@@ -161,6 +161,7 @@ UA 시트의 빠진 것도 채운다: `mark`, `small`, `big`, `sub`, `sup`, `cod
 - 8겹보다 깊은 셀렉터 함수와 `&`는 버린다. `[a=b s]`를 받는다. 처음부터 골라진 `<option>`은 `:checked`가 아니다. `:nth-child()`의 부호와 `n` 사이에 주석이 있으면 규칙을 버린다.
 - quirks 모드에서 `#` 없는 색(`color: f00`)은 버린다(385쪽에 없다). 블록 안의 float에 준 `top: 50%`는 높이를 모르는 것으로 본다. `height`가 `%`인 이미지가 셀 안의 블록에 있으면 셀이 그만큼 넓어지지 않는다.
 - 높이가 없는 깨진 이미지는 quirks 모드와 limited quirks 모드에서만 `alt`의 한 줄이나 아이콘(16px)만큼 높이를 차지한다. 그리지는 않는다. quirks 모드에서 `width`만 있는 것은 Chrome에서 정사각형이고 여기서는 높이가 0이다.
+- quirks 모드에서 flex 컨테이너인 `<body>`의 아이템은 `height`나 세로 `flex-basis`가 `%`면 `auto`로 본다(Chrome은 창의 높이로 계산한다). 가로 방향이고 내용이 창보다 높으면 Chrome은 아이템을 창 높이에 맞추고, 여기서는 내용 높이에 맞춘다. `<body>` 맨 위의 `<p><a style='margin:0 4px'></a></p>`은 위 마진이 남는다(Chrome은 없앤다).
 - `hidden=until-found`는 `[hidden]`처럼 상자를 없앤다. Chrome은 상자를 남기고 내용만 숨긴다(높이 0, 패딩과 배경은 보인다).
 - 열린 `<dialog>`는 가운데에 놓이지 않는다.
 - `z-index: 1.0`을 받는다(CSS에서는 정수가 아니다).
