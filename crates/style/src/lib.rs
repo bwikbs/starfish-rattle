@@ -198,6 +198,10 @@ fn cascade_tree(
                     if style.display == Display::Inline && matches!(subject.tag, "button" | "input" | "select" | "textarea") {
                         style.display = Display::InlineBlock;
                     }
+                    if style.list_item {
+                        let matched = matcher.matched_rules(&hits, Some(PseudoElement::Marker));
+                        style.list_item = !contents.hides_marker(&matched, style.custom.as_ref(), &mut vars);
+                    }
                     let style = Rc::new(style);
                     let rem = if is_root { style.font_size } else { root_font_size };
                     // Most pages have rules for `*::before` without `content`, and that must cost little.

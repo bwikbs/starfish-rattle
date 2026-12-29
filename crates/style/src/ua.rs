@@ -16,7 +16,7 @@ fieldset, legend, center, details, search, dialog { display: block }
 span, a, b, i, em, strong, small, code, label, abbr, cite, q, sub, sup,
 u, s, mark, br { display: inline }
 
-summary { display: list-item; list-style-type: disclosure-closed }
+summary { display: list-item; list-style: inside disclosure-closed }
 
 table  { display: table }
 caption { display: table-caption; text-align: -webkit-center }

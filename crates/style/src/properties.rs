@@ -242,7 +242,9 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         }
         "text-align" => style.text_align = from.text_align,
         "text-decoration" | "text-decoration-line" => style.text_decoration_line = from.text_decoration_line,
-        "list-style" | "list-style-type" => style.list_style_type = from.list_style_type,
+        "list-style-type" => style.list_style_type = from.list_style_type,
+        "list-style-position" => style.list_inside = from.list_inside,
+        "list-style" => (style.list_style_type, style.list_inside) = (from.list_style_type, from.list_inside),
         "visibility" => style.visible = from.visible,
         "white-space" => style.white_space = from.white_space,
         "text-wrap" | "text-wrap-mode" => style.white_space = style.white_space.with_wrap(from.white_space.wraps()),
@@ -502,7 +504,12 @@ pub(crate) fn apply_declaration(
         }
         "text-decoration" => set(&mut style.text_decoration_line, text_decoration_of(comps, units)),
         "list-style-type" => set(&mut style.list_style_type, list_style_type_of(comps)),
-        "list-style" => set(&mut style.list_style_type, list_style_of(comps)),
+        "list-style-position" => set(&mut style.list_inside, one_of(comps, &[("inside", true), ("outside", false)])),
+        "list-style" => {
+            let kind = list_style_of(comps);
+            let inside = kind.map(|_| comps.iter().any(|c| is_word(c, "inside")));
+            set(&mut style.list_style_type, kind) && set(&mut style.list_inside, inside)
+        }
         "table-layout" => set(&mut style.table_fixed, one_of(comps, &[("auto", false), ("fixed", true)])),
         // All other words look as `auto` does.
         "appearance" | "-webkit-appearance" => {
@@ -1032,7 +1039,7 @@ fn list_style_type_of(comps: &[Component]) -> Option<ListStyleType> {
 
 /// The type in `list-style: <type> || <position> || <image>`. A `none` is for the type or the image,
 /// whichever is not there.
-// shortcut: `inside` and an image are ignored; upgrade when `ComputedStyle` has them.
+// shortcut: an image is ignored; upgrade when `ComputedStyle` has it.
 fn list_style_of(comps: &[Component]) -> Option<ListStyleType> {
     let mut kind = None;
     let (mut position, mut image, mut nones) = (false, false, 0);

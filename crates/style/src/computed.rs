@@ -353,7 +353,8 @@ pub enum LineHeight {
 pub struct ComputedStyle {
     // box generation
     pub display: Display,
-    /// Whether `display` is `list-item`, which is a block here. Only the UA sheet can say it, for `<summary>`.
+    /// Whether `display` is `list-item`, which is a block here, and `::marker` leaves the marker. Only the UA
+    /// sheet can say it, for `<summary>`.
     pub list_item: bool,
 
     // box dimensions
@@ -439,6 +440,9 @@ pub struct ComputedStyle {
     /// first.
     pub decorations: Option<Rc<Vec<Decoration>>>,
     pub list_style_type: ListStyleType,
+    /// `list-style-position: inside`.
+    // shortcut: only the triangle of a `<summary>` heeds it; the other markers are outside whatever it says.
+    pub list_inside: bool,
     /// `oblique` too.
     pub italic: bool,
     /// Not with `collapse` either.
@@ -557,6 +561,7 @@ impl ComputedStyle {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            list_inside: false,
             italic: false,
             visible: true,
             white_space: WhiteSpace::Normal,
@@ -592,6 +597,7 @@ impl ComputedStyle {
         child.text_align = self.text_align;
         child.font_family = Rc::clone(&self.font_family);
         child.list_style_type = self.list_style_type;
+        child.list_inside = self.list_inside;
         child.decorations = self.decorations.clone();
         child.italic = self.italic;
         child.visible = self.visible;
@@ -675,6 +681,7 @@ mod tests {
             text_decoration_line: TextDecorationLine::NONE,
             decorations: None,
             list_style_type: ListStyleType::Disc,
+            list_inside: false,
             italic: false,
             visible: true,
             white_space: WhiteSpace::Normal,

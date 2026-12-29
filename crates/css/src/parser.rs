@@ -743,6 +743,7 @@ impl Parser<'_> {
         let pseudo = match name.as_str() {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
+            "marker" => Some(PseudoElement::Marker),
             _ => None,
         };
         builder.set_element(name, pseudo);

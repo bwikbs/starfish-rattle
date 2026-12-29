@@ -36,6 +36,8 @@ type Content = Option<Rc<Vec<Item>>>;
 
 /// A valid `content` of a rule.
 enum Declared<'a> {
+    /// `none`, which makes no box, and for a `::marker` no marker. All other words make the usual one.
+    Nothing,
     Known(Content),
     /// With a `var()`: valid, whatever comes out. `place` is its id for the `VarCache`, and `read` the last result.
     Var { place: usize, declaration: &'a Declaration, read: Option<(Rc<Declaration>, Content)> },
@@ -57,7 +59,10 @@ impl<'a> Contents<'a> {
             if placed.rule.selectors.iter().any(|s| s.pseudo.is_some()) {
                 let all = placed.rule.declarations.iter().enumerate();
                 for (i, declaration) in all.filter(|(_, d)| matches!(d.name.as_str(), "content" | "all")) {
-                    let declared = if placed.vars[i] {
+                    let is_none = matches!(&declaration.value.components[..], [Component::Keyword(w)] if w.eq_ignore_ascii_case("none"));
+                    let declared = if is_none && declaration.name == "content" {
+                        Some(Declared::Nothing)
+                    } else if placed.vars[i] {
                         Some(Declared::Var { place: placed.source_order + i, declaration, read: None })
                     } else {
                         content_of(&declaration.value.components).map(Declared::Known)
@@ -79,6 +84,19 @@ impl<'a> Contents<'a> {
     /// The `content` that wins in the cascade of the rules `matched`, for [`Contents::read`]. `None` if it makes no box.
     // `cascade()` does not read it, because it is of no use in a `ComputedStyle`.
     pub(crate) fn winner(&self, matched: &[(usize, Specificity)]) -> Option<(usize, bool)> {
+        let (rule, important) = self.strongest(matched)?;
+        let none = matches!(self.of_rules[rule][usize::from(important)], Some(Declared::Known(None) | Declared::Nothing));
+        (!none).then_some((rule, important))
+    }
+
+    /// Whether the rules `matched` for the `::marker` of an element with `props` take the usual marker away.
+    // shortcut: a text for it is not shown; needs a box with that text and the few properties that a marker heeds.
+    pub(crate) fn hides_marker(&mut self, matched: &[(usize, Specificity)], props: Option<&Rc<CustomProps>>, vars: &mut VarCache) -> bool {
+        let Some((rule, important)) = self.strongest(matched) else { return false };
+        matches!(self.of_rules[rule][usize::from(important)], Some(Declared::Nothing)) || self.read((rule, important), props, vars).is_some()
+    }
+
+    fn strongest(&self, matched: &[(usize, Specificity)]) -> Option<(usize, bool)> {
         let mut best = None;
         for &(rule, specificity) in matched {
             for important in [false, true] {
@@ -87,9 +105,7 @@ impl<'a> Contents<'a> {
                 }
             }
         }
-        let (important, _, _, rule) = best?;
-        let none = matches!(self.of_rules[rule][usize::from(important)], Some(Declared::Known(None)));
-        (!none).then_some((rule, important))
+        best.map(|(important, _, _, rule)| (rule, important))
     }
 
     /// The content of a winner, where `props` are the custom properties of the pseudo-element.
@@ -100,6 +116,7 @@ impl<'a> Contents<'a> {
         vars: &mut VarCache,
     ) -> Content {
         match self.of_rules[rule][usize::from(important)].as_mut()? {
+            Declared::Nothing => None,
             Declared::Known(content) => content.clone(),
             Declared::Var { place, declaration, read } => {
                 let found = vars.declaration(Some(*place), declaration, props)?;
@@ -290,10 +307,10 @@ pub(crate) struct Generated {
 }
 
 /// The triangle of the first `<summary>` of a `<details>`: a box in its text, with borders of which only one is seen.
-// shortcut: its edges have steps, and are smooth in Chrome; upgrade with a `PaintCmd` for it. `list-style-position`,
-// `::marker` and other types of a <summary> are ignored; those need the markers of layout inside of a line.
+// shortcut: its edges have steps, and are smooth in Chrome; upgrade with a `PaintCmd` for it. A <summary>
+// has no other marker, and none outside; those need the markers of layout inside of a line.
 pub(crate) fn triangle(doc: &Document, summary: NodeId, style: &ComputedStyle) -> Option<Generated> {
-    if !style.list_item || style.list_style_type != ListStyleType::Disclosure {
+    if !style.list_item || !style.list_inside || style.list_style_type != ListStyleType::Disclosure {
         return None;
     }
     let details = doc.parent(summary).filter(|p| doc.tag_name(*p) == Some("details"))?;
