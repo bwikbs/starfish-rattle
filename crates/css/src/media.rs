@@ -2,7 +2,7 @@
 //! Media queries (Media Queries 4), judged as they are read.
 
 use crate::absolute_unit;
-use crate::parser::{Spanned, component_len, split_commas, tokenize, trim_whitespace};
+use crate::parser::{Blocks, Spanned, split_commas, tokenize, trim_whitespace};
 use crate::tokenizer::Token;
 
 /// What `@media` asks about, in px. It is a screen of one device pixel per px, which is light and has
@@ -32,7 +32,8 @@ pub fn media_matches(query: &str, media: &Media) -> bool {
 /// [`media_matches`] for text that has been cut into tokens.
 pub(crate) fn tokens_match(toks: &[Spanned], media: &Media) -> bool {
     let toks = trim_whitespace(toks);
-    toks.is_empty() || split_commas(toks).into_iter().any(|part: &[Spanned]| media.query(part) == Some(true))
+    let blocks = Blocks::new(toks);
+    toks.is_empty() || split_commas(toks).into_iter().any(|part: &[Spanned]| media.query(part, &blocks) == Some(true))
 }
 
 fn tok(toks: &[Spanned], i: usize) -> Option<&Token> {
@@ -57,13 +58,13 @@ struct Invalid;
 
 impl Media {
     /// `<media-condition> | [not | only]? <type> [and <media-condition-without-or>]?`. Invalid is as unknown.
-    fn query(&self, toks: &[Spanned]) -> Truth {
+    fn query(&self, toks: &[Spanned], blocks: &Blocks) -> Truth {
         let toks = trim_whitespace(toks);
         let not = after_word(toks, "not");
         let rest = not.or_else(|| after_word(toks, "only")).unwrap_or(toks);
         let Some(Token::Ident(kind)) = tok(rest, 0) else {
             // It reads its own `not`, and has no `only`.
-            return self.condition(toks, true, 0).ok().flatten();
+            return self.condition(toks, blocks, true, 0).ok().flatten();
         };
         let kind = kind.to_ascii_lowercase();
         if matches!(kind.as_str(), "and" | "or" | "not" | "only" | "layer") {
@@ -74,24 +75,25 @@ impl Media {
         let result = if rest.is_empty() {
             Some(is_type)
         } else {
-            let condition = self.condition(after_word(rest, "and")?, false, 0).ok()?;
+            let condition = self.condition(after_word(rest, "and")?, blocks, false, 0).ok()?;
             if is_type { condition } else { Some(false) }
         };
         result.map(|r| r != not.is_some())
     }
 
     /// `not <in-parens>`, or some of them with `and` or, if `with_or`, `or` between them.
-    fn condition(&self, toks: &[Spanned], with_or: bool, depth: usize) -> Result<Truth, Invalid> {
+    fn condition(&self, toks: &[Spanned], blocks: &Blocks, with_or: bool, depth: usize) -> Result<Truth, Invalid> {
         if let Some(rest) = after_word(toks, "not") {
-            let (result, rest) = self.in_parens(rest, depth)?;
+            let (result, rest) = self.in_parens(rest, blocks, depth)?;
             return if rest.is_empty() { Ok(result.map(|r: bool| !r)) } else { Err(Invalid) };
         }
-        let (mut result, mut rest) = self.in_parens(toks, depth)?;
+        let (mut result, mut rest) = self.in_parens(toks, blocks, depth)?;
         // One that is true decides for `or`, and one that is false for `and`.
         let decides = with_or && after_word(rest, "or").is_some();
         while !rest.is_empty() {
             let next;
-            (next, rest) = self.in_parens(after_word(rest, if decides { "or" } else { "and" }).ok_or(Invalid)?, depth)?;
+            let after = after_word(rest, if decides { "or" } else { "and" }).ok_or(Invalid)?;
+            (next, rest) = self.in_parens(after, blocks, depth)?;
             result = if result == Some(decides) || next == Some(decides) {
                 Some(decides)
             } else {
@@ -103,21 +105,22 @@ impl Media {
 
     /// `( <condition> )`, `( <feature> )` or anything else in parentheses, which is unknown, at the start of
     /// `toks`, and what is after it.
-    fn in_parens<'a>(&self, toks: &'a [Spanned], depth: usize) -> Result<(Truth, &'a [Spanned]), Invalid> {
+    fn in_parens<'a>(&self, toks: &'a [Spanned], blocks: &Blocks, depth: usize) -> Result<(Truth, &'a [Spanned]), Invalid> {
         let Some(Token::LeftParen | Token::Function(_)) = tok(toks, 0) else { return Err(Invalid) };
-        let (len, closed) = component_len(toks);
+        let (len, closed) = blocks.len(toks);
         let result = if depth >= MAX_DEPTH || tok(toks, 0) != Some(&Token::LeftParen) {
             None
         } else {
             let inner = trim_whitespace(&toks[1..if closed { len - 1 } else { len }]);
-            self.condition(inner, true, depth + 1).unwrap_or_else(|_: Invalid| self.feature(inner))
+            self.condition(inner, blocks, true, depth + 1).unwrap_or_else(|_: Invalid| self.feature(inner))
         };
         Ok((result, trim_whitespace(&toks[len..])))
     }
 
     /// `width`, `min-width: 1px`, `width >= 1px` or `1px <= width < 2px`.
     fn feature(&self, toks: &[Spanned]) -> Truth {
-        let Some(at) = toks.iter().position(|t: &Spanned| matches!(t.tok, Token::Colon | Token::Delim('<' | '>' | '='))) else {
+        // The longest value before one is `1 / 1` and a space. All conditions around a long text would look through it.
+        let Some(at) = toks.iter().take(7).position(|t: &Spanned| matches!(t.tok, Token::Colon | Token::Delim('<' | '>' | '='))) else {
             let name = name_of(toks)?;
             return match self.words(&name) {
                 Some((actual, _)) => Some(!matches!(actual, "none" | "no-preference")),
@@ -282,6 +285,7 @@ impl Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::component_len;
 
     /// What Chrome 159 says in a frame of 300 x 200.
     fn check(want: bool, queries: &[&str]) {
@@ -355,6 +359,29 @@ mod tests {
         assert!(!media_matches("(min-width:0), (max-width:0), (min-aspect-ratio:1)", &odd));
     }
 
+    /// Of a few, as other programs run beside this one.
+    fn least_time(f: impl Fn()) -> std::time::Duration {
+        let once = |_| {
+            let start = std::time::Instant::now();
+            f();
+            start.elapsed()
+        };
+        (0..5).map(once).min().unwrap()
+    }
+
+    /// However deep the parentheses are, their text is read a few times. It was read twice for each of 32 levels.
+    #[test]
+    fn media_reads_nested_parentheses_once() {
+        let nested = |inner: &str, after: &str| "(".repeat(MAX_DEPTH) + &inner.repeat(100_000) + &after.repeat(MAX_DEPTH);
+        for text in ["(".repeat(200_000), nested("x ", " x)"), nested("()", "()")] {
+            let toks = tokenize(&text);
+            let toks = &toks[..toks.len() - 1];
+            let read = least_time(|| assert_eq!(component_len(toks).0, toks.len()));
+            let judged = least_time(|| assert!(!tokens_match(toks, &Media::default())));
+            assert!(judged < 8 * read, "{judged:?}, and {read:?} to read it");
+        }
+    }
+
     #[test]
     fn media_unknown_feature() {
         // Neither they nor their opposites are true.
@@ -372,7 +399,7 @@ mod tests {
         check(false, &["(prefers-reduced-motion)", "(prefers-reduced-motion:reduce)", "(prefers-contrast:more)", "(forced-colors)"]);
         check(false, &["not (prefers-color-scheme:no-preference)", "not (prefers-contrast:high)"]);
 
-        check(true, &["(aspect-ratio:3/2)", "(aspect-ratio: 1.5)", "(min-aspect-ratio:1)", "(1/1<aspect-ratio<2/1)", "(device-width)"]);
+        check(true, &["(aspect-ratio:3/2)", "(aspect-ratio: 1.5)", "(min-aspect-ratio:1)", "(1/1<aspect-ratio<2/1)", "(1 / 1 < aspect-ratio)", "(device-width)"]);
         check(false, &["(max-aspect-ratio:1/1)", "(aspect-ratio:1px)", "not (min-aspect-ratio:-1/1)", "(min-aspect-ratio:-1/1)", "(min-aspect-ratio:-1)", "(aspect-ratio:1.4999)"]);
         check(true, &["(resolution:1dppx)", "(resolution:96dpi)", "(max-resolution:1.5x)", "(-webkit-min-device-pixel-ratio:1)"]);
         check(false, &["(min-resolution:192dpi)", "(-webkit-min-device-pixel-ratio:2)", "(37dpcm > resolution)", "(resolution:1)"]);

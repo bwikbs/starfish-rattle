@@ -490,6 +490,43 @@ pub(crate) fn component_len(toks: &[Spanned]) -> (usize, bool) {
     (toks.len(), false)
 }
 
+/// `component_len` for the many blocks in `toks`, which it reads only once.
+pub(crate) struct Blocks<'a> {
+    toks: &'a [Spanned],
+    /// Where each block or function ends, by its first token. `usize::MAX` is for one that is not closed.
+    ends: Vec<usize>,
+}
+
+impl<'a> Blocks<'a> {
+    pub(crate) fn new(toks: &'a [Spanned]) -> Blocks<'a> {
+        let mut ends = vec![usize::MAX; toks.len()];
+        // Only where they start: each can be as many as the bytes of a sheet.
+        let mut open: Vec<usize> = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            if matches!(t.tok, Token::LeftParen | Token::Function(_) | Token::LeftBracket | Token::LeftBrace) {
+                open.push(i);
+                continue;
+            }
+            let closes = open.last().is_some_and(|start: &usize| match toks[*start].tok {
+                Token::LeftBracket => t.tok == Token::RightBracket,
+                Token::LeftBrace => t.tok == Token::RightBrace,
+                _ => t.tok == Token::RightParen,
+            });
+            if closes && let Some(start) = open.pop() {
+                ends[start] = i + 1;
+            }
+        }
+        Blocks { toks, ends }
+    }
+
+    /// `component_len` of `part`, which is a part of `toks` that starts with a block or function.
+    pub(crate) fn len(&self, part: &[Spanned]) -> (usize, bool) {
+        let at = self.toks.partition_point(|t| t.start < part[0].start);
+        let len = self.ends[at] - at;
+        (len.min(part.len()), len <= part.len())
+    }
+}
+
 /// The parts between the commas that are in no block or function.
 pub(crate) fn split_commas(toks: &[Spanned]) -> Vec<&[Spanned]> {
     let mut out = Vec::new();
