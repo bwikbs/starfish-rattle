@@ -23,8 +23,14 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 /// Never fails: it skips at-rules and drops malformed rules and declarations. But the rules in an `@media`
 /// that is true of `media` are as if they were not in one, and what is to be imported is only named.
 pub fn parse_stylesheet_for(css: &str, media: &Media) -> Stylesheet {
+    parse_stylesheet_within(css, media, &mut { usize::MAX })
+}
+
+/// [`parse_stylesheet_for`] with at most `left` compound selectors and declarations together, from which it takes those
+/// that there are. The first rule that goes over it and all after it are dropped, and nothing is left.
+pub fn parse_stylesheet_within(css: &str, media: &Media, left: &mut usize) -> Stylesheet {
     // CSS Syntax 3, 3.3. In a page the HTML tokenizer has done it.
-    parser::parse(&css.replace('\0', "\u{fffd}"), media)
+    parser::parse(&css.replace('\0', "\u{fffd}"), media, left)
 }
 
 /// Declarations without a `{}` around them, as in a `style` attribute. Never fails: it drops malformed ones.
@@ -618,6 +624,41 @@ mod tests {
         for (media, want) in [(&narrow, 1), (&Media::default(), 0)] {
             assert_eq!(parse_stylesheet_for("@media (max-width:400px){a{}}", media).rules.len(), want);
         }
+    }
+
+    #[test]
+    fn a_sheet_has_a_limit() {
+        let parse = |css: &str, left: usize| {
+            let mut rest = left;
+            let sheet = parse_stylesheet_within(css, &Media::default(), &mut rest);
+            (sheet.rules.len(), rest)
+        };
+        // What a rule takes, and one less is too little for it.
+        for (rule, parts) in [
+            ("a{}", 1),
+            ("a{b:c}", 2),
+            ("a{b:c;d:e;b:c}", 4),
+            ("a,b{}", 2),
+            ("a b>c + d~e{}", 5),
+            ("a.b#c[d = e]:hover::before{}", 1),
+            ("  * /**/ , /**/ .b {}", 2),
+            (":not(a, b c).d e{}", 5),
+            (":not( a ){}", 2),
+            ("[a='b c'][d] f{}", 2),
+            ("@media all{a{b:c}}", 2),
+        ] {
+            assert_eq!(parse(rule, 100), (1, 100 - parts), "{rule}");
+            assert_eq!(parse(rule, parts), (1, 0), "{rule}");
+            assert_eq!(parse(rule, parts - 1), (0, 0), "{rule}");
+        }
+        // The first that does not fit ends it, also for those that would.
+        assert_eq!(parse("a{b:c}a{b:c;d:e}a{}", 4), (1, 0));
+        assert_eq!(parse("a{b:c}@media all{a{b:c;d:e}}a{}", 4), (1, 0));
+        // What is dropped for another reason takes nothing.
+        assert_eq!(parse("1{}a{1:2;b}@media print{a{b:c}}@font-face{a:b}a:foo b{}", 9), (1, 8));
+        let mut rest = 0;
+        assert!(parse_stylesheet_within("@import 'a';", &Media::default(), &mut rest).imports.is_empty());
+        assert_eq!(parse_stylesheet(&"a{b:c}".repeat(1000)).rules.len(), 1000);
     }
 
     /// A vector has room for four when it gets its first, which would take most of the memory of a large sheet.

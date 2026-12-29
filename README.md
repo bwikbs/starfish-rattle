@@ -18,8 +18,9 @@ starfish render docs/examples/demo.html -o out.png --width 800
   doctype.
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
-- **Images:** PNG and JPEG files, from paths beside the page or absolute ones.
-- **CSS:** `<style>` and local files of `<link rel=stylesheet>` and `@import`, type, class, id and attribute selectors with
+- **Images:** PNG and JPEG, from files and `data:` URLs.
+- **Addresses:** paths, `file:` and `data:` URLs, from the page or its `<base href>`. The page itself can be a `file:` URL, too.
+- **CSS:** `<style>`, `<link rel=stylesheet>` and `@import`, type, class, id and attribute selectors with
   all combinators, `:first-child`, `:nth-child()`, `:not()` and the like, `::before` and `::after`, `@media`, `var()`,
   `calc()`, `!important`, `style=`, and presentational attributes.
 

@@ -1,8 +1,6 @@
 //! The stages of the pipeline as text, to compare two builds of the engine, or one with starfish-rs.
 //! Fields are separated by spaces. An `f32` is the 8 hex digits of its bits, and a text is the hex of its UTF-8.
 
-use std::path::Path;
-
 use starfish_dom::Document;
 use starfish_font::FontSpec;
 use starfish_layout::{BoxTree, Rect, Viewport, layout};
@@ -11,7 +9,7 @@ use starfish_style::{
     ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree, VerticalAlign,
 };
 
-use crate::{FontDb, image_size, load_images, style_page};
+use crate::{FontDb, Loader, image_size, load_images, style_page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpStage { Dom, Style, Layout, Display }
@@ -22,16 +20,16 @@ pub fn dump(
     html: &str,
     css: Option<&str>,
     viewport_width: f32,
-    base: Option<&Path>,
+    mut loader: Option<&mut Loader>,
     fonts: &FontDb,
 ) -> String {
-    let (doc, styled) = style_page(html, css, viewport_width, base);
+    let (doc, styled, images) = style_page(html, css, viewport_width, loader.as_deref_mut());
     match stage {
         DumpStage::Dom => return doc.serialize(doc.root()) + "\n",
         DumpStage::Style => return dump_styles(&doc, &styled),
         DumpStage::Layout | DumpStage::Display => {}
     }
-    let images = load_images(&doc, base);
+    let images = load_images(&doc, images, loader);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     if stage == DumpStage::Layout {
         return dump_boxes(&tree);

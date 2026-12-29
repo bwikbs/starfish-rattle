@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>body{margin:8px;font:14px/20px "DejaVu Sans";color:transparent;background:#eef}p{margin:0 0 4px;background:#ccc}img{display:block;width:12px;height:12px;margin:0 0 4px;border:1px solid #888}</style>
+<!-- This one is before the base that counts, which is the first with an address. -->
+<link rel="stylesheet" href="base/before.css">
+<svg style="display:none"><base href="nowhere/"></svg><template><base href="nowhere/"></template>
+<base target="_top">
+<base href="base/a b/../page.html?x#y">
+<base href="base/other/">
+<link rel="stylesheet" href="rel.css">
+<link rel="stylesheet" href="./dot.css">
+<link rel="stylesheet" href="../up.css">
+<link rel="stylesheet" href="x/%2e%2E/y/../dots.css">
+<link rel="stylesheet" href="a%20b/folder.css">
+<link rel="stylesheet" href=" a b/space.css
+">
+<link rel="stylesheet" href="a b\turned.css">
+<link rel="stylesheet" href="query.css?x=/y/#/z.css">
+<link rel="stylesheet" href="%65scaped.css">
+<link rel="stylesheet" href="file:scheme.css">
+<link rel="stylesheet" href=".//slash.css">
+<style>@import 'style.css';</style>
+<link rel="stylesheet" href="base/before.css?again">
+<link rel="stylesheet" href="wrong.txt?.css">
+<link rel="stylesheet" href="https://base/red.css">
+<body>
+<p class="rel">rel
+<p class="dot">dot
+<p class="up">up
+<p class="dots">dots
+<p class="folder">folder
+<p class="space">space
+<p class="turned">turned
+<p class="query">query
+<p class="escaped">escaped
+<p class="scheme">scheme
+<p class="slash">slash
+<p class="before">before
+<p class="style">style
+<img src="p.png">
+<img src="a%20b/p.png">
+<img src="file:p.png?x">
+<img src="sub/../p.png">
