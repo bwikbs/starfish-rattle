@@ -2,8 +2,9 @@
 //! The size of an image, an `<svg>`, and of the room for embedded content.
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Length, integer, svg_length};
+use starfish_style::{ComputedStyle, Length, Overflow, integer, svg_length};
 
+use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::measure::TextMeasurer;
 use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
 use crate::{Cx, root_element};
@@ -31,6 +32,24 @@ pub(crate) fn is_replaced(doc: &Document, id: NodeId) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `overflow` cuts the replaced box `id`, which then has no automatic minimum as a flex item. That
+/// of what holds a page of its own is for this page (as in Chrome).
+pub(crate) fn cuts_picture(
+    tree: &BoxTree,
+    id: BoxId,
+    style: &ComputedStyle,
+    doc: &Document,
+) -> bool {
+    let b = tree.get(id);
+    let holds_page = || {
+        matches!(
+            doc.tag_name(b.style.node()),
+            Some("iframe" | "embed" | "object")
+        )
+    };
+    b.kind == BoxKind::Image && style.overflow != Overflow::Visible && !holds_page()
 }
 
 /// What an element that `is_replaced` has without its style.

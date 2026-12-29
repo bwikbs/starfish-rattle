@@ -417,7 +417,78 @@ const SVG: &str = r##"
 8 8 50 150 | - | <svg id=a viewBox='0 0 1e20 1e-20' style=width:50px;min-height:30px></svg>
 8 8 50 100 | - | <svg id=a viewBox='0 0 1e-6 2e-6' style=width:50px></svg>
 8 8 50 150 | - | <svg id=a viewBox='0 0 2e-7 4e-7' style=width:50px></svg>
+# All replaced elements, with a basis.
+8 8 304 54 | 8 8 304 54 | <div id=b style=display:inline-flex><iframe id=a height=50 style=overflow:hidden;flex-basis:30px></iframe></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><object id=a height=50 style=overflow:hidden;flex-basis:30px></object></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><embed id=a src=x height=50 style=overflow:hidden;flex-basis:30px></div>
+8 8 30 50 | 8 8 30 50 | <div id=b style=display:inline-flex><video id=a height=50 style=overflow:hidden;flex-basis:30px></video></div>
+8 18 30 5 | 8 18 30 5 | <div id=b style=display:inline-flex><canvas id=a height=50 style=overflow:hidden;flex-basis:30px></canvas></div>
+8 8 30 54 | 8 8 30 54 | <div id=b style=display:inline-flex><audio id=a controls style=overflow:hidden;flex-basis:30px></audio></div>
+8 8 30 50 | 8 8 30 50 | <div id=b style=display:inline-flex><svg id=a height=50 style=overflow:hidden;flex-basis:30px></svg></div>
+8 8 304 54 | 8 8 304 54 | <div id=b style=display:inline-flex><iframe id=a height=50 style=flex-basis:30px></iframe></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><object id=a height=50 style=flex-basis:30px></object></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><embed id=a src=x height=50 style=flex-basis:30px></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><video id=a height=50 style=flex-basis:30px></video></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><canvas id=a height=50 style=flex-basis:30px></canvas></div>
+8 8 300 50 | 8 8 300 50 | <div id=b style=display:inline-flex><svg id=a height=50 style=overflow:visible;flex-basis:30px></svg></div>
+# They shrink.
+8 8 304 54 | - | <div style=display:flex;width:100px><iframe id=a height=50 style=overflow:hidden></iframe></div>
+8 8 300 50 | - | <div style=display:flex;width:100px><object id=a height=50 style=overflow:hidden></object></div>
+8 8 300 50 | - | <div style=display:flex;width:100px><embed id=a src=x height=50 style=overflow:hidden></div>
+8 8 100 50 | - | <div style=display:flex;width:100px><video id=a height=50 style=overflow:hidden></video></div>
+8 8 100 16.656 | - | <div style=display:flex;width:100px><canvas id=a height=50 style=overflow:hidden></canvas></div>
+8 8 100 54 | - | <div style=display:flex;width:100px><audio id=a controls style=overflow:hidden></audio></div>
+8 8 0 54 | - | <div style=display:flex;width:100px><audio id=a controls style=overflow:hidden;width:auto></audio></div>
+8 8 384 54 | - | <div style=display:flex;flex-direction:column;height:20px><iframe id=a height=50 style=overflow:hidden></iframe></div>
+8 8 384 50 | - | <div style=display:flex;flex-direction:column;height:20px><object id=a height=50 style=overflow:hidden></object></div>
+8 8 384 50 | - | <div style=display:flex;flex-direction:column;height:20px><embed id=a src=x height=50 style=overflow:hidden></div>
+8 8 384 20 | - | <div style=display:flex;flex-direction:column;height:20px><video id=a height=50 style=overflow:hidden></video></div>
+8 8 384 20 | - | <div style=display:flex;flex-direction:column;height:20px><canvas id=a height=50 style=overflow:hidden></canvas></div>
+# A negative function sets no size only if it is negative whatever its units are.
+8 8 20 60 | - | <div style=font-size:40px><svg id=a width='calc(1em - 20px)' height=30 style=height:60px></svg></div>
+8 25 20 20 | - | <div style=font-size:40px><svg id=a width='calc(1em - 20px)' height=20 viewBox='0 0 20 20'></svg></div>
+8 8 0 20 | - | <div style=font-size:10px><svg id=a width='calc(1em - 20px)' height=20 viewBox='0 0 20 20'></svg></div>
+8 8 0 20 | - | <div style=font-size:10px><svg id=a width='calc(1em - 20px)' height=20></svg></div>
+8 8 0 20 | - | <svg id=a width='calc(1em - 20px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 4 20 | - | <svg id=a width='calc(20px - 1em)' height=20 viewBox='0 0 20 20'></svg>
+8 25 0 20 | - | <div style=font-size:40px><svg id=a width='calc(20px - 1em)' height=20 viewBox='0 0 20 20'></svg></div>
+8 8 0 20 | - | <svg id=a width='calc(1px - 1vw)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='calc(1rem - 20px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width='calc(5px - 10px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width='calc(5% - 10%)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='calc(5px - 50%)' height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width='calc(5 - 10)' height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width=-1em height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width=-5% height=20 viewBox='0 0 20 20'></svg>
+8 8 0 60 | - | <svg id=a width='calc(5px - 10px)' height=30 style=height:60px></svg>
+8 8 0 30 | - | <svg id=a width='calc(5px - 10px)' height=30></svg>
+8 8 0 20 | - | <svg id=a width='min(1em, -5px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='max(-1em, -5px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='clamp(-9px, 1em, -5px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='calc(-1em)' height=20 viewBox='0 0 20 20'></svg>
+8 8 20 20 | - | <svg id=a width='min(3px, -5px)' height=20 viewBox='0 0 20 20'></svg>
+8 8 0 20 | - | <svg id=a width='calc(0em - 5px)' height=20 viewBox='0 0 20 20'></svg>
+# `hidden`.
+8 8 50 30 | - | <svg id=a width=50 height=30 hidden></svg>
+- | - | <svg id=a width=50 height=30 hidden style=display:none></svg>
+- | - | <canvas id=a width=50 height=30 hidden></canvas>
+8 8 50 30 | - | <svg id=a width=50 height=30 hidden=until-found></svg>
 "##;
+
+/// What is made of `-0.0` can have either sign, by the compiler.
+#[test]
+fn an_item_that_shrinks_to_nothing_has_no_sign() {
+    let mut doc = parse(
+        "<!DOCTYPE html><div style='display:flex;flex-direction:column;height:0;align-items:center'>\
+         <svg id=a viewBox='0 0 40 20'></svg></div>",
+    );
+    let styled = style_page(&mut doc, &[], &Media::default());
+    let tree = layout(&doc, &styled, Viewport::from_width(400.0), &ImageSizes::new(), &Fixed);
+    let mut nodes = (0..doc.len()).map(NodeId::from_index);
+    let node = nodes.find(|n| doc.get_attribute(*n, "id") == Some("a"));
+    let r = tree.get(tree.box_for(node.unwrap()).unwrap()).dimensions.content;
+    assert_eq!([r.width, r.height].map(f32::to_bits), [0, 0]);
+}
 
 #[test]
 fn boxes_are_those_of_chrome() {

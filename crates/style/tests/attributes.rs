@@ -69,6 +69,13 @@ fn the_size_of_an_svg_is_a_css_length() {
         ("-5", (Length::Auto, Some(0.0))),
         ("-5px", (Length::Auto, Some(0.0))),
         ("-5%", (Length::Auto, None)),
+        ("calc(5px - 10px)", (Length::Auto, Some(0.0))),
+        ("calc(5% - 10%)", (Length::Auto, None)),
+        ("-1em", (Length::Auto, Some(0.0))),
+        // One that hangs on a unit sets 0.
+        ("calc(10px - 1em)", px(0.0)),
+        ("calc(1em - 18px)", (Length::Px(0.0), Some(2.0))),
+        ("calc(1px - 1vw)", px(0.0)),
         ("", full),
         ("abc", full),
         ("NaN", full),
@@ -88,6 +95,12 @@ fn the_size_of_an_svg_is_a_css_length() {
     assert_eq!(width(&format!("{}1", "0".repeat(1024))), full);
     assert_eq!(with("svg", "width", "30px;position:fixed").position, Position::Static);
     assert_eq!(with("svg", "height", "30").height, Length::Px(30.0));
+}
+
+#[test]
+fn an_svg_is_not_hidden() {
+    assert_eq!(with("svg", "hidden", "").display, Display::Inline);
+    assert_eq!(with("p", "hidden", "").display, Display::None);
 }
 
 #[test]

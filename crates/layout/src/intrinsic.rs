@@ -1,12 +1,13 @@
 // Ported from starfish-rs crates/layout/src/intrinsic.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! The widths of a box's content.
 
-use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, Control, FlexWrap, Float, Length, Overflow};
+use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, Control, FlexWrap, Float, Length};
 
 use crate::Cx;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, own_context, style_of};
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
+use crate::replaced::cuts_picture;
 use crate::sizes::{Limits, edges, gap, height_limits, width_limits};
 use crate::table::table_widths;
 
@@ -290,9 +291,7 @@ fn basis_of<M: TextMeasurer>(
         grows: style.flex_grow > 0.0,
         shrinks: style.flex_shrink > 0.0,
         limits: width_limits(&style, None, pb),
-        // As in `Flex::item`.
-        auto_min: style.min_width == Length::Auto
-            && (tree.get(id).kind != BoxKind::Image || style.overflow == Overflow::Visible),
+        auto_min: style.min_width == Length::Auto && !cuts_picture(tree, id, &style, cx.doc),
         height: height_limits(&style, cb_height, pb_v).known(),
     })
 }

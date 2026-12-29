@@ -406,7 +406,7 @@ pub(crate) fn outline(contours: &[Contour], stroke: &Stroke, left: &mut Budget) 
 
 ### 9.1 BOX
 
-1.5절의 표와 목록, 그리고 그보다 많은 경우를 Chrome 159에서 재어 `layout/tests/embedded.rs`에 표로 두었다(296줄). `svgbox`는 다른 픽셀 0이다.
+1.5절의 표와 목록, 그리고 그보다 많은 경우를 Chrome 159에서 재어 `layout/tests/embedded.rs`에 표로 두었다(348줄). `svgbox`는 다른 픽셀 0이다.
 
 **계획과 다르게 한 것.**
 
@@ -417,7 +417,10 @@ pub(crate) fn outline(contours: &[Contour], stroke: &Stroke, left: &mut Budget) 
 - `viewBox`의 수는 SVG의 것이다. `0-5 40 20`과 `-1.5.5 40 20`은 맞고 `40.`과 끝의 쉼표는 틀렸다.
 - `calc(10 + 5)`는 15px이다. `!important`가 붙은 값은 못 읽는 값이다.
 - 1,024바이트보다 긴 `width`와 `height`는 못 읽는 값으로 본다. 8 MB의 `(`에 4.6초와 1 GB가 들었다.
-- flex 아이템의 `overflow:hidden`인 대체 요소는 컨테이너의 폭을 잴 때도 최소 폭이 없다. `<img>`에도 걸리는 유일한 변화다.
+- **음수인 `calc()`는 단위와 상관없이 음수일 때만 없는 것과 같다.** `calc(5px - 10px)`은 그렇고, `calc(1em - 20px)`이나 `min(1em, -5px)`은 음수가 되어도 폭을 0으로 정한다.
+- flex 아이템의 `overflow:hidden`인 대체 요소는 컨테이너의 폭을 잴 때도 최소 폭이 없다. `<img>`, `<video>`, `<canvas>`에도 걸린다. `<iframe>`, `<object>`, `<embed>`는 Chrome처럼 최소 폭이 남고, 아이템 자신도 이제 그렇다(main에서는 줄어들었다). 둘 다 `cuts_picture`가 정한다.
+- `<svg hidden>`은 Chrome처럼 자리를 차지한다. UA 시트의 `[hidden]`에서 뺐다.
+- 0으로 줄어든 flex 아이템의 크기는 `-0.0`이 아니라 `0.0`이다. 비율로 얻은 다른 변의 부호가 rustc와 Rattle에서 달랐고, main의 비율 있는 `<img>`도 그랬다.
 - 회색 틀은 지금도 `<img>`에만 그리므로 `paint`의 코드는 바꾸지 않았다.
 
 **남긴 차이.** 모두 측정한 것이다.
@@ -429,6 +432,8 @@ pub(crate) fn outline(contours: &[Contour], stroke: &Stroke, left: &mut Budget) 
 - 비율로 얻은 변이 1/64px이나 2/64px 작을 수 있다(`width=33.4`에 3:7, CSS `auto`).
 - `1e20:1e-20` 같은 비율과 두 변의 비율이 1e9를 넘는 것은 Chrome과 다를 수 있다.
 - `display` 속성은 FILL의 것이라 아직 읽지 않는다. `<svg display=none>`이 자리를 차지한다.
+- `<math hidden>`: Chrome은 보이고, 우리는 숨긴다.
+- `flex-basis`가 있는 `<audio controls>`는 `overflow:visible`이어도 Chrome에서 최소 폭이 없다. 우리에게는 300px이고, main도 같다.
 
 **적대적인 입력**(너비 800, `cap.sh 1G`, rustc / Rattle):
 
