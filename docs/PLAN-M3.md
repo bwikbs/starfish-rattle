@@ -73,7 +73,9 @@
 - UTF-16 문서의 끝에서 짝 없이 끊긴 대리 문자는 명세대로 U+FFFD다. Chrome은 버린다(측정).
 - `x-user-defined`는 `<meta>`에서만 안다(windows-1252). `Content-Type`과 `@charset`에서는 모르는 이름이다.
 - **글이 아닌 파일을 페이지로 주면 글로 그린다.** 전에는 UTF-8이 아니라는 오류였다. Chrome은 이름이 `.html`이면 똑같이 windows-1252의 글로 그리고, 다른 이름이면 이미지로 보이거나 내려받는다(글꼴, PNG, 실행 파일로 측정). 우리는 이름을 보지 않는다.
-- `data:`의 매개변수가 잘못 적혔으면(`;charset=a b`, `;charset="a`, `;charset==a`, `;charset=""`) Chrome은 시트를 읽지 않고(측정) 우리는 읽는다.
+- `data:`의 매개변수가 잘못 적혔으면(`;charset=a b`, `;charset="a`, `;charset==a`, `;charset=""`) Chrome은 시트를 읽지 않고(측정) 우리는 읽는다. `;charset= latin1`과 `;charset=" latin1 "`의 이름을 Chrome은 HTTP에서는 쓰고 `data:`에서는 쓰지 않는다(측정). 우리는 둘 다 쓴다.
+- 따옴표 밖의 쉼표로 이은 `Content-Type`은 첫 값만 본다. Chrome은 쉼표마다 나누어 마지막 값의 `charset`을 쓰고, `x=y,z;charset=utf-8`에서는 찾지 못한다(측정). `Content-Type`이 두 번 온 응답이 그런 꼴이라 HTTP가 정한다.
+- `content`에서 이름 바로 뒤에 NUL이 있으면(`charset=latin1\0`) Chrome은 모르는 이름으로 보고(측정) 우리는 안다.
 - 호스트는 ASCII 이름과 점 찍은 네 수만. 국제화 도메인, IPv6 글자 주소, `127.1` 같은 줄임, `user:pass@`는 실패다.
 - `file:`의 호스트는 비었거나 `localhost`일 때만. Chrome은 `file://127.0.0.1/…`도 읽는다(측정).
 - `file://?a`에서 Chrome은 경로를 비워 두고 우리는 `/`로 본다. `data:` 뒤의 `/`나 `//`는 정리하지 않는다(내용은 같다). 둘 다 `new URL()`과의 비교에서 나왔다(8.3절).
@@ -256,7 +258,7 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 
 **CHARSET.** 소유: `engine/src/{charset,lib,sheets}.rs`, `cli/src/main.rs`(그 시험). `content_type` 때문에 `loader.rs`도.
 - **끝났다.** 결과는 8.4절.
-- windows-1252의 표는 32칸이다. 깨진 UTF-8은 `from_utf8_lossy`, 홀수 바이트와 짝 없는 대리 문자는 U+FFFD.
+- windows-1252의 표는 32칸이다. 깨진 UTF-8은 `from_utf8_lossy`, 짝 없는 대리 문자는 U+FFFD. UTF-16의 끝에 남은 홀수 바이트는 Chrome처럼 버린다(측정).
 - 시험(`8866dd1`): `encoding.rs`의 `bom_wins_over_content_type_and_meta`, `content_type_charset_beats_meta`, `meta_prescan`, `fallback_windows_1252_or_utf8_for_local_files`, `subresource_order`에서 아는 인코딩의 줄. 새로: 1,024바이트 뒤의 `<meta>`, 닫지 않은 `<!--` 10 MB. CLI의 `unusable_files_are_errors`는 UTF-8이 아닌 파일을 오류로 보던 줄을 뺀다.
 
 **HTTP.** 소유: `crates/http` 전부, `engine/src/{lib,loader}.rs`, `cli/src/main.rs`.
@@ -395,7 +397,9 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 
 **385쪽.** 8.1절과 같지만 이번에는 페이지의 바이트를 그대로 두고 Chrome에도 인코딩을 알려 주지 않았다(전에는 모두 UTF-8로 바꾸어 비교했으므로 오류인 3쪽도 맞게 센 226쪽이었다). 맞게 보이는 쪽이 223에서 **226**이 되었다. 새로 맞은 3쪽은 `iso-8859-1`이라고 적힌 그 3쪽이다. 나머지 382쪽은 화면 목록과 그림이 모두 `main`과 같다. 시트가 가장 큰 12쪽의 시간(합 1.10초와 1.09초)과 메모리도 같다.
 
-**인코딩.** 만든 파일 1,399개(`<meta>`의 꼴 244, 자리 676, 이름 294, 이름 없는 것과 BOM 99, 깨진 글 86)와 시트 436개를 Chrome의 `document.characterSet`과 글, `font-family`로 비교했다. 페이지는 90개가 다르다: 모르는 인코딩 45, 짐작 8, `<?xml` 12, 문자 참조 5, `<!--<script>` 2, 끝의 끊긴 대리 문자 6, `<` 바로 뒤의 NUL 12(우리 HTML 토크나이저는 전부터 버리고 Chrome은 U+FFFD로 둔다. 인코딩은 같다). 시트는 129개가 다르다: 부른 문서의 인코딩 82, 잘못 적은 `data:` 32, 모르는 인코딩 14, `<link charset>` 1. 모두 1.4절에 적었다.
+**인코딩.** 만든 파일 1,399개(`<meta>`의 꼴 244, 자리 676, 이름 294, 이름 없는 것과 BOM 99, 깨진 글 86)와 시트 436개를 Chrome의 `document.characterSet`과 글, `font-family`로 비교했다. 페이지는 90개가 다르다: 모르는 인코딩 45, 짐작 8, `<?xml` 12, 문자 참조 5, `<!--<script>` 2, 끝의 끊긴 대리 문자 6, `<` 바로 뒤의 NUL 12(우리 HTML 토크나이저는 전부터 버리고 Chrome은 U+FFFD로 둔다. 인코딩은 같다). 시트는 133개가 다르다: 부른 문서의 인코딩 82, 잘못 적은 `data:` 32, `data:`에서 이름 앞의 공백 4, 모르는 인코딩 14, `<link charset>` 1. 모두 1.4절에 적었다.
+
+**`Content-Type`과 홀수 바이트**(검토 뒤에). HTTP가 곧 넣을 헤더 320가지를 네트워크 없이 DevTools로 응답해 Chrome과 비교했다. 11개가 다르다: 쉼표로 이은 값 10, `x-user-defined` 1. 고치기 전에는 앞의 293가지에서 51개였다. UTF-16의 페이지, 시트, `data:` 시트 276개를 여러 자리에서 홀수 바이트로 끝냈다. 끊긴 대리 문자로 끝난 36개만 다르다.
 
 **적대적인 입력.** 8 MB의 `<`, `</`, `<!-`, `<title>`, 닫지 않은 따옴표, 닫지 않은 주석 10 MB, 속성이 8 MB인 `<meta>`에서 `<meta>`를 찾는 데 드는 시간은 재지지 않을 만큼 작다: 전체가 `main`과 0.1초 안에서 같다. 메모리도 같다. 5절의 1초와 700 MB를 넘는 것은 글을 놓고 그리는 데서 오고, 같은 글이 UTF-8이면 `main`도 똑같다.
 
