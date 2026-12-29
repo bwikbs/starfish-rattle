@@ -26,7 +26,12 @@ const MAX_DEPTH: usize = 32;
 /// an empty text is true.
 pub fn media_matches(query: &str, media: &Media) -> bool {
     let toks = tokenize(query);
-    let toks = trim_whitespace(&toks[..toks.len() - 1]);
+    tokens_match(&toks[..toks.len() - 1], media)
+}
+
+/// [`media_matches`] for text that has been cut into tokens.
+pub(crate) fn tokens_match(toks: &[Spanned], media: &Media) -> bool {
+    let toks = trim_whitespace(toks);
     toks.is_empty() || split_commas(toks).into_iter().any(|part: &[Spanned]| media.query(part) == Some(true))
 }
 

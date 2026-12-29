@@ -278,7 +278,12 @@ impl SelectorBuilder {
     }
 
     fn flush_current(&mut self) {
-        let done = std::mem::replace(&mut self.current, Compound::new());
+        let mut done = std::mem::replace(&mut self.current, Compound::new());
+        // What is kept has no room to grow: a vector has some for four more, which took most of the memory of a sheet.
+        done.ids.shrink_to_fit();
+        done.classes.shrink_to_fit();
+        done.attrs.shrink_to_fit();
+        done.pseudos.shrink_to_fit();
         self.parts.push(SelectorPart::Compound(done));
     }
 
@@ -294,6 +299,7 @@ impl SelectorBuilder {
         if self.parts.is_empty() {
             return None;
         }
+        self.parts.shrink_to_fit();
         Some(Selector { parts: self.parts, specificity: self.specificity, pseudo: self.pseudo })
     }
 }

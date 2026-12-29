@@ -1,2 +1,3 @@
 # The pages of M3 (docs/PLAN-M3.md, 5), as those in m2b-pages.txt. The goldens are in tests/golden/m3.
 link tests/fixtures/m3/link.html 400 chrome
+import tests/fixtures/m3/import.html 400 chrome

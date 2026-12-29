@@ -2,7 +2,7 @@
 //! Tokens to [`Stylesheet`]. It recovers from malformed input as CSS error handling asks.
 
 use crate::color;
-use crate::media::{Media, media_matches};
+use crate::media::{Media, tokens_match};
 use crate::model::{Component, Declaration, Rule, Stylesheet, Value};
 use crate::selector::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorBuilder, Specificity,
@@ -17,9 +17,9 @@ pub(crate) struct Spanned {
 }
 
 pub(crate) fn parse(css: &str, media: &Media) -> Stylesheet {
-    Stylesheet {
-        rules: Parser::new(css, true).parse_rule_list(media),
-    }
+    let mut parser = Parser::new(css, true);
+    let rules = parser.parse_rule_list(media);
+    Stylesheet { rules, imports: parser.imports }
 }
 
 pub(crate) fn parse_declarations(css: &str) -> Vec<Declaration> {
@@ -59,11 +59,32 @@ struct Parser<'a> {
     in_block: bool,
     /// How many `@media` blocks the cursor is in.
     open: usize,
+    imports: Vec<String>,
+    /// Where the cursor is in the order that at-rules have to keep.
+    order: Order,
 }
+
+#[derive(PartialEq)]
+enum Order {
+    Start,
+    /// After an `@import`, where an `@layer` ends them.
+    Imports,
+    /// Where an `@import` is invalid.
+    Rules,
+}
+
+/// The at-rules with a block that no `@import` can follow. One that Chrome does not know is as if it were not there.
+// shortcut: Chrome also takes no notice of one of these that is invalid, such as `@keyframes {}`; upgrade when a page has
+// one before an `@import`.
+const BLOCKS: &[&str] = &[
+    "media", "supports", "layer", "container", "scope", "starting-style", "font-face", "keyframes", "-webkit-keyframes",
+    "page", "property", "counter-style", "font-feature-values", "font-palette-values", "position-try",
+    "view-transition", "function",
+];
 
 impl<'a> Parser<'a> {
     fn new(css: &'a str, in_block: bool) -> Parser<'a> {
-        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0 }
+        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0, imports: Vec::new(), order: Order::Start }
     }
 
     fn peek(&self) -> &Token {
@@ -96,7 +117,12 @@ impl<'a> Parser<'a> {
                 // `<!--` and `-->` are nothing here, but part of whatever they are in elsewhere.
                 Token::Whitespace | Token::Cdo | Token::Cdc => self.bump(),
                 // Also from a stray `}` or `;`, which costs the rule after it (CSS Syntax 3, 5.5.3).
-                _ => rules.extend(self.parse_qualified_rule()),
+                _ => {
+                    if let Some(rule) = self.parse_qualified_rule() {
+                        self.order = Order::Rules;
+                        rules.push(rule);
+                    }
+                }
             }
         }
     }
@@ -106,25 +132,49 @@ impl<'a> Parser<'a> {
         self.pos += component_len(&self.toks[self.pos..]).0;
     }
 
-    /// Enters the block of an `@media` that is true, and skips any other at-rule with its `;` or block.
+    /// Enters the block of an `@media` that is true, and skips any other at-rule with its `;` or block. Keeps the
+    /// address of an `@import`.
     fn at_rule(&mut self, media: &Media) {
-        let is_media = matches!(self.peek(), Token::AtKeyword(name) if name.eq_ignore_ascii_case("media"));
+        let name = match self.peek() {
+            Token::AtKeyword(name) => name.to_ascii_lowercase(),
+            _ => String::new(),
+        };
         self.bump();
-        let start = self.toks[self.pos].start;
+        let start = self.pos;
         loop {
             match self.peek() {
-                Token::Eof => return,
-                Token::RightBrace if self.open > 0 => return,
-                Token::Semicolon => return self.bump(),
-                Token::LeftBrace => {
-                    if is_media && media_matches(&self.css[start..self.toks[self.pos].start], media) {
-                        self.open += 1;
-                        return self.bump();
-                    }
-                    return self.skip_component();
-                }
+                Token::Eof | Token::Semicolon | Token::LeftBrace => break,
+                Token::RightBrace if self.open > 0 => break,
                 _ => self.skip_component(),
             }
+        }
+        if *self.peek() == Token::LeftBrace {
+            if BLOCKS.contains(&name.as_str()) {
+                self.order = Order::Rules;
+            }
+            if name == "media" && tokens_match(&self.toks[start..self.pos], media) {
+                self.open += 1;
+                return self.bump();
+            }
+            return self.skip_component();
+        }
+        match name.as_str() {
+            "import" if self.order != Order::Rules => {
+                if let Some((address, len)) = import_address(&self.toks[start..self.pos]) {
+                    self.order = Order::Imports;
+                    // shortcut: `layer` and `supports()` are no media, so such a sheet is left out; upgrade with `@layer` and
+                    // `@supports`.
+                    if tokens_match(&self.toks[start + len..self.pos], media) {
+                        self.imports.push(address);
+                    }
+                }
+            }
+            "layer" if self.order == Order::Imports => self.order = Order::Rules,
+            "namespace" => self.order = Order::Rules,
+            _ => {}
+        }
+        if *self.peek() == Token::Semicolon {
+            self.bump();
         }
     }
 
@@ -139,12 +189,14 @@ impl<'a> Parser<'a> {
         let end = self.pos;
         // Even with a bad prelude, so that the next rule starts after the block.
         self.bump();
-        let declarations = self.parse_declaration_list();
+        let mut declarations = self.parse_declaration_list();
         // One bad selector drops the whole rule.
-        let selectors = split_commas(&self.toks[start..end])
+        let mut selectors = split_commas(&self.toks[start..end])
             .into_iter()
             .map(|part: &[Spanned]| self.complex_selector(part, 0))
             .collect::<Option<Vec<Selector>>>()?;
+        declarations.shrink_to_fit();
+        selectors.shrink_to_fit();
         Some(Rule {
             selectors,
             declarations,
@@ -299,6 +351,7 @@ impl<'a> Parser<'a> {
                 _ => Component::Raw(self.text(t).to_string()),
             });
         }
+        out.shrink_to_fit();
         out
     }
 
@@ -308,6 +361,23 @@ impl<'a> Parser<'a> {
             Some(rgba) => Component::Color(rgba),
             None => Component::Function { name, raw_args },
         }
+    }
+}
+
+/// The address that `toks`, what is after `@import`, starts with, and how many tokens it takes.
+fn import_address(toks: &[Spanned]) -> Option<(String, usize)> {
+    let rest = trim_whitespace(toks);
+    let before = toks.iter().take_while(|t| t.tok == Token::Whitespace).count();
+    match &rest.first()?.tok {
+        Token::Str(address) => Some((address.clone(), before + 1)),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            let (len, closed) = component_len(rest);
+            let [Spanned { tok: Token::Str(address), .. }] = trim_whitespace(&rest[1..if closed { len - 1 } else { len }]) else {
+                return None;
+            };
+            Some((address.clone(), before + len))
+        }
+        _ => None,
     }
 }
 

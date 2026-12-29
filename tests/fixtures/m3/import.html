@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>body{margin:8px;font:14px/20px "DejaVu Sans";color:transparent;background:#eef}p{margin:0 0 4px;background:#ccc}.o1,.o2,.o3{background:#c66}</style>
+<link rel="stylesheet" href="import/main.css">
+<!-- All that is not to be used is link/red.css, which makes the page red. -->
+<style>
+@charset "utf-8";
+@layer x;
+@import url( "import/style.css" ) screen and (max-width: 400px);
+@unknown { p { background: red } }
+@import 'import/late.css';
+@import "link/red.css" print;
+@import "link/red.css" (min-width: 401px);
+@import "link/red.css" { }
+@import url("link/red.css" x);
+@import "link/red.txt";
+@import "import/none.css";
+.o1 { background: #6c6 }
+@import "link/red.css";
+</style>
+<style>@media all { @import "link/red.css"; .block { background: #6c6 } }</style>
+<style>@namespace x "y"; @import "link/red.css";</style>
+<body>
+<p class="main">a sheet that imports
+<p class="sub">one from a folder below
+<p class="up">one from there, and up again
+<p class="cycle1">a sheet that one of its own imports
+<p class="cycle2">and that one
+<p class="self">a sheet that imports itself
+<p class="style">from a style element, for this width
+<p class="late">after an at-rule that is not known
+<p class="o1">a rule after an import
+<p class="o2">an import after a sheet
+<p class="o3">a sheet over what it imports
+<p class="block">none in a block
+<p style='@import "link/red.css"; background: #6c6'>none in an attribute

@@ -21,7 +21,7 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 }
 
 /// Never fails: it skips at-rules and drops malformed rules and declarations. But the rules in an `@media`
-/// that is true of `media` are as if they were not in one.
+/// that is true of `media` are as if they were not in one, and what is to be imported is only named.
 pub fn parse_stylesheet_for(css: &str, media: &Media) -> Stylesheet {
     // CSS Syntax 3, 3.3. In a page the HTML tokenizer has done it.
     parser::parse(&css.replace('\0', "\u{fffd}"), media)
@@ -600,6 +600,7 @@ mod tests {
             // The `}` of the block ends what is not finished in it.
             ("@media all{a} b{}", "b"),
             ("@media all{@import 'x'} b{}", "b"),
+            ("@media all{@import 'x'}} b{} c{}", "c"),
             ("@media all{@media all} b{} c{}", "b c"),
             ("@media all{@import 'x'; b{}} c{}", "b c"),
             ("@media all{a[}]b{} c{}} d{}", "c d"),
@@ -619,11 +620,96 @@ mod tests {
         }
     }
 
+    /// A vector has room for four when it gets its first, which would take most of the memory of a large sheet.
+    #[test]
+    fn a_sheet_keeps_no_room() {
+        let sheet = parse_stylesheet("a.b#c[d]:hover, e > f { g: h; i: j k }");
+        let Rule { selectors, declarations } = &sheet.rules[0];
+        assert_eq!((selectors.capacity(), declarations.capacity()), (2, 2));
+        assert_eq!(declarations[1].value.components.capacity(), 2);
+        assert_eq!((selectors[0].parts.capacity(), selectors[1].parts.capacity()), (1, 3));
+        let SelectorPart::Compound(c) = &selectors[0].parts[0] else { panic!("not a compound") };
+        assert_eq!([c.ids.capacity(), c.classes.capacity(), c.attrs.capacity(), c.pseudos.capacity()], [1; 4]);
+    }
+
     #[test]
     fn at_rule_statement_skipped() {
         let sheet = parse_stylesheet("@import \"x.css\"; p { color: red }");
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(fmt_selector(&sheet.rules[0].selectors[0]), "p");
+    }
+
+    fn imports(css: &str) -> Vec<String> {
+        parse_stylesheet(css).imports
+    }
+
+    // From starfish-rs crates/css/src/lib.rs @ 8866dd1. There `layer` and `supports()` are ignored, and these sheets used.
+    #[test]
+    fn import_urls() {
+        let sheet = parse_stylesheet(
+            "@charset \"utf-8\"; @import \"a.css\"; @import url(b.css); \
+             @import url( 'c d.css' ) screen; @import url(\"e.css\") layer(base) \
+             supports(display: grid) not print; @import 'f.css' layer; p { color: red }",
+        );
+        assert_eq!(sheet.imports, ["a.css", "b.css", "c d.css"]);
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(imports("@import url(//h.test/x.css?a=1&b=2);"), ["//h.test/x.css?a=1&b=2"]);
+    }
+
+    // From there too.
+    #[test]
+    fn import_dropped_when_invalid_or_print() {
+        assert!(imports("@import \"a.css\" print;").is_empty());
+        assert!(imports("@import \"a.css\" only print, tv;").is_empty());
+        assert_eq!(imports("@import \"a.css\" print, screen;"), ["a.css"]);
+        assert!(imports("p {} @import \"a.css\";").is_empty());
+        assert!(imports("@media screen {} @import \"a.css\";").is_empty());
+        assert!(imports("@namespace svg url(x); @import \"a.css\";").is_empty());
+        assert_eq!(imports("@layer a, b; @import \"a.css\";"), ["a.css"]);
+        let sheet = parse_stylesheet("@import foo; @import \"a.css\" { p {} } div { color: red }");
+        assert!(sheet.imports.is_empty());
+        assert_eq!(sheet.rules.len(), 1);
+    }
+
+    /// Each as in Chrome.
+    #[test]
+    fn forms_of_import() {
+        for css in [
+            "@IMPORT URL(a);", "@import'a';", "@import/**/url(a);", "@import/* ; */'a'/* ; */;", "@import\n url(\n'a'\t)\n;", "@\\69mport '\\61';",
+            "@import u\\72l('a');", "@import u\\72l(\\61);", "@import 'a'", "@import 'a", "@import url(a", "@import url('a'", "@import url('a",
+            "@import 'a'screen;", "@import url(a)screen;", "@import 'a' (min-width:800px);", "@import 'a' screen and (max-width:800px);",
+            "@import 'a' /* print */;", "@import 'a' ??, screen;",
+        ] {
+            assert_eq!(imports(css), ["a"], "{css:?}");
+        }
+        for css in [
+            "@importurl(a);", "@import url/**/(a);", "@import url (a);", "@import 'a\n';", "@import 'a' 'a';", "@import url(a b);", "@import url('a' 'b');",
+            "@import url('a' b);", "@import src('a');", "@import a;", "@import;", "@import", "@import url();", "@import screen 'a';", "@import 'a' print;",
+            "@import 'a' (min-width:801px);", "@import 'a' not screen;", "@import 'a' );", "@import 'a' {}", "@import 'a' p{}", "@import 'a' @import 'a';",
+            "(@import 'a';)", "p{@import 'a';}", "@media all{@import 'a';}", "@layer a{@import 'a';}", "<!-- @import 'a' {} -->", "}@import 'a';",
+        ] {
+            assert!(imports(css).is_empty(), "{css:?}");
+        }
+    }
+
+    /// Each as in Chrome.
+    #[test]
+    fn what_can_be_before_an_import() {
+        for before in [
+            "@charset 'x';", "@layer a;", "@layer a;@import 'b' print;", "@foo;", "@foo{p{}}", "@foo{}@import 'b' print;", "@media all;", "@font-face;",
+            "@-moz-document url(){}", "@import b;@layer a;", "@import 'b'{}@layer a;", "@import 'b' print;@charset 'x';", "@import 'b' print;@foo;", "{}",
+            "1{}", "p:foo{}", "<!-- -->", "@import;",
+        ] {
+            assert_eq!(imports(&format!("{before}@import 'a';")), ["a"], "{before}");
+        }
+        for before in [
+            "p{}", "p{x}", "p:hover{}", "@media print{}", "@supports (a:b){}", "@layer{}", "@layer a{}", "@import 'b' print;@layer a;", "@namespace url(x);",
+            "@FONT-FACE{}", "@keyframes a{}", "@-webkit-keyframes a{}", "@page{}", "@container (width>1px){}", "@scope{}", "@starting-style{}",
+            "@counter-style a{}", "@font-feature-values a{}", "@font-palette-values --a{}", "@position-try --a{}", "@view-transition{}",
+            "@function --a(){}", "@property --a{syntax:'*';inherits:false}",
+        ] {
+            assert!(imports(&format!("{before}@import 'a';")).is_empty(), "{before}");
+        }
     }
 
     #[test]

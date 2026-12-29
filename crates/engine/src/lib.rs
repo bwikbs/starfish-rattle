@@ -88,7 +88,7 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
     paths.iter().find_map(|path: &&'a str| Some((*path, usable(path)?)))
 }
 
-/// Renders a page. `css` is one more author sheet, after those of the document. Infallible.
+/// Renders a page. `css` is one more author sheet, after those of the document. What it imports is not read. Infallible.
 /// `base` is the folder that the paths of images and linked sheets start from. Without it none is read.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
 pub fn render(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>, fonts: &FontDb) -> Pixmap {

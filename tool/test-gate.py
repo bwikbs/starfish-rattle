@@ -152,9 +152,10 @@ for name, x0, y0 in ("form", 11, 429), ("form", 42, 429), ("form", 74, 429), ("s
     write_png(OUT / f"{name}.png", width, pixels)
     expect(f"{name}: no control at {x0},{y0}", ["tool/gate-m2.sh", name], 1)
     (OUT / f"{name}.png").unlink()
-picture("table2", "12 pixels are off", [(x, 0) for x in range(12)], 200, 0)
+picture("table2", "a pixel is off by 1", corner, 1, 1)
+picture("bside", "40 pixels are off", [(x, 0) for x in range(40)], 200, 0)
+picture("bside", "41 pixels are off", [(x, 0) for x in range(41)], 200, 1)
 picture("link", "a pixel is off by 1", corner, 1, 1)
-picture("table2", "13 pixels are off", [(x, 0) for x in range(13)], 200, 1)
 
 (OUT / "e2m3.png").write_bytes((ROOT / "tests/golden/m2/e2m2.png").read_bytes())
 expect("e2m3: a picture of another size", ["tool/gate-m2.sh", "e2m3"], 1)
