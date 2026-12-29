@@ -59,9 +59,20 @@ pub struct Attr {
     pub value: String,
 }
 
+/// What the doctype asks for (HTML 13.2.6.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Standards,
+    /// Only the heights of lines are those of quirks mode ("limited quirks").
+    Limited,
+    /// Also without a doctype.
+    Quirks,
+}
+
 pub struct Document {
     nodes: Vec<Node>,
     root: NodeId,
+    pub mode: Mode,
 }
 
 impl Document {
@@ -76,7 +87,11 @@ impl Document {
             prev_sibling: None,
             next_sibling: None,
         }];
-        Document { nodes, root }
+        Document {
+            nodes,
+            root,
+            mode: Mode::Standards,
+        }
     }
 
     pub fn root(&self) -> NodeId {

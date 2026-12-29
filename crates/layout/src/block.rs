@@ -1,18 +1,19 @@
 // Ported from starfish-rs crates/layout/src/block.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! Block layout: width, position, children, height.
 
+use starfish_dom::Document;
 use starfish_style::{BoxSizing, Clear, ComputedStyle, Control, Float, Length, StyledTree, TextAlign};
 
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, is_flex, own_context, style_of,
-    translate,
+    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, fills_height, is_flex,
+    is_quirky_container, own_context, style_of, translate,
 };
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
 use crate::float::{Adjoining, FITS, FloatContext, place_out_of_flow};
-use crate::inline::{layout_inline, marker_above};
+use crate::inline::{layout_inline, marker_extent};
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
@@ -87,6 +88,20 @@ impl Given {
     }
 }
 
+/// `height`, a `BoxSize::height_inside`, for the `top` and `bottom` of relative boxes in `id`: these do
+/// not look further out.
+// shortcut: those of a float do, if it is a child of a block; pass this on to `float` when a page has
+// `top: 50%` on such a one.
+pub(crate) fn offset_height<M: TextMeasurer>(
+    tree: &BoxTree,
+    id: BoxId,
+    height: Option<f32>,
+    cx: &Cx<M>,
+) -> Option<f32> {
+    let is_known = fills_height(tree, id, cx.doc) || !tree.memo[id.index()].passes_height;
+    height.filter(|_| is_known)
+}
+
 /// What layout finds that is not in `dimensions`. Baselines are from the top of the border box.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Laid {
@@ -120,7 +135,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
 ) -> Laid {
     #[cfg(test)]
     tree.memo[id.index()].count(given.pass);
-    let limits = size_box(tree, id, containing, given, cx);
+    let (limits, cb_height, mut below) = size_box(tree, id, containing, given, cx);
     let (kind, part, d) = (
         tree.get(id).kind,
         tree.get(id).part,
@@ -132,16 +147,8 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     } else {
         &mut own_floats
     };
-    // An anonymous block is not a containing block (CSS 2.1 §10.1).
-    let anonymous = kind == BoxKind::AnonymousBlock && part.is_none();
-    let cb_height = if anonymous {
-        given.cb_height
-    } else {
-        given.basis.or(limits.size)
-    };
     let pass = given.pass.inside();
 
-    let mut below = Strut::of(d.margin.bottom);
     let mut content = if kind == BoxKind::Image {
         Content::default()
     } else if part == Some(TablePart::Table) {
@@ -175,6 +182,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         _ => limits.size.unwrap_or(limits.clamp(content.height)),
     };
     tree.get_mut(id).dimensions.content.height = height;
+    fill_height(tree, id, &given, &limits, &below, cx.doc);
     center_control(tree, id, pass, &mut content, cx);
     let top = d.border.top + d.padding.top;
     let from_border = |b: Option<f32>| b.map(|b| top + b);
@@ -182,6 +190,29 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         below,
         first: from_border(content.first),
         last: from_border(content.last),
+    }
+}
+
+/// If the box `fills_height`, make it as high as what is around it, less the margins that meet at its top
+/// and `below` it.
+#[inline(never)]
+fn fill_height(
+    tree: &mut BoxTree,
+    id: BoxId,
+    given: &Given,
+    limits: &Limits,
+    below: &Strut,
+    doc: &Document,
+) {
+    if limits.size.is_some() || !fills_height(tree, id, doc) {
+        return;
+    }
+    let d = &mut tree.get_mut(id).dimensions;
+    let pb_v = d.border_box().height - d.content.height;
+    let above = given.meet.map_or(d.margin.top, Strut::sum);
+    if let Some(around) = given.cb_height {
+        let height = limits.clamp(around - above - below.sum() - pb_v);
+        d.content.height = d.content.height.max(height);
     }
 }
 
@@ -218,14 +249,15 @@ fn center_control<M: TextMeasurer>(
 }
 
 /// Set the `dimensions` of a box, except a height that its content decides, which is 0 so far.
-/// Returns the limits of that height; a `size` is final.
+/// Returns the limits of that height; a `size` is final. Also `BoxSize::height_inside`, and its bottom
+/// margin.
 fn size_box<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,
     containing: Dimensions,
     given: Given,
     cx: &Cx<M>,
-) -> Limits {
+) -> (Limits, Option<f32>, Strut) {
     let cb = containing.content;
     let size = box_size(tree, id, cb.width, given, cx);
     let mut d = size.d;
@@ -235,7 +267,8 @@ fn size_box<M: TextMeasurer>(
     d.content.x = cb.x + d.margin.left + d.border.left + d.padding.left;
     d.content.y = cb.y + cb.height + d.margin.top + d.border.top + d.padding.top;
     tree.get_mut(id).dimensions = d;
-    size.heights
+    let below = Strut::of(d.margin.bottom, size.quirky_margins[1]);
+    (size.heights, size.height_inside, below)
 }
 
 /// What the style of a box says about its size and its place among floats.
@@ -245,6 +278,8 @@ pub(crate) struct BoxSize {
     pub d: Dimensions,
     /// The limits of the height; a `size` is final.
     pub heights: Limits,
+    /// What percentages of a height in it are of.
+    pub height_inside: Option<f32>,
     /// The limits of the width; a `size` is the specified one, within them.
     pub widths: Limits,
     /// The width is what the containing block leaves.
@@ -253,6 +288,8 @@ pub(crate) struct BoxSize {
     pub auto_margins: [bool; 2],
     pub float: Float,
     pub clear: Clear,
+    /// That of the style.
+    pub quirky_margins: [bool; 2],
 }
 
 impl BoxSize {
@@ -344,15 +381,31 @@ fn style_size<M: TextMeasurer>(
     if height.is_some() {
         heights = Limits::fixed(height);
     }
+    let mut inside = given.basis.or(heights.size);
+    if b.kind == BoxKind::AnonymousBlock && b.part.is_none() {
+        // It is not a containing block (CSS 2.1 §10.1).
+        inside = given.cb_height;
+    } else if inside.is_none() && fills_height(tree, id, cx.doc) {
+        let fill = given
+            .cb_height
+            .map(|h| h - d.margin.top - d.margin.bottom - pb_v);
+        inside = fill.map(|h| heights.clamp(h));
+        if is_flex(tree, id, cx.styled) {
+            heights.min = inside.unwrap_or(heights.min);
+        }
+    } else if inside.is_none() && tree.memo[id.index()].passes_height {
+        inside = given.cb_height;
+    }
 
-    let fill = (cb_width - outer_width(&d)).max(0.0);
-    d.content.width = given.width.or(width).unwrap_or(widths.clamp(fill));
+    let room = (cb_width - outer_width(&d)).max(0.0);
+    d.content.width = given.width.or(width).unwrap_or(widths.clamp(room));
     d.content.height = heights.size.unwrap_or(0.0);
     BoxSize {
         d,
         heights,
+        height_inside: inside,
         // At a limit, too, the width is as one specified (CSS 2.1 §10.4).
-        fills: width.is_none() && d.content.width == fill,
+        fills: width.is_none() && d.content.width == room,
         widths: Limits {
             size: width,
             ..widths
@@ -360,6 +413,7 @@ fn style_size<M: TextMeasurer>(
         auto_margins: [style.margin_left, style.margin_right].map(|l| l == Length::Auto),
         float: style.float,
         clear: style.clear,
+        quirky_margins: style.quirky_margins,
     }
 }
 
@@ -438,6 +492,10 @@ fn layout_blocks<M: TextMeasurer>(
     // Those at the top edge are above it already: it was placed below them.
     let open_top = d.border.top == 0.0 && d.padding.top == 0.0;
     let mut pending = meet.filter(|_| open_top).unwrap_or_default();
+    let drops_quirky = is_quirky_container(tree, id, cx.doc);
+    if drops_quirky {
+        pending.drop_quirky();
+    }
     let mut y = -pending.sum();
     let mut empty = true;
     // At the top edge, whose margins are still open.
@@ -508,7 +566,7 @@ fn layout_blocks<M: TextMeasurer>(
             && let Some(first) = laid.first
         {
             // It makes room for a marker that is higher than its first line (as in Chrome).
-            let lower = (marker_above(tree, id, cx) - first).max(0.0);
+            let lower = (marker_extent(tree, id, cx).0 - first).max(0.0);
             at += lower;
             translate(tree, child, 0.0, lower);
         }
@@ -544,7 +602,8 @@ fn layout_blocks<M: TextMeasurer>(
             floats.settle();
         }
         if pass == Pass::Place {
-            move_relative(tree, child, d.content.width, cb_height, cx.styled);
+            let height = offset_height(tree, id, cb_height, cx);
+            move_relative(tree, child, d.content.width, height, cx.styled);
         }
     }
 
@@ -552,6 +611,9 @@ fn layout_blocks<M: TextMeasurer>(
     let open_bottom =
         meet.is_some() && d.border.bottom == 0.0 && d.padding.bottom == 0.0 && !parted;
     let height = if !open_bottom {
+        if drops_quirky {
+            pending.drop_quirky();
+        }
         y + pending.sum()
     } else if empty {
         // `y` still holds the top margins: starfish-rs gives an empty block with
@@ -685,7 +747,9 @@ fn fitted_width<M: TextMeasurer>(
     let limits = width_limits(&style, Some(cb_width), pb);
     let height = given.height.or_else(|| {
         let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
-        height_limits(&style, given.cb_height, pb_v).known()
+        let passes = |_: &f32| tree.memo[id.index()].passes_height;
+        let own = height_limits(&style, given.cb_height, pb_v).known();
+        own.or(given.cb_height.filter(passes))
     });
     Some(limits.clamp(content_widths(tree, id, height, cx).fit(available - outer_width(&d))))
 }

@@ -8,7 +8,9 @@ use starfish_style::{Clear, Float};
 
 use crate::Cx;
 use crate::block::{Given, box_size, share_margins};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, inline_edges, own_context, style_of};
+use crate::boxtree::{
+    BoxId, BoxKind, BoxTree, Level, inline_edges, is_quirky_container, own_context, style_of,
+};
 use crate::dimensions::{Dimensions, Rect};
 use crate::float::Adjoining;
 use crate::measure::TextMeasurer;
@@ -19,25 +21,45 @@ use crate::text::makes_a_line;
 pub(crate) struct Strut {
     positive: f32,
     negative: f32,
+    /// The largest one of `ComputedStyle::quirky_margins`, `DROPPED` at the edge of an
+    /// `is_quirky_container`.
+    // Not with a flag, as many of these are on the stack where boxes nest.
+    quirky: f32,
 }
 
+const DROPPED: f32 = -1.0;
+
 impl Strut {
-    pub(crate) fn of(margin: f32) -> Strut {
+    pub(crate) fn of(margin: f32, is_quirky: bool) -> Strut {
+        let [positive, quirky] = match is_quirky {
+            true => [0.0, margin],
+            false => [margin, 0.0],
+        };
         Strut {
-            positive: margin.max(0.0),
+            positive: positive.max(0.0),
             negative: margin.min(0.0),
+            quirky: quirky.max(0.0),
         }
+    }
+
+    /// Have quirky margins in it, and those that join it, not count.
+    pub(crate) fn drop_quirky(&mut self) {
+        self.quirky = DROPPED;
     }
 
     pub(crate) fn join(self, o: Strut) -> Strut {
         Strut {
             positive: self.positive.max(o.positive),
             negative: self.negative.min(o.negative),
+            quirky: match self.quirky == DROPPED || o.quirky == DROPPED {
+                true => DROPPED,
+                false => self.quirky.max(o.quirky),
+            },
         }
     }
 
     pub(crate) fn sum(self) -> f32 {
-        self.positive + self.negative
+        self.positive.max(self.quirky) + self.negative
     }
 }
 
@@ -93,7 +115,10 @@ fn leading_at<M: TextMeasurer>(
 ) -> Leading {
     let size = box_size(tree, id, cb.0.width, cb.1, cx);
     let mut d = size.d;
-    let top = Strut::of(d.margin.top);
+    let mut top = Strut::of(d.margin.top, size.quirky_margins[0]);
+    if is_quirky_container(tree, id, cx.doc) {
+        top.drop_quirky();
+    }
     let mut lead = Leading {
         margin_top: d.margin.top,
         clear: size.clear,
@@ -114,7 +139,7 @@ fn leading_at<M: TextMeasurer>(
         share_margins(&mut d, size.auto_margins, cb.0.width, cb.1.shift);
     }
     d.content.x = cb.0.x + d.margin.left + d.border.left + d.padding.left;
-    let inside = Given::in_block(tree, id, size.heights.size, cx.styled);
+    let inside = Given::in_block(tree, id, size.height_inside, cx.styled);
     let inner = (d.content, inside);
     let (left, right) = (d.content.x, d.content.x + d.content.width);
     for i in 0..tree.get(id).children.len() {
@@ -165,7 +190,9 @@ fn leading_at<M: TextMeasurer>(
     }
     let height = size.heights.clamp(d.content.height);
     if height == 0.0 && d.border.bottom == 0.0 && d.padding.bottom == 0.0 {
-        lead.all = lead.top.join(Strut::of(d.margin.bottom));
+        // As in Chrome, the bottom margin of an empty box is quirky if the top one is.
+        let bottom = Strut::of(d.margin.bottom, size.quirky_margins != [false; 2]);
+        lead.all = lead.top.join(bottom);
         lead.through = true;
     }
     lead

@@ -11,7 +11,8 @@ use crate::computed::{
 use crate::effects;
 use crate::properties::{
     Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths,
-    color_or_current, fit_font_size, font_family_of, font_of, font_size_of, is_word, line_height_of, single, unset,
+    color_or_current, fit_font_size, font_family_of, font_of, font_size_of, is_word, line_height_of, single,
+    takes_unitless, unset,
 };
 use crate::values::Units;
 use crate::vars::{VarCache, has_var};
@@ -75,13 +76,15 @@ fn origin_rank(origin: Origin, important: bool) -> u8 {
 
 /// Cascade the declarations of `matched_rules`, given by their index in
 /// `rules` and their specificity, and `own` onto what a child of `parent` inherits. The `em` of `of_parent`
-/// is that of `parent`.
+/// is that of `parent`. `quirks`: numbers are lengths in some properties.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn cascade(
     rules: &[PlacedRule],
     matched_rules: &[(usize, Specificity)],
     own: &[OwnDecls],
     parent: &ComputedStyle,
     of_parent: Units,
+    quirks: bool,
     families: &mut FontFamilies,
     vars: &mut VarCache,
 ) -> ComputedStyle {
@@ -163,7 +166,10 @@ pub(crate) fn cascade(
         }
         let (size, family) = match name.as_str() {
             "font" => read_font(m, &of_parent, &of_parent, families, vars).map(|font| (font.size, font.family)).unzip(),
-            "font-size" => (single(&value.components, |c| font_size_of(c, &of_parent)), None),
+            "font-size" => {
+                let units = Units { unitless: quirks, ..of_parent };
+                (single(&value.components, |c| font_size_of(c, &units)), None)
+            }
             "all" => (None, None),
             _ => (None, read_family(m, &value.raw, families, vars)),
         };
@@ -201,7 +207,10 @@ pub(crate) fn cascade(
                 }
                 font.is_some()
             }
-            _ => apply_declaration(style, m.declaration, &units, &mut pending),
+            name => {
+                let units = Units { unitless: quirks && takes_unitless(name), ..units };
+                apply_declaration(style, m.declaration, &units, &mut pending)
+            }
         };
         // It has won over the declarations before it, when its value was not known yet.
         if m.has_var && !taken {
@@ -343,7 +352,7 @@ mod tests {
         let same = Specificity { a: 0, b: 0, c: 1 };
         let parent = ComputedStyle::initial();
         let units = Units::new(16.0, 16.0, &Media::default());
-        let style = cascade(&rules, &[(0, same), (1, same)], &[], &parent, units, &mut FontFamilies::new(), &mut VarCache::default());
+        let style = cascade(&rules, &[(0, same), (1, same)], &[], &parent, units, false, &mut FontFamilies::new(), &mut VarCache::default());
         assert_eq!(style.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
     }
 

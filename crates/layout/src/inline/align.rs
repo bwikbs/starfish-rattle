@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use starfish_dom::NodeId;
-use starfish_style::{ComputedStyle, Control, LineHeight, StyledTree, VerticalAlign};
+use starfish_dom::{Mode, NodeId};
+use starfish_style::{ComputedStyle, Control, Length, LineHeight, StyledTree, VerticalAlign};
 
 use super::place::MAX_FRAGMENTS;
 use super::run::{Piece, Word};
@@ -44,13 +44,17 @@ pub(super) struct Inline {
     pub(super) node: NodeId,
     /// Whether it has a background, border or shadow, or is one of the `BoxTree::holders`.
     pub(super) has_box: bool,
-    /// What it takes above its baseline and below it without what is in it (CSS 2.1 §10.8.1).
+    /// What it takes above its baseline and below it without what is in it (CSS 2.1 §10.8.1). In quirks
+    /// mode only where it has text or `edges`.
     above: f32,
     below: f32,
+    /// Whether it has a border or padding on its left, and on its right.
+    edges: [bool; 2],
     pub(super) ascent: f32,
     pub(super) descent: f32,
     x_height: f32,
     font_size: f32,
+    line_height: LineHeight,
     pub(super) space: f32,
     /// How far `position: relative` moves what is in it, with that of the boxes around it.
     pub(super) offset: (f32, f32),
@@ -144,9 +148,19 @@ struct Room {
     trial: usize,
 }
 
+/// Nothing that counts for the height, which 0 does.
+const NOTHING: f32 = f32::NEG_INFINITY;
+
 impl Room {
+    fn is_bare(self) -> bool {
+        self.above == NOTHING && self.tallest == 0.0
+    }
+
     /// Above and below, where the tallest one is over the end that it is not at.
-    fn whole(self) -> (f32, f32) {
+    fn whole(mut self) -> (f32, f32) {
+        if self.above == NOTHING {
+            (self.above, self.below) = (0.0, 0.0);
+        }
         if self.tallest <= self.above + self.below {
             (self.above, self.below)
         } else if self.is_bottom {
@@ -168,15 +182,22 @@ impl Inline {
         let font = FontQuery::of(&style);
         let metrics = cx.m.line_metrics(&font);
         let (above, below) = extent(&style, &metrics);
+        let has_edge =
+            |border: f32, padding: Length| border > 0.0 || resolve_or_zero(padding, cb.0) > 0.0;
         let mut inline = Inline {
             node,
             has_box: is_painted(&style) || cx.holders.contains(&node.index()),
             above,
             below,
+            edges: [
+                has_edge(style.border_left_width, style.padding_left),
+                has_edge(style.border_right_width, style.padding_right),
+            ],
             ascent: metrics.ascent,
             descent: metrics.descent,
             x_height: hinted(metrics.x_height, &style),
             font_size: style.font_size,
+            line_height: style.line_height,
             space: cx.m.measure(" ", &font),
             offset: (0.0, 0.0),
             parent: 0,
@@ -227,6 +248,10 @@ pub(super) struct Inlines {
     /// Where each is in `all`, by the index of its node.
     pub(super) known: BTreeMap<usize, usize>,
     pub(super) cb: Cb,
+    /// Not in standards mode: a box takes nothing by itself. The container does if it is a list item,
+    /// on most lines.
+    is_quirky: bool,
+    pub(super) is_item: bool,
     /// The number of the line that is being filled, from 1 on, and those of `all` that are on it, each
     /// after the one around it.
     line: usize,
@@ -245,6 +270,8 @@ impl Inlines {
             all: vec![Inline::of(container, None, cb, cx)],
             known: BTreeMap::from([(container.index(), 0)]),
             cb,
+            is_quirky: cx.doc.mode != Mode::Standards,
+            is_item: false,
             line: 0,
             on: Vec::new(),
             raised: 0,
@@ -318,14 +345,81 @@ impl Inlines {
 /// Where the inline boxes are on a line. What a box takes only grows while the line is filled, and with
 /// it what those around it take, whatever `vertical-align` it has.
 impl Inlines {
-    /// Begin a line, which has the container on it.
-    pub(super) fn start_line(&mut self) {
+    /// Whether an inline box around both `a` and `b`, with the line height of the container, is.
+    fn is_open(&self, mut a: usize, mut b: usize) -> bool {
+        // One is after those around it.
+        while a != b {
+            match a > b {
+                true => a = self.all[a].parent,
+                false => b = self.all[b].parent,
+            }
+        }
+        a != 0 && self.all[a].line_height == self.all[0].line_height
+    }
+
+    /// Begin a line, which has the container on it. `around`: the `Word::inline` of the words before and
+    /// after the start.
+    pub(super) fn start_line(&mut self, around: Option<[usize; 2]>) {
         self.line += 1;
         for i in self.on.drain(..) {
             self.all[i].rise = 0.0;
         }
         self.put(0);
+        // Measured in Chrome: not where such a box goes on from the line before.
+        if self.is_item && !around.is_some_and(|[a, b]| self.is_open(a, b)) {
+            self.put_text(0);
+        }
         self.keep();
+    }
+
+    /// Whether nothing in the box `i`, which is on the line, counts for the height yet.
+    pub(super) fn is_bare(&self, i: usize) -> bool {
+        self.all[i].room.is_bare()
+    }
+
+    /// Have the font of `i` count, as with a text in it. In standards mode it does with `put`.
+    pub(super) fn put_text(&mut self, i: usize) {
+        if self.is_quirky {
+            self.put(i);
+            self.add(i, self.all[i].above, self.all[i].below);
+        }
+    }
+
+    /// What Chrome shows in the place of a broken image without a height takes: its `alt`, or an icon.
+    // shortcut: layout has nothing there, so such an image has no height without this. Those that Chrome
+    // gives a size of their own (`width` alone in quirks mode, `alt` with both in the limited one) and their
+    // margins are not looked at; drop this when layout has the text.
+    pub(super) fn alt_extent<M: TextMeasurer>(
+        &self,
+        word: &Word,
+        cx: &Cx<M>,
+    ) -> Option<(f32, f32)> {
+        let node = word.style.node();
+        if !self.is_quirky
+            || !matches!(word.piece, Piece::Atom(..))
+            || cx.doc.tag_name(node) != Some("img")
+            || cx.images.get(node).is_some()
+        {
+            return None;
+        }
+        let style = style_of(cx.styled, word.style);
+        if style.height != Length::Auto
+            || style.width != Length::Auto && cx.doc.mode == Mode::Quirks
+        {
+            return None;
+        }
+        match cx.doc.get_attribute(node, "alt") {
+            Some("") => None,
+            Some(_) => Some(extent(&style, &cx.m.line_metrics(&FontQuery::of(&style)))),
+            None => Some((16.0, 0.0)),
+        }
+    }
+
+    /// The left edge of `i`, or its right one.
+    pub(super) fn put_edge(&mut self, i: usize, is_right: bool) {
+        if self.all[i].edges[usize::from(is_right)] {
+            self.put_text(i);
+        }
     }
 
     /// What the line takes above and below its baseline.
@@ -351,10 +445,14 @@ impl Inlines {
         self.on[from..].reverse();
         for k in from..self.on.len() {
             let inline = &self.all[self.on[k]];
+            let (above, below) = match self.is_quirky {
+                true => (NOTHING, NOTHING),
+                false => (inline.above, inline.below),
+            };
             let room = Room {
                 line: self.line,
-                above: inline.above,
-                below: inline.below,
+                above,
+                below,
                 tallest: 0.0,
                 is_bottom: false,
                 trial: 0,
@@ -436,6 +534,9 @@ impl Inlines {
     fn spread(&mut self, mut i: usize, mut last: usize) {
         while i != 0 {
             let inline = &self.all[i];
+            if inline.room.is_bare() {
+                break;
+            }
             let (parent, align) = (inline.parent, inline.align);
             let (above, below) = inline.room.whole();
             if let Some(changed) = self.add_aligned(parent, align, above, below) {
@@ -593,7 +694,7 @@ mod tests {
             ),
         ];
         for (html, want) in cases {
-            let doc = starfish_html::parse(&format!("<body>{html}</body>"));
+            let doc = starfish_html::parse(&format!("<!DOCTYPE html><body>{html}</body>"));
             let css = "body{font-size:16px;white-space:pre}";
             let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
             let (viewport, images) = (Viewport::from_width(400.0), ImageSizes::new());

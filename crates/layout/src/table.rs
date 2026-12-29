@@ -12,7 +12,8 @@ mod rows;
 
 use std::ops::Range;
 
-use starfish_style::{Length, VerticalAlign};
+use starfish_dom::Mode;
+use starfish_style::{BoxSizing, Length, VerticalAlign};
 
 use crate::Cx;
 use crate::absolute::{move_relative, relative_offset};
@@ -285,14 +286,14 @@ impl Layout {
         let mut cb = Dimensions::default();
         cb.content.width = self.width;
         for c in &grid.cells {
-            let (mut slot, own) = slot_of(tree, c.id, self.width, cx);
+            let (mut slot, own, for_images) = slot_of(tree, c.id, self.width, cx);
             let given = Given {
                 pass: Pass::Measure,
                 width: Some((self.width_of(c) - slot.around[0]).max(0.0)),
                 ..Given::default()
             };
             if own.is_some() {
-                tell_images(tree, c.id, own);
+                tell_images(tree, c.id, for_images);
             }
             let laid = layout_block(tree, c.id, cb, given, &mut FloatContext::default(), cx);
             let height = tree.get(c.id).dimensions.content.height;
@@ -516,13 +517,13 @@ fn tell_images(tree: &mut BoxTree, cell: BoxId, height: Option<f32>) {
     }
 }
 
-/// What the style of a cell says, and the height it has of its own.
+/// What the style of a cell says, the height it has of its own, and that for the images in it.
 fn slot_of<M: TextMeasurer>(
     tree: &BoxTree,
     id: BoxId,
     cb_width: f32,
     cx: &Cx<M>,
-) -> (Slot, Option<f32>) {
+) -> (Slot, Option<f32>, Option<f32>) {
     let b = tree.get(id);
     let style = style_of(cx.styled, b.style);
     let d = b.edges(&style, cb_width);
@@ -530,7 +531,12 @@ fn slot_of<M: TextMeasurer>(
         d.border.top + d.padding.top,
         d.padding.bottom + d.border.bottom,
     );
-    let own = height_limits(&style, None, above + below).size;
+    let for_images = height_limits(&style, None, above + below).size;
+    let mut own = for_images;
+    if cx.doc.mode == Mode::Quirks && style.box_sizing == BoxSizing::ContentBox {
+        // As with `border-box`, but not for images (as in Chrome).
+        own = own.map(|h| (h - above - below).max(0.0));
+    }
     let align = match style.vertical_align {
         VerticalAlign::Top => Align::Top,
         VerticalAlign::Middle => Align::Middle,
@@ -545,5 +551,5 @@ fn slot_of<M: TextMeasurer>(
         align,
         has_height: own.is_some(),
     };
-    (slot, own)
+    (slot, own, for_images)
 }

@@ -17,7 +17,7 @@ pub const MAX_DEPTH: usize = 512;
 #[cfg(test)]
 mod tests {
     use super::{Document, MAX_DEPTH, NodeId, parse};
-    use starfish_dom::NodeKind;
+    use starfish_dom::{Mode, NodeKind};
 
     // Convenience: serialize the whole document for shape assertions.
     fn shape(html: &str) -> String {
@@ -1181,6 +1181,64 @@ mod tests {
                 "{doctype}"
             );
         }
+    }
+
+    // As in Chrome 159, by the height of a line with an inline box that is lower.
+    #[test]
+    fn the_mode_of_a_doctype() {
+        for (doctype, want) in [
+            ("html", Mode::Standards),
+            ("html SYSTEM 'about:legacy-compat'", Mode::Standards),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.01//EN' 'x'",
+                Mode::Standards,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD XHTML 1.0 Strict//EN' 'x'",
+                Mode::Standards,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'",
+                Mode::Limited,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN'",
+                Mode::Limited,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD XHTML 1.0 Frameset//EN' ''",
+                Mode::Limited,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN' 'x'",
+                Mode::Limited,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.01 Frameset//EN' 'x'",
+                Mode::Limited,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN' ''",
+                Mode::Quirks,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN'",
+                Mode::Quirks,
+            ),
+            (
+                "html PUBLIC '-//W3C//DTD HTML 4.0 Transitional//EN' 'x'",
+                Mode::Quirks,
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!("<!DOCTYPE {doctype}>x")).mode,
+                want,
+                "{doctype}"
+            );
+        }
+        assert_eq!(parse("x").mode, Mode::Quirks);
+        assert_eq!(parse("").mode, Mode::Quirks);
+        assert_eq!(parse("x<!DOCTYPE html>").mode, Mode::Quirks);
     }
 
     // As in Chrome 159 too.

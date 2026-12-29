@@ -5,6 +5,7 @@ use starfish_css::{Stylesheet, parse_stylesheet};
 
 // No `:first-child`, `:empty`, `+` or the like: they would cost the sharing of styles between siblings on
 // every page.
+// `__qem` is `QUIRKY_EM`, for the margins that Chrome has so.
 // shortcut: an open <dialog> stands where it is in the page; it needs `fit-content` to be in the middle.
 const UA_CSS: &str = r#"
 html, body, div, p, section, article, header, footer, nav, main, aside,
@@ -31,14 +32,14 @@ head, title, meta, link, style, script, base, basefont, area, datalist, noembed,
 noframes, param, rp, template { display: none }
 
 body   { margin: 8px }
-p      { margin: 1em 0 }
-h1     { margin: .67em 0; font-size: 2em; font-weight: bold }
-h2     { margin: .83em 0; font-size: 1.5em; font-weight: bold }
-h3     { margin: 1em 0; font-size: 1.17em; font-weight: bold }
-h4     { margin: 1.33em 0; font-weight: bold }
-h5     { margin: 1.67em 0; font-size: .83em; font-weight: bold }
-h6     { margin: 2.33em 0; font-size: .67em; font-weight: bold }
-ul, ol, menu, dir { margin: 1em 0; padding-left: 40px; list-style-type: disc }
+p      { margin: 1__qem 0 }
+h1     { margin: .67__qem 0 .67em; font-size: 2em; font-weight: bold }
+h2     { margin: .83__qem 0 .83em; font-size: 1.5em; font-weight: bold }
+h3     { margin: 1__qem 0 1em; font-size: 1.17em; font-weight: bold }
+h4     { margin: 1.33__qem 0 1.33em; font-weight: bold }
+h5     { margin: 1.67__qem 0 1.67em; font-size: .83em; font-weight: bold }
+h6     { margin: 2.33__qem 0 2.33em; font-size: .67em; font-weight: bold }
+ul, ol, menu, dir { margin: 1__qem 0 1em; padding-left: 40px; list-style-type: disc }
 ol     { list-style-type: decimal }
 dir dir, dir dl, dir menu, dir ol, dir ul, dl dir, dl dl, dl menu, dl ol, dl ul,
 menu dir, menu dl, menu menu, menu ol, menu ul, ol dir, ol dl, ol menu, ol ol, ol ul,
@@ -52,9 +53,11 @@ menu ul dir, menu ul menu, menu ul ul, ol dir dir, ol dir menu, ol dir ul, ol me
 ol menu menu, ol menu ul, ol ol dir, ol ol menu, ol ol ul, ol ul dir, ol ul menu, ol ul ul,
 ul dir dir, ul dir menu, ul dir ul, ul menu dir, ul menu menu, ul menu ul, ul ol dir, ul ol menu,
 ul ol ul, ul ul dir, ul ul menu, ul ul ul { list-style-type: square }
-dl, pre, listing, plaintext, xmp { margin: 1em 0 }
+dl     { margin: 1__qem 0 1em }
+pre, listing, plaintext, xmp { margin: 1__qem 0 }
 dd     { margin-left: 40px }
-blockquote, figure { margin: 1em 40px }
+blockquote { margin: 1__qem 40px 1em }
+figure { margin: 1em 40px }
 hr     { margin: .5em auto; color: gray; border: 1px solid }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
@@ -107,7 +110,21 @@ tr, td, th { vertical-align: inherit }
 table  { box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial }
 "#;
 
+/// What quirks mode adds (HTML, "Rendering"). The color of a <table> is that of <body>, which `cascade_tree` sees to.
+const QUIRKS_CSS: &str = r#"
+table { font-size: medium; font-weight: normal; font-style: normal; line-height: normal; white-space: normal;
+  text-align: start }
+form { margin-top: 0__qem; margin-bottom: 1em }
+img[align=left i] { margin-right: 3px }
+img[align=right i] { margin-left: 3px }
+input:not([type=image i]), textarea { box-sizing: border-box }
+"#;
+
 /// Parse the UA default stylesheet.
-pub(crate) fn ua_stylesheet() -> Stylesheet {
-    parse_stylesheet(UA_CSS)
+pub(crate) fn ua_stylesheet(quirks: bool) -> Stylesheet {
+    let mut sheet = parse_stylesheet(UA_CSS);
+    if quirks {
+        sheet.rules.extend(parse_stylesheet(QUIRKS_CSS).rules);
+    }
+    sheet
 }

@@ -26,6 +26,7 @@ pub(crate) fn inline_widths<M: TextMeasurer>(
         return (0.0, f32::INFINITY);
     }
     let mut run = Run::of(tree, container, 0.0, cx);
+    run.keep_images(tree, container, cx);
     let mut inlines = Inlines::new(tree.get(container).style.node(), (0.0, None), cx);
     for word in &mut run.words {
         inlines.size(word, cx);
@@ -190,7 +191,9 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
         // Percentages in an anonymous block are of the box around it.
         let height = match b.kind {
             BoxKind::AnonymousBlock => cb_height,
-            _ => height.or(height_limits(&style, cb_height, pb_v).known()),
+            _ => height
+                .or(height_limits(&style, cb_height, pb_v).known())
+                .or(cb_height.filter(|_| tree.memo[id.index()].passes_height)),
         };
         (width_limits(&style, None, pb), outside, height)
     };

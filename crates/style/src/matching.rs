@@ -5,12 +5,13 @@
 //! its ancestors and of the siblings before it, so a page costs at most elements times compounds however it
 //! is nested. An index by id, class, tag and attribute spares an element most compounds that can't match it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use starfish_css::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorPart, Specificity,
 };
-use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_dom::{Document, Mode, NodeId, NodeKind};
 
 use crate::hints;
 
@@ -22,7 +23,7 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
         path.push(p);
         node = p;
     }
-    let mut matcher = Matcher::new();
+    let mut matcher = Matcher::new(doc.mode == Mode::Quirks);
     matcher.add(0, selector);
     let mut hit = false;
     for node in path.into_iter().rev() {
@@ -46,13 +47,21 @@ pub fn matches(doc: &Document, element: NodeId, selector: &Selector) -> bool {
     hit
 }
 
+/// The name of an id or class. In quirks mode upper and lower case are the same.
+fn name(s: &str, quirks: bool) -> Cow<'_, str> {
+    if quirks && s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Cow::Owned(s.to_ascii_lowercase());
+    }
+    Cow::Borrowed(s)
+}
+
 /// All that decides the style of an element but for its place in the document, looked up once.
 #[derive(PartialEq)]
 pub(crate) struct Subject<'a> {
     pub tag: &'a str,
-    id: Option<&'a str>,
+    id: Option<Cow<'a, str>>,
     /// Sorted, each once.
-    classes: Vec<&'a str>,
+    classes: Vec<Cow<'a, str>>,
     /// The attributes it has of those that a selector asks for, by name.
     attrs: Vec<(&'a str, &'a str)>,
     empty: bool,
@@ -194,8 +203,8 @@ struct Level<'a> {
 pub(crate) struct Matcher<'a> {
     steps: Vec<Step<'a>>,
     /// Each step is in one of these, by its `Key`.
-    by_id: BTreeMap<&'a str, Vec<usize>>,
-    by_class: BTreeMap<&'a str, Vec<usize>>,
+    by_id: BTreeMap<Cow<'a, str>, Vec<usize>>,
+    by_class: BTreeMap<Cow<'a, str>, Vec<usize>>,
     by_value: BTreeMap<(&'a str, &'a str), Vec<usize>>,
     by_tag: BTreeMap<&'a str, Vec<usize>>,
     by_attr: BTreeMap<&'a str, Vec<usize>>,
@@ -207,6 +216,8 @@ pub(crate) struct Matcher<'a> {
     place: Place,
     /// Whether that one is in a disabled <fieldset>, and not in the first <legend> of it.
     disabled: bool,
+    /// For `name`.
+    quirks: bool,
 }
 
 /// Where steps match, as seen from an element's children: a (here, above) pair for each 64 steps, with
@@ -227,7 +238,7 @@ impl Marks {
 }
 
 impl<'a> Matcher<'a> {
-    pub(crate) fn new() -> Matcher<'a> {
+    pub(crate) fn new(quirks: bool) -> Matcher<'a> {
         Matcher {
             steps: Vec::new(),
             by_id: BTreeMap::new(),
@@ -240,6 +251,7 @@ impl<'a> Matcher<'a> {
             path: vec![Level::default()],
             place: Place::default(),
             disabled: false,
+            quirks,
         }
     }
 
@@ -264,8 +276,8 @@ impl<'a> Matcher<'a> {
             };
             self.uses.add(compound);
             let steps = match key(compound) {
-                Key::Id(id) => self.by_id.entry(id).or_default(),
-                Key::Class(class) => self.by_class.entry(class).or_default(),
+                Key::Id(id) => self.by_id.entry(name(id, self.quirks)).or_default(),
+                Key::Class(class) => self.by_class.entry(name(class, self.quirks)).or_default(),
                 Key::Value(name, value) => self.by_value.entry((name, value)).or_default(),
                 Key::Tag(tag) => self.by_tag.entry(tag).or_default(),
                 Key::Attr(name) => self.by_attr.entry(name).or_default(),
@@ -285,7 +297,7 @@ impl<'a> Matcher<'a> {
     /// `element`, the one visited last, as the selectors see it.
     pub(crate) fn subject(&self, doc: &'a Document, element: NodeId) -> Subject<'a> {
         let class = doc.get_attribute(element, "class").unwrap_or("");
-        let mut classes: Vec<&'a str> = class.split_ascii_whitespace().collect();
+        let mut classes: Vec<Cow<'a, str>> = class.split_ascii_whitespace().map(|c| name(c, self.quirks)).collect();
         classes.sort();
         classes.dedup();
         let tag = doc.tag_name(element).unwrap_or("");
@@ -330,7 +342,7 @@ impl<'a> Matcher<'a> {
         };
         Subject {
             tag,
-            id: doc.get_attribute(element, "id"),
+            id: doc.get_attribute(element, "id").map(|id| name(id, self.quirks)),
             classes,
             attrs,
             empty: self.uses.empty && empty(),
@@ -393,13 +405,13 @@ impl<'a> Matcher<'a> {
         // To look at the steps in their own order is far faster than class by class if there are many, as
         // neighbors are next to each other in memory.
         of_classes.sort();
-        let candidate = Candidate { doc, element, subject, place: self.place };
+        let candidate = Candidate { doc, element, subject, place: self.place, quirks: self.quirks };
         // To grow it for a reset with `*::before` took a third more time for all styles.
         let mut hits = Vec::with_capacity(16);
         self.collect(&candidate, &of_classes, &mut hits);
         self.collect(&candidate, &self.others, &mut hits);
         let tag = self.by_tag.get(subject.tag);
-        let id = subject.id.and_then(|id: &str| self.by_id.get(id));
+        let id = subject.id.as_ref().and_then(|id| self.by_id.get(id));
         for steps in [tag, id].into_iter().flatten() {
             self.collect(&candidate, steps, &mut hits);
         }
@@ -506,6 +518,7 @@ struct Candidate<'b, 'a> {
     element: NodeId,
     subject: &'b Subject<'a>,
     place: Place,
+    quirks: bool,
 }
 
 impl Candidate<'_, '_> {
@@ -514,8 +527,8 @@ impl Candidate<'_, '_> {
         let subject = self.subject;
         // `universal` and no tag impose no constraint. Tags are lowercase on both sides.
         c.tag.as_ref().is_none_or(|t| t == subject.tag)
-            && c.ids.iter().all(|want| Some(want.as_str()) == subject.id)
-            && c.classes.iter().all(|want| subject.classes.binary_search(&want.as_str()).is_ok())
+            && c.ids.iter().all(|want| subject.id == Some(name(want, self.quirks)))
+            && c.classes.iter().all(|want| subject.classes.binary_search(&name(want, self.quirks)).is_ok())
             && c.attrs.iter().all(|test| {
                 subject.attrs.iter().find(|(name, _)| *name == test.name).is_some_and(|(_, v)| attr_matches(v, test))
             })

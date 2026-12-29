@@ -447,6 +447,9 @@ pub struct ComputedStyle {
     pub native: bool,
     /// Only set in `style_page`.
     pub control: Control,
+    /// Whether the top and the bottom margin are ones of the UA sheet that quirks mode ignores at the top of
+    /// `<body>` and at the ends of cells.
+    pub quirky_margins: [bool; 2],
 }
 
 const TRANSPARENT: Rgba = Rgba {
@@ -552,6 +555,7 @@ impl ComputedStyle {
             table_fixed: false,
             native: false,
             control: Control::None,
+            quirky_margins: [false; 2],
         }
     }
 
@@ -668,6 +672,7 @@ mod tests {
             table_fixed: false,
             native: false,
             control: Control::None,
+            quirky_margins: [false; 2],
         };
         assert_eq!(ComputedStyle::initial(), want);
     }
