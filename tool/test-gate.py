@@ -195,6 +195,16 @@ expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 (empty / "tool/m2-pages.txt").unlink()
 expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 expect("chrome-diff: there is no Chrome", ["tool/chrome-diff.sh", "--write", "neg"], 1, CHROME="no-such-chrome")
+# A window that is little higher than the page gives a wrong picture, so this one gives none for that, and below the page it is red.
+(OUT / "chrome").write_text("""#!/bin/bash
+for a; do case $a in --window-size=400,[6-9]??) tall=yes ;; --screenshot=*) to=${a#*=} ;; esac; done
+[ ! "$tall" ] || cp out/test-gate/tall.png "$to"
+""")
+(OUT / "chrome").chmod(0o755)
+width, _, pixels = pngdiff.read_png(ROOT / "tests/golden/m2/emptyinl.png")
+write_png(OUT / "tall.png", width, pixels + [(255, 0, 0, 255)] * (600 * width))
+expect("chrome-diff: a tall window, cut to the page", ["tool/chrome-diff.sh", "emptyinl"], 0, CHROME=str(OUT / "chrome"),
+       STARFISH="/no-such-program")
 
 golden, low = "tests/golden/m2/fixed.png", OUT / "low"
 low.mkdir()

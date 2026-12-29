@@ -1183,7 +1183,7 @@ PLAN.md M2 행의 잠정값(채널 차 ≤ 2, 0.5 %)은 둥근 모서리에서 �
 
 ### 6.2 Chrome 비교
 
-`tool/chrome-diff.sh <이름>…`: `google-chrome --headless=new --screenshot`(창 크기 = 골든 크기, 배율 1)으로 찍어 골든과 우리 그림을 각각 비교한다. 배치 페이지의 글자는 투명하게 해서 글자 윤곽의 차이를 뺀다. CI가 아니라 V-M2와 "레퍼런스가 틀렸다"고 주장하는 PR에서 쓴다.
+`tool/chrome-diff.sh <이름>…`: `google-chrome --headless=new --screenshot`(골든보다 600 px 높은 창, 배율 1. 낮은 창에서는 Chrome이 아래 87 px를 비운다)으로 찍고 골든의 높이로 잘라 골든과 우리 그림을 각각 비교한다. 배치 페이지의 글자는 투명하게 해서 글자 윤곽의 차이를 뺀다. CI가 아니라 V-M2와 "레퍼런스가 틀렸다"고 주장하는 PR에서 쓴다.
 
 `tests/fixtures/m2/`의 페이지. 이 계획이 쓴 사본이 `/home/bwikbs/.cache/rattle-review/m2-plan/img/pr/*.html`에 있다. TOOL이 거기서 가져와 저장소에 둔다.
 
