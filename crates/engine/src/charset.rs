@@ -77,13 +77,36 @@ fn encoding_inside(name: &[u8]) -> Option<Encoding> {
     encoding(name).map(|encoding| if matches!(encoding, Utf16Le | Utf16Be) { Utf8 } else { encoding })
 }
 
-/// The first `charset` of a `Content-Type` that is not empty.
+/// The first `charset` of a `Content-Type` that is not empty, as in Chrome: a `"` counts only at the start of a value, which it
+/// may leave open, and a comma ends a value without one.
 fn charset_of_type(content_type: &str) -> Option<Encoding> {
-    let parameters = content_type.split(';').skip(1).filter_map(|parameter: &str| parameter.trim().split_once('='));
-    let values = parameters.filter(|(name, _)| name.eq_ignore_ascii_case("charset")).map(|(_, value)| value);
-    let value = values.into_iter().find(|value: &&str| !value.is_empty())?;
-    let unquoted = value.strip_prefix('"').and_then(|value: &str| value.strip_suffix('"')).unwrap_or(value);
-    encoding(unquoted.as_bytes())
+    const SPACES: [char; 2] = [' ', '\t'];
+    let mut rest = content_type.split_once(';')?.1;
+    loop {
+        let name_end = rest.find([';', '='])?;
+        let is_charset = rest[..name_end].trim_start_matches(SPACES).eq_ignore_ascii_case("charset");
+        let has_value = rest[name_end..].starts_with('=');
+        rest = &rest[name_end + 1..];
+        if !has_value {
+            continue;
+        }
+        rest = rest.trim_start_matches(SPACES);
+        let is_quoted = rest.starts_with('"');
+        let mut value = String::new();
+        if is_quoted {
+            let mut chars = rest[1..].chars();
+            while let Some(c) = chars.next().filter(|c| *c != '"') {
+                value.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+            }
+            rest = chars.as_str();
+        } else {
+            value.push_str(rest.split([';', ',']).next().unwrap_or(""));
+        }
+        if is_charset && (is_quoted || !value.is_empty()) {
+            return encoding(value.trim_matches(SPACES).as_bytes());
+        }
+        rest = rest.split_once(';')?.1;
+    }
 }
 
 /// `@charset "..";`, which has to be written like that, at the start of the sheet.
@@ -451,14 +474,21 @@ mod tests {
         assert_eq!(found_in(&format!("<p><b title='{}'>{META}", "x".repeat(2000))), Windows1252);
     }
 
-    /// Each as in Chrome, with a `data:` sheet.
+    /// Each as in Chrome, with a header of HTTP.
     #[test]
     fn charset_in_a_type() {
         for (parameters, expected) in [
             ("charset=latin1", Some(Windows1252)), (" CHARSET=ISO-8859-1 ", Some(Windows1252)), ("x=y;charset=\"latin1\" ;y", Some(Windows1252)),
             ("charset=;charset=latin1", Some(Windows1252)), (";charset=utf-16be", Some(Utf16Be)), ("charset=unicode", Some(Utf16Le)),
             ("charset=latin1;charset=utf-8", Some(Windows1252)), ("charset=bogus;charset=latin1", None), ("charset='latin1'", None),
-            ("charset =latin1", None), ("charset= latin1", None), ("charset=\" latin1 \"", None), ("xcharset=latin1", None), ("charset", None),
+            ("charset =latin1", None), ("xcharset=latin1", None), ("charset", None),
+            ("charset= latin1", Some(Windows1252)), ("charset=\t\"\tlatin1 \"", Some(Windows1252)), ("charset=\"latin1", Some(Windows1252)),
+            ("charset=\"latin1\" x", Some(Windows1252)), ("charset=latin1,", Some(Windows1252)), ("charset=latin1 , x", Some(Windows1252)),
+            ("charset=\"\\latin1\"", Some(Windows1252)), ("charset=\"\\\\latin1\"", None), ("charset=\"latin1,\"", None), ("charset=\"latin1;x\"", None),
+            ("charset=\"\";charset=latin1", None), ("charset= ;charset=latin1", Some(Windows1252)), ("charset;charset=latin1", Some(Windows1252)),
+            ("x=\"a;charset=utf-8\"; charset=latin1", Some(Windows1252)), ("x=\"a\\\";charset=utf-8\";charset=latin1", Some(Windows1252)),
+            ("x=\"; charset=latin1", None), ("x=y\";charset=latin1;z\"", Some(Windows1252)), ("\"x;charset=latin1\"", None), ("\"x;charset=latin1", Some(Windows1252)),
+            ("charset=latin1\u{B}", None), ("charset=latin1\u{A0}", None),
         ] {
             assert_eq!(charset_of_type(&format!("text/css;{parameters}")), expected, "{parameters}");
         }
