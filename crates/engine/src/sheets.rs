@@ -87,6 +87,9 @@ impl Sheets<'_> {
         let Some(url) = Url::parse(address, base).filter(|url| !self.open.contains(url)) else { return };
         let Ok(sheet) = loader.get(&url, Kind::Sheet, rights) else { return };
         let css = decode_css(&sheet.bytes, sheet.content_type.as_deref());
+        // What is one byte there can be three here.
+        let Some(left) = (loader.text + sheet.bytes.len() as u64).checked_sub(css.len() as u64) else { return };
+        loader.text = loader.text.min(left);
         drop(sheet.bytes);
         self.open.push(url);
         // The only address that is relative to a `data:` is its own, and it can be long.
@@ -246,6 +249,18 @@ mod tests {
     }
 
     // Not from there.
+
+    /// PLAN-M3, 8.6: a byte of windows-1252 can be three of UTF-8.
+    #[test]
+    fn the_text_of_a_sheet_has_a_limit_too() {
+        let folder = folder("decoded");
+        std::fs::write(folder.join("l.css"), [&b"@charset \"latin1\";a{}/*"[..], &[0x80; 30], b"*/"].concat()).unwrap();
+        let html = "<link rel=stylesheet href=l.css>";
+        // 55 bytes in the file, and 115 of text.
+        assert_eq!(texts_within(html, &folder, 115), (vec!["a{}".to_string()], 0));
+        assert_eq!(texts_within(html, &folder, 114), (vec![], 59));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     /// Each as Chrome does it, but for those that say so.
     #[test]
