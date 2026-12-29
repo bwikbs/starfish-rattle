@@ -2,11 +2,16 @@
 //! The style sheets of a page: `<style>`, and those that `<link>` and `@import` name. What cannot be read is left out,
 //! without a message.
 
-use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_for};
+use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_within};
 use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_url::Url;
 
 use crate::loader::{Kind, Loader, elements, find_base};
+
+/// The limit of the compound selectors and declarations of all sheets of a page together, which take far more memory than
+/// their text. The first rule that goes over it is dropped, and all after it, also those of a `<style>`. A sheet counts before
+/// those that it imports.
+pub const MAX_PAGE_PARTS: usize = 500_000;
 
 /// How many `@import`s deep a file can be.
 const MAX_IMPORT_DEPTH: usize = 32;
@@ -14,7 +19,7 @@ const MAX_IMPORT_DEPTH: usize = 32;
 /// The sheets whose `media` is true of `media`, in document order, each after those that it imports. Each `<style>` is
 /// one of its own, so that an unclosed comment or block ends with its element. Without a loader there is only `<style>`.
 pub(crate) fn author_sheets(doc: &Document, media: &Media, loader: Option<&mut Loader>) -> Vec<Stylesheet> {
-    let mut sheets = Sheets { media, loader, open: Vec::new(), done: Vec::new() };
+    let mut sheets = Sheets { media, loader, left: MAX_PAGE_PARTS, open: Vec::new(), done: Vec::new() };
     sheets.add_all(doc);
     sheets.done
 }
@@ -22,6 +27,8 @@ pub(crate) fn author_sheets(doc: &Document, media: &Media, loader: Option<&mut L
 struct Sheets<'a> {
     media: &'a Media,
     loader: Option<&'a mut Loader>,
+    /// How many compound selectors and declarations the page may still have.
+    left: usize,
     /// The sheet that is being added, after those that import it.
     open: Vec<Url>,
     done: Vec<Stylesheet>,
@@ -60,7 +67,7 @@ impl Sheets<'_> {
 
     /// The addresses in `css` start from `base`.
     fn add(&mut self, css: String, base: Option<&Url>) {
-        let sheet = parse_stylesheet_for(&css, self.media);
+        let sheet = parse_stylesheet_within(&css, self.media, &mut self.left);
         // It is not needed while the others are read.
         drop(css);
         for address in &sheet.imports {
@@ -73,7 +80,7 @@ impl Sheets<'_> {
     // shortcut: all files are read as UTF-8, and a byte order mark is a part of the text; upgrade when other encodings are read.
     fn add_linked(&mut self, address: &str, base: Option<&Url>) {
         let Some(loader) = &mut self.loader else { return };
-        if self.open.len() > MAX_IMPORT_DEPTH {
+        if self.open.len() > MAX_IMPORT_DEPTH || loader.is_spent() || self.left == 0 {
             return;
         }
         let Some(url) = Url::parse(address, base).filter(|url| !self.open.contains(url)) else { return };
@@ -311,6 +318,25 @@ mod tests {
         // `<style>` counts, but it is always there. One that is not for this medium does not count.
         let html = format!("<style media=print>i{{}}      </style><style>i{{}}   </style>{all}<style>j{{}}     </style>");
         assert_eq!(texts_within(&html, &folder, 9), (vec!["i{}".into(), "c{}".into(), "j{}".into()], 0));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_rules_of_all_sheets_have_a_limit() {
+        let folder = folder("parts");
+        let half = MAX_PAGE_PARTS / 2;
+        std::fs::write(folder.join("half.css"), "a{}".repeat(half)).unwrap();
+        std::fs::write(folder.join("main.css"), format!("@import 'half.css';{}", "a{}".repeat(half - 2))).unwrap();
+        let count = |html: &str| {
+            let sheets = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader(&folder)));
+            sheets.iter().map(|sheet| sheet.rules.len()).collect::<Vec<usize>>()
+        };
+        let link = "<link rel=stylesheet href=main.css>";
+        assert_eq!(count(&format!("{link}<style>i{{}}j{{}}</style>")), [half, half - 2, 2]);
+        assert_eq!(count(&format!("{link}<style>i{{}}</style><style>i{{}}j{{}}</style><style>j{{}}</style>")), [half, half - 2, 1, 1, 0]);
+        // Then no more files are read.
+        assert_eq!(count(&format!("<style>i{{}}</style>{link}{link}")), [1, half, half - 2, 1]);
+        assert_eq!(count(&format!("<style>{}</style>{link}", "i{}".repeat(2 * half))), [2 * half]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

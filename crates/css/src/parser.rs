@@ -16,9 +16,17 @@ pub(crate) struct Spanned {
     end: usize,
 }
 
-pub(crate) fn parse(css: &str, media: &Media) -> Stylesheet {
+/// `left` is how many compound selectors and declarations the rules may have, less those that they have after it. The
+/// rule that goes over it leaves nothing for those after it.
+pub(crate) fn parse(css: &str, media: &Media, left: &mut usize) -> Stylesheet {
+    // Not even the tokens are needed.
+    if *left == 0 {
+        return Stylesheet { rules: Vec::new(), imports: Vec::new() };
+    }
     let mut parser = Parser::new(css, true);
+    parser.left = *left;
     let rules = parser.parse_rule_list(media);
+    *left = parser.left;
     Stylesheet { rules, imports: parser.imports }
 }
 
@@ -60,6 +68,8 @@ struct Parser<'a> {
     /// How many `@media` blocks the cursor is in.
     open: usize,
     imports: Vec<String>,
+    /// How many compound selectors and declarations there may still be.
+    left: usize,
     /// Where the cursor is in the order that at-rules have to keep.
     order: Order,
 }
@@ -84,7 +94,7 @@ const BLOCKS: &[&str] = &[
 
 impl<'a> Parser<'a> {
     fn new(css: &'a str, in_block: bool) -> Parser<'a> {
-        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0, imports: Vec::new(), order: Order::Start }
+        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0, imports: Vec::new(), left: usize::MAX, order: Order::Start }
     }
 
     fn peek(&self) -> &Token {
@@ -108,6 +118,7 @@ impl<'a> Parser<'a> {
         let mut rules = Vec::new();
         loop {
             match self.peek() {
+                _ if self.left == 0 => return rules,
                 Token::Eof => return rules,
                 Token::AtKeyword(_) => self.at_rule(media),
                 Token::RightBrace if self.open > 0 => {
@@ -187,9 +198,16 @@ impl<'a> Parser<'a> {
             self.skip_component();
         }
         let end = self.pos;
+        // Before anything is built, as one selector can be as long as the sheet.
+        let compounds = count_compounds(&self.toks[start..end]);
         // Even with a bad prelude, so that the next rule starts after the block.
         self.bump();
         let mut declarations = self.parse_declaration_list();
+        let parts = declarations.len().saturating_add(compounds);
+        if parts > self.left {
+            self.left = 0;
+            return None;
+        }
         // One bad selector drops the whole rule.
         let mut selectors = split_commas(&self.toks[start..end])
             .into_iter()
@@ -197,17 +215,20 @@ impl<'a> Parser<'a> {
             .collect::<Option<Vec<Selector>>>()?;
         declarations.shrink_to_fit();
         selectors.shrink_to_fit();
+        self.left -= parts;
         Some(Rule {
             selectors,
             declarations,
         })
     }
 
-    /// The cursor starts after the `{` of a block and ends after the matching `}`.
+    /// The cursor starts after the `{` of a block and ends after the matching `}`. But it ends early after one declaration
+    /// more than there may be.
     fn parse_declaration_list(&mut self) -> Vec<Declaration> {
         let mut declarations = Vec::new();
         loop {
             match self.peek() {
+                _ if declarations.len() > self.left => return declarations,
                 Token::Eof => return declarations,
                 Token::RightBrace if self.in_block => {
                     self.bump();
@@ -379,6 +400,21 @@ fn import_address(toks: &[Spanned]) -> Option<(String, usize)> {
         }
         _ => None,
     }
+}
+
+/// How many compound selectors a list of selectors has, also in functions. What is no selector there, such as `2n + 1`,
+/// can count, too.
+fn count_compounds(toks: &[Spanned]) -> usize {
+    let (mut count, mut inside, mut i) = (0, false, 0);
+    while let Some(t) = toks.get(i) {
+        let ends = matches!(t.tok, Token::Whitespace | Token::Comma | Token::Delim('>' | '+' | '~') | Token::Function(_));
+        if !ends && !inside && t.tok != Token::RightParen {
+            count += 1;
+        }
+        inside = !ends;
+        i += if t.tok == Token::LeftBracket { component_len(&toks[i..]).0 } else { 1 };
+    }
+    count
 }
 
 fn is_var(tok: &Token) -> bool {

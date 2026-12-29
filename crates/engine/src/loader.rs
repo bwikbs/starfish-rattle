@@ -15,10 +15,17 @@ pub const MAX_IMAGE_FILE: u64 = 64 * 1024 * 1024;
 /// The limit of all bytes read for images of a page. Those that failed count, too.
 pub const MAX_PAGE_FILES: u64 = 256 * 1024 * 1024;
 
+/// How many files and `data:` URLs a page may ask for. Those that failed count, too.
+pub const MAX_PAGE_REQUESTS: u32 = 5000;
+/// A `<base>` that is longer is as one from which nothing can be loaded. No file has a longer path, each of its bytes
+/// escaped, and all addresses after it take its length.
+const MAX_BASE: usize = 3 * 4096;
+
 /// Loads what a page asks for. It holds what is left of the page's limits, so each page needs one of its own.
 #[derive(Debug)]
 pub struct Loader {
     page: Url,
+    requests: u32,
     /// How many bytes of sheets the page may still have. One that is larger is as a missing one, and takes nothing.
     pub(crate) text: u64,
     /// And of images. One that goes over it leaves nothing for those after it.
@@ -37,15 +44,21 @@ pub(crate) enum Kind { Sheet, Image }
 
 impl Loader {
     pub fn new(page: Url) -> Loader {
-        Loader { page, text: MAX_PAGE_SHEETS, images: MAX_PAGE_FILES }
+        Loader { page, requests: MAX_PAGE_REQUESTS, text: MAX_PAGE_SHEETS, images: MAX_PAGE_FILES }
     }
 
     pub(crate) fn page(&self) -> &Url {
         &self.page
     }
 
+    /// Whether the page may ask for nothing more.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.requests == 0
+    }
+
     /// The only way to what a page names. `kind` decides the limit, and which type will do. The error is a message for people.
     pub(crate) fn get(&mut self, url: &Url, kind: Kind) -> Result<Resource, String> {
+        self.requests = self.requests.checked_sub(1).ok_or("the page asks for too much")?;
         let (max, left) = match kind {
             Kind::Sheet => (self.text, &mut self.text),
             Kind::Image => (MAX_IMAGE_FILE, &mut self.images),
@@ -132,7 +145,7 @@ pub(crate) fn elements(doc: &Document) -> Vec<(NodeId, bool)> {
 pub(crate) fn find_base(doc: &Document, page: &Url) -> Option<(NodeId, Option<Url>)> {
     let is_base = |(id, in_svg): &(NodeId, bool)| !in_svg && doc.tag_name(*id) == Some("base");
     let mut hrefs = elements(doc).into_iter().filter(is_base).filter_map(|(id, _)| Some((id, doc.get_attribute(id, "href")?)));
-    hrefs.next().map(|(id, href)| (id, page.base(href)))
+    hrefs.next().map(|(id, href)| (id, page.base(href).filter(|url| url.to_string().len() <= MAX_BASE)))
 }
 
 #[cfg(test)]
@@ -365,6 +378,47 @@ mod tests {
             assert_eq!(draw(&html, 10.0, &mut loader).pixel(0, 0), Some([255; 4]), "{page}");
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_page_has_a_limit_of_requests() {
+        let folder = folder("requests");
+        for (name, color) in [("a", "#ff0000"), ("b", "#0000ff")] {
+            std::fs::write(folder.join(format!("{name}.css")), format!("body{{margin:0;background:{color}}}")).unwrap();
+        }
+        std::fs::write(folder.join("sub/b.css"), "@import '../b.css';").unwrap();
+        let image = format!("data:image/png;base64,{PX_BASE64}");
+        // Missing files, wrong types, imports and images count, each once. What there is already is no request.
+        let html = |name: &str| {
+            format!(
+                "<link rel=stylesheet href=a.css><link rel=stylesheet href=no.css><link rel=stylesheet href=a.txt>
+                <link rel=stylesheet href='data:text/css,'><style>@import 'no.css'</style><link rel=stylesheet href='{name}'>
+                <img src='{image}' style='display:block'><img src='no.png' alt=''><img src='{image}' style='display:block'>"
+            )
+        };
+        let draw = |name: &str, requests: u32| {
+            let mut loader = loader(&folder);
+            loader.requests = requests;
+            let pm = draw(&html(name), 9.0, &mut loader);
+            (pm.pixel(8, 0).unwrap()[2] == 255, pm.pixel(1, 0) == Some([0, 255, 0, 255]), pm.pixel(1, 2) == Some([0, 255, 0, 255]), loader.requests)
+        };
+        assert_eq!(draw("b.css", 5), (false, false, false, 0));
+        assert_eq!(draw("b.css", 6), (true, false, false, 0));
+        assert_eq!(draw("b.css", 7), (true, true, true, 0));
+        assert_eq!(draw("b.css", 10), (true, true, true, 2));
+        assert_eq!(draw("sub/b.css", 6), (false, false, false, 0));
+        assert_eq!(draw("sub/b.css", 7), (true, false, false, 0));
+        assert_eq!(loader(&folder).requests, 5000);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_base_has_a_limit() {
+        for (names, found) in [(MAX_BASE / 2 - 4, true), (MAX_BASE / 2, false)] {
+            let doc = starfish_html::parse(&format!("<base href='/{}'>", "a/".repeat(names)));
+            let base = find_base(&doc, &Url::parse("file:///a/page.html", None).unwrap()).unwrap().1;
+            assert_eq!(base.is_some(), found, "{names}");
+        }
     }
 
     #[test]

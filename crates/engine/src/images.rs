@@ -42,6 +42,8 @@ fn load(doc: &Document, loader: &mut Loader, pixels: &mut u64) -> ImageStore {
         let Some(url) = doc.get_attribute(id, "src").and_then(|src| Url::parse(src, base.as_ref())) else { continue };
         let image = match seen.get(&url) {
             Some(image) => *image,
+            // The addresses would be kept for nothing.
+            None if loader.is_spent() => None,
             None => {
                 let data = loader.get(&url, Kind::Image).ok();
                 let image = data.and_then(|data| decode(data.bytes, pixels)).map(|image| store.add(image));
