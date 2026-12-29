@@ -65,8 +65,15 @@
 - `@import 'a;b.css'`를 읽는다. Chrome은 읽지 않는다. 같은 이름의 `<link>`도 그렇다(측정).
 - 질의 안의 `calc()`를 모른다: Chrome은 `(width:calc(400px*2))`가 붙은 `@import`를 읽고(측정) 우리는 읽지 않는다.
 - `@import`가 32보다 깊으면 읽지 않는다. Chrome은 39도 읽는다(측정).
-- 시트의 BOM은 CHARSET까지 글의 일부라 첫 규칙이 걸리지 않는다. 385쪽의 로컬 시트에는 하나도 없다(측정).
-- 인코딩을 적지 않은 시트는 언제나 UTF-8로 읽는다. Chrome은 부른 문서나 시트의 인코딩을 쓴다.
+- 인코딩을 적지 않은 시트는 언제나 UTF-8로 읽는다. Chrome은 부른 문서나 시트의 인코딩, 또는 `<link charset>`의 것을 쓴다. 그래서 UTF-16 문서가 부른 ASCII 시트는 Chrome에서 아무 규칙도 걸리지 않고, 우리에게는 걸린다(측정).
+- **모르는 인코딩의 이름은 없는 것으로 본다**(EUC-KR, Shift_JIS, GBK, Big5, `windows-1251`, `iso-8859-15` …). 바이트가 옳은 UTF-8이면 바르게 보이고, 아니면 windows-1252로 읽어 `한국어`가 `ÇÑ±¹¾î`로 보인다. 전에는 오류로 끝났다. 아무것도 뜻하지 않는 이름(`bogus`)은 Chrome도 없는 것으로 보지만, 그다음에 바이트를 보고 짐작해 EUC-KR을 바르게 읽는다(측정).
+- Chrome은 인코딩을 적지 않은 로컬 파일을 바이트로 짐작한다. 우리는 전체가 옳은 UTF-8인지만 본다. **UTF-8 파일에 깨진 바이트가 하나라도 있고 인코딩을 적지 않았으면 전체를 windows-1252로 읽는다.** Chrome은 UTF-8로 짐작한다(측정). 385쪽에는 0쪽이다.
+- `<?xml … encoding="…"?>`을 보지 않는다. Chrome은 BOM과 `<meta>` 다음으로 본다(측정). 385쪽에 `<?xml`이 8쪽 있고 모두 옳은 UTF-8이다. BOM이 없는 UTF-16은 두 쪽 모두 windows-1252로 읽는데, `<?xml`로 시작하면 Chrome은 UTF-16인 것을 안다(측정).
+- `<meta>`의 속성 안의 문자 참조(`charset=&#117;tf-8`)를 풀지 않고, `<!--<script>`가 든 스크립트가 끝나는 곳을 첫 `</script`로 본다. Chrome과 다르다(측정).
+- UTF-16 문서의 끝에서 짝 없이 끊긴 대리 문자는 명세대로 U+FFFD다. Chrome은 버린다(측정).
+- `x-user-defined`는 `<meta>`에서만 안다(windows-1252). `Content-Type`과 `@charset`에서는 모르는 이름이다.
+- **글이 아닌 파일을 페이지로 주면 글로 그린다.** 전에는 UTF-8이 아니라는 오류였다. Chrome은 이름이 `.html`이면 똑같이 windows-1252의 글로 그리고, 다른 이름이면 이미지로 보이거나 내려받는다(글꼴, PNG, 실행 파일로 측정). 우리는 이름을 보지 않는다.
+- `data:`의 매개변수가 잘못 적혔으면(`;charset=a b`, `;charset="a`, `;charset==a`, `;charset=""`) Chrome은 시트를 읽지 않고(측정) 우리는 읽는다.
 - 호스트는 ASCII 이름과 점 찍은 네 수만. 국제화 도메인, IPv6 글자 주소, `127.1` 같은 줄임, `user:pass@`는 실패다.
 - `file:`의 호스트는 비었거나 `localhost`일 때만. Chrome은 `file://127.0.0.1/…`도 읽는다(측정).
 - `file://?a`에서 Chrome은 경로를 비워 두고 우리는 `/`로 본다. `data:` 뒤의 `/`나 `//`는 정리하지 않는다(내용은 같다). 둘 다 `new URL()`과의 비교에서 나왔다(8.3절).
@@ -87,7 +94,8 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 | `@import`의 `media` | 기능이 있는 질의는 무조건 참 | 질의대로 |
 | `@import` 뒤의 `@layer a;` 문장 | 그 뒤의 `@import`도 됨 | 그 뒤의 `@import`는 안 됨. 앞의 `@layer` 문장은 괜찮다 |
 | base64 | 뒤의 `=`가 없거나 `%2B`로 적히면 실패 | 둘 다 된다. `=`가 남으면 실패 |
-| `<meta charset>` | 1,024바이트까지 | `<head>`가 끝날 때까지. `<body>`에서는 1,024바이트까지 |
+| `<meta charset>` | 1,024바이트까지 | `<head>`에 올 수 없는 태그가 나올 때까지. 그 뒤로는 1,024바이트보다 앞에서 시작하는 것까지. 주석, `<title>`, `<style>`, `<script>`, `<textarea>`, `<iframe>`, `<xmp>` 따위의 글 안은 건너뛴다 |
+| `<meta>`에 같은 속성이 둘 | 첫째 것 | 마지막 것(`http-equiv`는 하나라도 맞으면 된다) |
 
 ## 2. 보안과 한도
 
@@ -202,7 +210,7 @@ pub fn dump(stage: DumpStage, html: &str, css: Option<&str>, viewport_width: f32
 pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 ```
 
-URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`는 없는 것이 아니라 그 뒤로 아무것도 읽지 못하게 한다, 측정). `Resource`의 `content_type`은 CHARSET이, `Kind::Page`와 `Loader`의 `public`, `until`은 HTTP가 넣는다. 지금은 쓰는 곳이 없다. `css`에는 `parse_stylesheet_within(css, media, left: &mut usize)`이 더해졌다. `load_images`는 크레이트 안의 함수가 되었다: 스타일 전에 `find_images`가 `<img>`와 `<base>`를 찾고, 시트를 버린 뒤에 읽는다.
+URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`는 없는 것이 아니라 그 뒤로 아무것도 읽지 못하게 한다, 측정). `Resource`의 `content_type`은 CHARSET이 넣었다(지금은 `data:`의 것뿐이다). `Kind::Page`와 `Loader`의 `public`, `until`은 HTTP가 넣는다. 지금은 쓰는 곳이 없다. `css`에는 `parse_stylesheet_within(css, media, left: &mut usize)`이 더해졌다. `load_images`는 크레이트 안의 함수가 되었다: 스타일 전에 `find_images`가 `<img>`와 `<base>`를 찾고, 시트를 버린 뒤에 읽는다.
 
 약속:
 
@@ -246,7 +254,8 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 - `Loader`는 여기서 `file:`과 `data:`만 한다. `https:`와 `http:`를 명령줄에 적으면 알아볼 수 있는 오류를 낸다.
 - 시험: `resolve.rs`의 여섯(`relative_path_becomes_cwd_joined_file_url` … `join_relative_against_dir_base`), `data.rs`의 열셋에서 둘을 바꾼 것(`over_cap_is_bad_data_url`은 `Loader`의 한도로, `final_url_is_the_data_url`은 `Loader`의 시험으로), `loader.rs`의 `local_loader_reads_temp_file`과 `local_loader_missing_file_is_not_found`, `router.rs`의 `unsupported_scheme_is_rejected`, `file_scheme_routes_to_local`, `data_scheme_routes_to_data`, `paint`의 `render_document_relative_img_resolves_and_loads`, `render_document_subdir_img_resolves`, `data_img_renders_pixels`, `data_css_link_applies_plain`, `data_css_link_applies_base64`, `malformed_data_subresources_no_panic`. 지금의 `resolve_relative_and_absolute`의 표는 모두 살아남아야 한다(루트 위의 `..`와 `File:`만 바뀐다). 새로: 무작위 바이트로 `parse`가 죽지 않고 결과를 다시 넣으면 같음, `data:`의 측정한 꼴 열둘.
 
-**CHARSET.** 소유: `engine/src/{charset,lib,sheets}.rs`, `cli/src/main.rs`(그 시험).
+**CHARSET.** 소유: `engine/src/{charset,lib,sheets}.rs`, `cli/src/main.rs`(그 시험). `content_type` 때문에 `loader.rs`도.
+- **끝났다.** 결과는 8.4절.
 - windows-1252의 표는 32칸이다. 깨진 UTF-8은 `from_utf8_lossy`, 홀수 바이트와 짝 없는 대리 문자는 U+FFFD.
 - 시험(`8866dd1`): `encoding.rs`의 `bom_wins_over_content_type_and_meta`, `content_type_charset_beats_meta`, `meta_prescan`, `fallback_windows_1252_or_utf8_for_local_files`, `subresource_order`에서 아는 인코딩의 줄. 새로: 1,024바이트 뒤의 `<meta>`, 닫지 않은 `<!--` 10 MB. CLI의 `unusable_files_are_errors`는 UTF-8이 아닌 파일을 오류로 보던 줄을 뺀다.
 
@@ -271,7 +280,7 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
    | `base` | `<base href>` 둘, 여러 꼴의 경로 | URL |
    | `enc1252`, `enc16`, `enclate` | 인코딩마다 다르게 걸리는 시트의 셀렉터(글자를 보지 않고도 안다) | CHARSET |
 
-   `chrome-diff.sh`는 높이를 잴 때 페이지를 UTF-8로 읽으므로 `enc*`는 높이를 목록에 적는다.
+   `chrome-diff.sh`는 높이를 잴 때 페이지를 UTF-8로 읽어 프레임에 넣었다. 이제 프레임이 파일을 직접 열어, 높이를 목록에 적지 않아도 된다.
 3. **응답의 표.** 약속 6과 1.5절의 응답 스무 가지 남짓을 서버가 보내고, 어느 시트가 걸리고 어느 이미지가 보이는지를 Chrome에서 잰 답과 비교한다.
 4. **적대적인 입력**(`cap.sh 1G`, 두 빌드. 시간과 메모리는 추정한 상한이고 V-M3가 조인다):
 
@@ -293,7 +302,7 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 1. **로컬 페이지가 `http:`를 읽어도 되는가** (기본: 예. Chrome과 같고 시트 25쪽, 이미지 37쪽이 그렇게 적혀 있다). 받은 HTML 파일을 그리기만 해도 그 서버가 안다. 아니오면 `Loader::get`의 조건 하나다.
 2. **공인 주소의 페이지가 이 PC와 사설망을 못 읽게 할지** (기본: 막는다, 약 30줄). 다른 사람의 URL을 받아 그리는 서버에서 쓰면 내부 서비스에 요청을 보내는 길이 된다. Chrome도 최근 버전에서 막는 것으로 알지만 여기서 재지 못했다.
 3. **404와 500인 문서** (기본: Chrome처럼 본문을 그리고 stderr에 적으며 종료 코드는 0). 스크립트가 실패를 알아야 하면 오류로 끝낸다.
-4. **EUC-KR** (기본: 넣지 않는다). 오래된 한국 페이지를 볼 계획이 있으면 CHARSET 뒤에 따로 넣는다(표를 빼고 약 200줄, 추정).
+4. **EUC-KR** (정해짐: 넣지 않는다. 그런 페이지가 어떻게 보이는지는 1.4절). 오래된 한국 페이지를 볼 계획이 있으면 CHARSET 뒤에 따로 넣는다(표를 빼고 약 200줄, 추정).
 5. **한도의 값** (기본: 2.2절. 시트와 HTML 각 8 MB, 요청 10초, 페이지 30초, 요청 5,000개). 옵션은 만들지 않는다.
 
 ## 7. 위험
@@ -379,3 +388,25 @@ URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`�
 | `.a`만 8 MB인 셀렉터 하나 | 760 MB | 760 MB | 632 MB |
 
 아직 넘는 것: `@import` 뒤에 `(` 8 MB(4.6초, 672 MB, 전과 같음). 복합 셀렉터 하나는 길이와 관계없이 하나로 세므로 `.a`는 줄지 않는다.
+
+### 8.4 CHARSET
+
+모두 측정(2026-12-29, `6161e30` 기준).
+
+**385쪽.** 8.1절과 같지만 이번에는 페이지의 바이트를 그대로 두고 Chrome에도 인코딩을 알려 주지 않았다(전에는 모두 UTF-8로 바꾸어 비교했으므로 오류인 3쪽도 맞게 센 226쪽이었다). 맞게 보이는 쪽이 223에서 **226**이 되었다. 새로 맞은 3쪽은 `iso-8859-1`이라고 적힌 그 3쪽이다. 나머지 382쪽은 화면 목록과 그림이 모두 `main`과 같다. 시트가 가장 큰 12쪽의 시간(합 1.10초와 1.09초)과 메모리도 같다.
+
+**인코딩.** 만든 파일 1,399개(`<meta>`의 꼴 244, 자리 676, 이름 294, 이름 없는 것과 BOM 99, 깨진 글 86)와 시트 436개를 Chrome의 `document.characterSet`과 글, `font-family`로 비교했다. 페이지는 90개가 다르다: 모르는 인코딩 45, 짐작 8, `<?xml` 12, 문자 참조 5, `<!--<script>` 2, 끝의 끊긴 대리 문자 6, `<` 바로 뒤의 NUL 12(우리 HTML 토크나이저는 전부터 버리고 Chrome은 U+FFFD로 둔다. 인코딩은 같다). 시트는 129개가 다르다: 부른 문서의 인코딩 82, 잘못 적은 `data:` 32, 모르는 인코딩 14, `<link charset>` 1. 모두 1.4절에 적었다.
+
+**적대적인 입력.** 8 MB의 `<`, `</`, `<!-`, `<title>`, 닫지 않은 따옴표, 닫지 않은 주석 10 MB, 속성이 8 MB인 `<meta>`에서 `<meta>`를 찾는 데 드는 시간은 재지지 않을 만큼 작다: 전체가 `main`과 0.1초 안에서 같다. 메모리도 같다. 5절의 1초와 700 MB를 넘는 것은 글을 놓고 그리는 데서 오고, 같은 글이 UTF-8이면 `main`도 똑같다.
+
+| 8 MB | `main` | CHARSET | Rattle |
+|---|---:|---:|---:|
+| `<` | 3.0초, 565 MB | 2.9초, 569 MB | 3.0초, 560 MB |
+| 홀수 바이트 UTF-16의 `x` | 오류 | 2.0초, 294 MB | 2.1초, 304 MB |
+| UTF-16의 한글 낱말 | 오류 | 3.4초, 703 MB | 4.0초, 695 MB |
+| windows-1252의 `é` | 오류 | 6.5초, 610 MB | 7.2초, 600 MB |
+| windows-1252의 `€`(UTF-8로 24 MB) | 오류 | 5.7초, 1,511 MB | 6.2초, 1,450 MB |
+| 같은 글, 24 MB의 UTF-8 | 5.5초, 1,517 MB | 5.6초, 1,515 MB | 6.2초, 1,451 MB |
+| 무작위 바이트(두 번, 다른 바이트) | 오류 | 5.8~7.9초, 280~343 MB | 5.9~8.1초, 297~361 MB |
+
+페이지로 준 글꼴(760 kB)은 0.3초, 56 MB다.
