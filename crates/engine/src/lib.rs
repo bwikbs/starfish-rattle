@@ -2,6 +2,7 @@
 //! The pipeline: HTML → DOM → styles → boxes → display list → pixels → PNG.
 
 mod dump;
+mod files;
 mod images;
 
 use std::path::Path;
