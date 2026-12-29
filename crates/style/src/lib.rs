@@ -1098,7 +1098,7 @@ mod tests {
         // A color the engine doesn't know must not cost the border.
         for color in [
             "CanvasText", "ThreeDShadow", "hsl(calc(1) 2% 3%)", "hsla(from red h s l)", "OKLCH(1 2 3)", "rgb(calc(1) 2 3)",
-            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)", "env(x)",
+            "rgb(From red r g b)", "rgba(calc(1) 2 3)", "Alpha(From red / 50%)", "color-mix(in srgb, red, blue)",
             "--f()", "--F(1)", "attr(x)", "if(else: red)",
         ] {
             let css = format!("border: 2px solid red; border: 1px solid {color}");
@@ -1112,7 +1112,7 @@ mod tests {
             assert_eq!(border(&css), (want, solid, blue()), "{width}");
         }
         // A `var()` without a value is `unset`.
-        for word in ["none", "initial", "unset", "Revert", "revert-layer", "var(--x)", "1px solid var(--x)"] {
+        for word in ["none", "initial", "unset", "Revert", "revert-layer", "var(--x)", "1px solid var(--x)", "1px solid env(x)"] {
             let css = format!("border: 2px solid red; border: {word}");
             assert_eq!(border(&css), (0.0, BorderStyle::None, green()), "{word}");
         }

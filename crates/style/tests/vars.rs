@@ -331,3 +331,39 @@ fn long_chains_and_cycles_need_no_stack() {
     let s = p(&format!("{chain} {cycle} margin: var(--v{}) var(--c7, 4px) {nested}", n - 1));
     assert_eq!([s.margin_top, s.margin_right, s.margin_bottom], [Px(5.0), Px(4.0), Px(6.0)]);
 }
+
+/// Chrome 159 on a desktop has 0px for the insets, and none of the others.
+#[test]
+fn env_is_the_value_or_the_fallback() {
+    check_indents(&[
+        ("text-indent: env(safe-area-inset-top)", 0.0),
+        ("text-indent: env(safe-area-inset-left, 20px)", 0.0),
+        ("text-indent: calc(1px + env(safe-area-max-inset-bottom, 20px))", 1.0),
+        ("text-indent: env(keyboard-inset-height, 20px)", 0.0),
+        ("text-indent: calc(2px * env(preferred-text-scale, 5))", 2.0),
+        ("text-indent: ENV( x , 20px )", 20.0),
+        ("text-indent: env(SAFE-AREA-INSET-TOP, 20px)", 20.0),
+        ("text-indent: env(safe-area-inset-width, 20px)", 20.0),
+        ("text-indent: env(titlebar-area-width, 20px)", 20.0),
+        ("text-indent: env(safe-area-inset-top 1, 20px)", 20.0),
+        ("text-indent: env(x 1 2, 20px)", 20.0),
+        ("text-indent: env(--x, 20px)", 20.0),
+        ("text-indent: env(x, env(y, 20px))", 20.0),
+        ("text-indent: env(x, var(--p))", 7.0),
+        ("text-indent: var(--none, env(x, 20px))", 20.0),
+        ("--q: env(x, 20px); text-indent: var(--q)", 20.0),
+        ("--q: env(x); text-indent: var(--q, 20px)", 20.0),
+        // Invalid when it is computed: what is inherited.
+        ("text-indent: env(x)", 9.0),
+        ("text-indent: env(x, y)", 9.0),
+        ("text-indent: env(x,)", 9.0),
+        // Invalid when it is parsed: the one before it.
+        ("text-indent: env()", 3.0),
+        ("text-indent: env(1px, 2px)", 3.0),
+        ("text-indent: env(x y, 2px)", 3.0),
+        ("text-indent: env(x -1, 2px)", 3.0),
+        ("text-indent: env(x 1.5, 2px)", 3.0),
+        ("text-indent: env(x 2px)", 3.0),
+        ("text-indent: env(x, 1px !important)", 3.0),
+    ]);
+}

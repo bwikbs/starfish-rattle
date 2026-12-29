@@ -1209,7 +1209,7 @@ fn is_substitution(c: &Component) -> bool {
         return false;
     };
     match name.as_str() {
-        "env" | "attr" | "if" => !raw_args.is_empty(),
+        "attr" | "if" => !raw_args.is_empty(),
         // A function of the page's own.
         _ => name.starts_with("--") && name.len() > 2,
     }

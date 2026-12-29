@@ -296,7 +296,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The value and whether it ended with `!important`. `None` if it is one with a `var()` or for one
+    /// The value and whether it ended with `!important`. `None` if it is one with a `var()` or `env()` or for one
     /// (`custom`) and malformed. All other values are checked by their properties.
     fn build_value(&self, toks: &[Spanned], custom: bool) -> Option<(Value, bool)> {
         let toks = trim_whitespace(toks);
@@ -418,21 +418,25 @@ fn count_compounds(toks: &[Spanned]) -> usize {
 }
 
 fn is_var(tok: &Token) -> bool {
-    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var"))
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var")) || is_env(tok)
+}
+
+fn is_env(tok: &Token) -> bool {
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("env"))
 }
 
 /// What closes the blocks that `toks` leaves open at the end of the source, so that text can come after them.
-/// `None` if `toks` is no `<declaration-value>` (CSS Syntax 3, 8.2) or has a malformed `var()`.
+/// `None` if `toks` is no `<declaration-value>` (CSS Syntax 3, 8.2) or has a malformed `var()` or `env()`.
 // shortcut: a string without its end at the end of the source stays open, and a bad url passes; the
 // tokenizer has to tell both.
 fn missing_closers(toks: &[Spanned]) -> Option<String> {
-    // The closer of each open block, and whether it is that of a `var()`.
+    // The closer of each open block, and whether it is that of a `var()` or `env()`.
     let mut open: Vec<(Token, bool)> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         match &t.tok {
             Token::Function(_) => {
                 let var = is_var(&t.tok);
-                if var && !starts_with_name(&toks[i + 1..]) {
+                if var && !starts_with_name(&toks[i + 1..], is_env(&t.tok)) {
                     return None;
                 }
                 open.push((Token::RightParen, var));
@@ -460,11 +464,12 @@ fn missing_closers(toks: &[Spanned]) -> Option<String> {
     Some(open.iter().rev().map(closer).collect())
 }
 
-/// Whether the arguments of a `var()` start with a name, and only a comma follows it.
-fn starts_with_name(toks: &[Spanned]) -> bool {
+/// Whether the arguments of a `var()` start with a name, and only a comma follows it. Those of an `env()` can have any
+/// name, and whole numbers after it.
+fn starts_with_name(toks: &[Spanned], env: bool) -> bool {
     let mut toks = toks.iter().map(|t| &t.tok).filter(|tok| **tok != Token::Whitespace);
-    matches!(toks.next(), Some(Token::Ident(name)) if name.starts_with("--") && name.len() > 2)
-        && matches!(toks.next(), None | Some(Token::Comma | Token::RightParen))
+    matches!(toks.next(), Some(Token::Ident(name)) if env || (name.starts_with("--") && name.len() > 2))
+        && matches!(toks.find(|tok| !matches!(tok, Token::Number(n) if env && *n >= 0.0 && n.fract() == 0.0)), None | Some(Token::Comma | Token::RightParen))
 }
 
 /// How many tokens the first component value has, and whether it is closed: it is one token, or a

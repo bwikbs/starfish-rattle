@@ -53,7 +53,7 @@ fn spend(bytes: usize, spent: &mut usize) -> Option<()> {
     (*spent <= MAX_SPENT).then_some(())
 }
 
-/// `raw` with the values of its `var()`s in their place. `None` makes the property `unset`.
+/// `raw` with the values of its `var()`s and `env()`s in their place. `None` makes the property `unset`.
 /// Adds what it makes to `spent`.
 pub(crate) fn substitute(raw: &str, props: Option<&CustomProps>, spent: &mut usize) -> Option<String> {
     let mut reader = Reader::new(raw);
@@ -67,14 +67,26 @@ fn is_var(tok: &Token) -> bool {
     matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("var"))
 }
 
-/// Whether `value` has a `var()`. The parser has dropped those with a malformed one.
+fn is_env(tok: &Token) -> bool {
+    matches!(tok, Token::Function(name) if name.eq_ignore_ascii_case("env"))
+}
+
+/// The value of the `env()` with this name: those that Chrome has on a desktop.
+fn env(name: &str) -> Option<&'static str> {
+    let sides = ["top", "right", "bottom", "left"];
+    let inset = ["safe-area-inset-", "safe-area-max-inset-", "keyboard-inset-"].iter().find_map(|p| name.strip_prefix(p));
+    let known = inset.is_some_and(|side| sides.contains(&side)) || matches!(name, "keyboard-inset-width" | "keyboard-inset-height");
+    if name == "preferred-text-scale" { Some("1") } else { known.then_some("0px") }
+}
+
+/// Whether `value` has a `var()` or `env()`. The parser has dropped those with a malformed one.
 pub(crate) fn has_var(value: &Value) -> bool {
     value.components.iter().any(|c| match c {
         // What is in an unquoted url is text.
         Component::Function { name, raw_args } if name != "url" => {
             // Few pass the first test, and only the tokens tell a string or a url from a function.
-            let may = raw_args.contains('\\') || raw_args.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var("));
-            name == "var" || (may && text_has_var(raw_args))
+            let may = raw_args.contains('\\') || raw_args.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var(") || w.eq_ignore_ascii_case(b"env("));
+            name == "var" || name == "env" || (may && text_has_var(raw_args))
         }
         _ => false,
     })
@@ -85,20 +97,20 @@ fn text_has_var(raw: &str) -> bool {
     loop {
         match tokens.next_token() {
             Token::Eof => return false,
-            tok if is_var(&tok) => return true,
+            tok if is_var(&tok) || is_env(&tok) => return true,
             _ => {}
         }
     }
 }
 
-/// Copies a value and stops at each `var()` for its value.
+/// Copies a value and stops at each `var()` for its value. That of an `env()` it knows.
 struct Reader<'a> {
     raw: &'a str,
     tokens: Tokenizer<'a>,
     out: String,
-    /// For each open block or function, whether it is a `var()` whose fallback is being copied.
+    /// For each open block or function, whether it is a `var()` or `env()` whose fallback is being copied.
     open: Vec<bool>,
-    /// Whether the `var()` it stopped at has a fallback.
+    /// Whether the last `var()` or `env()` has a fallback.
     has_fallback: bool,
     failed: bool,
 }
@@ -116,6 +128,11 @@ impl<'a> Reader<'a> {
             match self.tokens.next_token() {
                 Token::Eof => return None,
                 tok if is_var(&tok) => return Some(self.arguments()),
+                tok if is_env(&tok) => {
+                    let name = self.arguments();
+                    self.give(env(&name));
+                    continue;
+                }
                 Token::Function(_) | Token::LeftParen | Token::LeftBracket | Token::LeftBrace => self.open.push(false),
                 Token::RightParen | Token::RightBracket | Token::RightBrace => {
                     if self.open.pop() == Some(true) {
@@ -134,6 +151,8 @@ impl<'a> Reader<'a> {
             match self.tokens.next_token() {
                 Token::Ident(word) => name = word,
                 Token::Whitespace => {}
+                // Only an `env()` has them, and none that is known.
+                Token::Number(_) => name.push(' '),
                 end => {
                     self.has_fallback = end == Token::Comma;
                     return name;
@@ -142,7 +161,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Puts `value` in for the last `var()`, or its fallback if there is none.
+    /// Puts `value` in for the last `var()` or `env()`, or its fallback if there is none.
     fn give(&mut self, value: Option<&str>) {
         match value {
             Some(value) => {
