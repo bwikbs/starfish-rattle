@@ -4,42 +4,53 @@
 
 use std::collections::BTreeMap;
 
-use starfish_dom::Document;
+use starfish_dom::{Document, NodeId};
 use starfish_paint::{ImageId, ImageStore};
 use starfish_raster::Image;
 use starfish_url::Url;
 
-use crate::loader::{Kind, Loader, find_base};
+use crate::loader::{Kind, Loader, elements, find_base};
 
 /// The limit of one image. That of its bytes is with `Loader`.
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 /// The limit of all pixels that a page tried to decode. Images that failed count, too.
 pub const MAX_PAGE_PIXELS: u64 = 100_000_000;
 
-/// Loads and decodes the `<img src>` of the document in its order, each address once. Without a loader there are none.
-pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore {
-    loader.map_or_else(ImageStore::new, |loader| load(doc, loader, &mut { MAX_PAGE_PIXELS }))
+/// The images that a document names.
+pub(crate) struct PageImages {
+    /// In document order, each with whether it is after the `<base>`.
+    elements: Vec<(NodeId, bool)>,
+    /// What the addresses after the `<base>` start from.
+    base: Option<Url>,
+}
+
+/// It has to be asked before the styles, which take what is in a `<select>` out of the document, and a `<base>` can be there.
+pub(crate) fn find_images(doc: &Document, page: &Url) -> PageImages {
+    let (at, base) = find_base(doc, page).map_or((None, None), |(at, url)| (Some(at), url));
+    let mut is_after = false;
+    let mut images = Vec::new();
+    for (id, _) in elements(doc) {
+        is_after |= at == Some(id);
+        if doc.tag_name(id) == Some("img") {
+            images.push((id, is_after));
+        }
+    }
+    PageImages { elements: images, base }
+}
+
+/// Loads and decodes the images in their order, each address once. Without a loader there are none.
+pub(crate) fn load_images(doc: &Document, images: Option<PageImages>, loader: Option<&mut Loader>) -> ImageStore {
+    images.zip(loader).map_or_else(ImageStore::new, |(images, loader)| load(doc, &images, loader, &mut { MAX_PAGE_PIXELS }))
 }
 
 /// `pixels` is what the rest of the page may use. The image that goes over it leaves nothing for those after it.
-fn load(doc: &Document, loader: &mut Loader, pixels: &mut u64) -> ImageStore {
+fn load(doc: &Document, images: &PageImages, loader: &mut Loader, pixels: &mut u64) -> ImageStore {
     let mut store = ImageStore::new();
-    let new_base = find_base(doc, loader.page());
-    let mut base = Some(loader.page().clone());
+    let page = loader.page().clone();
     let mut seen: BTreeMap<Url, Option<ImageId>> = BTreeMap::new();
-    let mut stack = vec![doc.root()];
-    while let Some(id) = stack.pop() {
-        stack.extend(doc.next_sibling(id));
-        stack.extend(doc.first_child(id));
-        if let Some((at, url)) = &new_base
-            && *at == id
-        {
-            base = url.clone();
-        }
-        if doc.tag_name(id) != Some("img") {
-            continue;
-        }
-        let Some(url) = doc.get_attribute(id, "src").and_then(|src| Url::parse(src, base.as_ref())) else { continue };
+    for &(id, is_after) in &images.elements {
+        let base = if is_after { images.base.as_ref() } else { Some(&page) };
+        let Some(url) = doc.get_attribute(id, "src").and_then(|src| Url::parse(src, base)) else { continue };
         let image = match seen.get(&url) {
             Some(image) => *image,
             // The addresses would be kept for nothing.
@@ -122,6 +133,11 @@ mod tests {
         (0..doc.len()).map(NodeId::from_index).find(|n| doc.tag_name(*n) == Some("img")).unwrap()
     }
 
+    fn all_images(doc: &Document, folder: &Path) -> ImageStore {
+        let mut loader = loader(folder);
+        load_images(doc, Some(find_images(doc, loader.page())), Some(&mut loader))
+    }
+
     fn loader(folder: &Path) -> Loader {
         Loader::new(Url::from_path(&folder.join("page.html")).unwrap())
     }
@@ -132,7 +148,7 @@ mod tests {
         let doc = starfish_html::parse(&html);
         let mut loader = loader(folder);
         loader.images = bytes;
-        let store = load(&doc, &mut loader, &mut pixels);
+        let store = load(&doc, &find_images(&doc, loader.page()), &mut loader, &mut pixels);
         let images = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("img"));
         let width = |n: NodeId| store.of_node(n).map_or(0, |id| store.get(id).width());
         (images.map(width).collect(), loader.images, pixels)
@@ -154,7 +170,7 @@ mod tests {
     fn decodes_2x2_png() {
         let folder = folder("decodes");
         let doc = starfish_html::parse("<img src=px.png>");
-        let store = load_images(&doc, Some(&mut loader(&folder)));
+        let store = all_images(&doc, &folder);
         let image = store.get(store.of_node(img(&doc)).unwrap());
         assert_eq!((image.width(), image.height()), (2, 2));
         assert_eq!(render_html("<img src=px.png>", &folder).pixel(0, 0), RED);
@@ -189,7 +205,7 @@ mod tests {
     fn intrinsic_size_via_trait() {
         let folder = folder("sizes");
         let doc = starfish_html::parse("<img src=px.png><img src=missing.png>");
-        let sizes = load_images(&doc, Some(&mut loader(&folder))).sizes();
+        let sizes = all_images(&doc, &folder).sizes();
         let images = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("img"));
         assert_eq!(images.map(|n| sizes.get(n)).collect::<Vec<_>>(), [Some((2.0, 2.0)), None]);
         std::fs::remove_dir_all(folder).unwrap();
@@ -268,9 +284,10 @@ mod tests {
 
     #[test]
     fn without_a_loader_no_file_is_read() {
-        let doc = starfish_html::parse(&format!("<img src='{FIXTURES}d16.png'>"));
-        let count = |loader| load_images(&doc, loader).sizes().get(img(&doc)).is_some();
-        assert!(!count(None) && count(Some(&mut loader(Path::new("/")))));
+        let html = format!("<img src='{FIXTURES}d16.png'>");
+        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        let has_image = |loader| dump(DumpStage::Display, &html, None, 100.0, loader, &fonts).lines().any(|line| line.starts_with("I "));
+        assert!(!has_image(None) && has_image(Some(&mut loader(Path::new("/")))));
     }
 
     #[test]

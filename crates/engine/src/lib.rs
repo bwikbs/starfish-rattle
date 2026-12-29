@@ -11,11 +11,13 @@ use starfish_css::{Media, parse_stylesheet_for};
 use starfish_dom::Document;
 use starfish_font::FaceError;
 use starfish_layout::{BoxTree, Viewport, layout};
-use starfish_paint::{FontMeasurer, ImageStore, paint};
+use starfish_paint::{FontMeasurer, paint};
 use starfish_style::StyledTree;
 
+use images::{PageImages, find_images, load_images};
+
 pub use dump::{DumpStage, dump};
-pub use images::{MAX_IMAGE_PIXELS, MAX_PAGE_PIXELS, load_images};
+pub use images::{MAX_IMAGE_PIXELS, MAX_PAGE_PIXELS};
 pub use loader::{Loader, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_REQUESTS, MAX_PAGE_SHEETS, load_page};
 pub use sheets::MAX_PAGE_PARTS;
 pub use starfish_font::FontDb;
@@ -92,8 +94,9 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
 /// Renders a page. `css` is one more author sheet, after those of the document. What it imports is not read. Infallible.
 /// `loader` is for the images and sheets that the page names. Without it none is loaded.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled, images) = style_page(html, css, viewport_width, loader);
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, mut loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
+    let (doc, styled, images) = style_page(html, css, viewport_width, loader.as_deref_mut());
+    let images = load_images(&doc, images, loader);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, &images, width, height)
@@ -105,18 +108,18 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
         .expect("a pixmap is never empty and has 4 bytes for each pixel")
 }
 
+/// The images are only found, so that their pixels and the sheets are not there at the same time.
 fn style_page(
     html: &str,
     css: Option<&str>,
     viewport_width: f32,
     mut loader: Option<&mut Loader>,
-) -> (Document, StyledTree, ImageStore) {
+) -> (Document, StyledTree, Option<PageImages>) {
     let mut doc = starfish_html::parse(html);
     let Viewport { width, height } = Viewport::from_width(viewport_width);
     let media = Media { width, height };
     let mut sheets = sheets::author_sheets(&doc, &media, loader.as_deref_mut());
-    // Before the styles, as they take what is in a `<select>` out of the document, and a `<base>` can be there.
-    let images = load_images(&doc, loader);
+    let images = loader.as_deref().map(|loader| find_images(&doc, loader.page()));
     sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
     let styled = starfish_style::style_page(&mut doc, &sheets, &media);
     (doc, styled, images)

@@ -643,6 +643,7 @@ mod tests {
             ("a.b#c[d = e]:hover::before{}", 1),
             ("  * /**/ , /**/ .b {}", 2),
             (":not(a, b c).d e{}", 5),
+            (":not( a ){}", 2),
             ("[a='b c'][d] f{}", 2),
             ("@media all{a{b:c}}", 2),
         ] {

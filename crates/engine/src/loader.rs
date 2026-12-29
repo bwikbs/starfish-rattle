@@ -396,19 +396,23 @@ mod tests {
                 <img src='{image}' style='display:block'><img src='no.png' alt=''><img src='{image}' style='display:block'>"
             )
         };
-        let draw = |name: &str, requests: u32| {
+        let loaded = |name: &str, requests: u32| {
             let mut loader = loader(&folder);
             loader.requests = requests;
             let pm = draw(&html(name), 9.0, &mut loader);
             (pm.pixel(8, 0).unwrap()[2] == 255, pm.pixel(1, 0) == Some([0, 255, 0, 255]), pm.pixel(1, 2) == Some([0, 255, 0, 255]), loader.requests)
         };
-        assert_eq!(draw("b.css", 5), (false, false, false, 0));
-        assert_eq!(draw("b.css", 6), (true, false, false, 0));
-        assert_eq!(draw("b.css", 7), (true, true, true, 0));
-        assert_eq!(draw("b.css", 10), (true, true, true, 2));
-        assert_eq!(draw("sub/b.css", 6), (false, false, false, 0));
-        assert_eq!(draw("sub/b.css", 7), (true, false, false, 0));
+        assert_eq!(loaded("b.css", 5), (false, false, false, 0));
+        assert_eq!(loaded("b.css", 6), (true, false, false, 0));
+        assert_eq!(loaded("b.css", 7), (true, true, true, 0));
+        assert_eq!(loaded("b.css", 10), (true, true, true, 2));
+        assert_eq!(loaded("sub/b.css", 6), (false, false, false, 0));
+        assert_eq!(loaded("sub/b.css", 7), (true, false, false, 0));
         assert_eq!(loader(&folder).requests, 5000);
+        // Chrome does not load these.
+        let mut loader = loader(&folder);
+        draw(&format!("<template><img src='{image}'><link rel=stylesheet href=b.css></template>"), 9.0, &mut loader);
+        assert_eq!(loader.requests, 5000);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
