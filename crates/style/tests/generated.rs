@@ -6,7 +6,7 @@ use starfish_html::parse;
 use starfish_style::*;
 
 fn style(html: &str, css: &str) -> (Document, StyledTree) {
-    let mut doc = parse(html);
+    let mut doc = parse(&format!("<!DOCTYPE html>{html}"));
     let tree = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
     (doc, tree)
 }

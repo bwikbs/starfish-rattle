@@ -73,7 +73,7 @@ fn demo_boxes_equal_the_vector_to_the_bit() {
         .split("</style>")
         .next()
         .unwrap();
-    let doc = parse(&html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let tree = layout(
         &doc,

@@ -7,7 +7,7 @@ use starfish_style::*;
 
 /// The ids of the elements that `selector` matches, in document order.
 fn hits(html: &str, selector: &str) -> String {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let t = style_tree(&doc, &[parse_stylesheet(&format!("{selector} {{ width: 7px }}"))]);
     let hit = |n: &NodeId| t.get(*n).is_some_and(|s| s.width == Length::Px(7.0));
     let nodes = (0..doc.len()).map(NodeId::from_index).filter(hit);
@@ -27,7 +27,7 @@ fn by_id(doc: &Document, t: &StyledTree, id: &str) -> ComputedStyle {
 }
 
 fn styled(html: &str, css: &str, id: &str) -> ComputedStyle {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let t = style_tree(&doc, &[parse_stylesheet(css)]);
     by_id(&doc, &t, id)
 }
@@ -109,7 +109,7 @@ fn values_of_attributes() {
 fn many_values() {
     let css: String = (0..20_000).map(|i| format!("b[title=x{i}],[title=x{i}] {{ width: {i}px }}")).collect();
     let html: String = (0..20_000).map(|i| format!("<b title=x{i}></b>")).collect();
-    let doc = parse(&html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let t = style_tree(&doc, &[parse_stylesheet(&css)]);
     let widths = (0..doc.len()).filter_map(|i| t.get(NodeId::from_index(i))).map(|s| s.width).filter(|w| *w != Length::Auto);
     assert!(widths.eq((0..20_000).map(|i| Length::Px(i as f32))));

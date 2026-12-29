@@ -38,7 +38,7 @@ struct Page {
 /// 400 px wide, in 14px DejaVu Sans.
 fn page(html: &str) -> Page {
     let css = "body, input, button, select, textarea { margin: 0; font: 14px 'DejaVu Sans' }";
-    let mut doc = parse(html);
+    let mut doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
     let view = Viewport::from_width(400.0);
     let tree = layout(&doc, &styled, view, &ImageSizes::new(), &Fixed);

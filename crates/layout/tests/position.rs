@@ -11,7 +11,7 @@ use starfish_style::style_tree;
 
 /// Lay out a page `width` px wide in which all images are 40 x 20.
 fn page(html: &str, css: &str, width: f32) -> (Document, BoxTree) {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let mut images = ImageSizes::new();
     for node in (0..doc.len()).map(NodeId::from_index) {

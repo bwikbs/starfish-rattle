@@ -110,7 +110,7 @@ mod tests {
     }
 
     pub(crate) fn page(html: &str, css: &str, width: f32, fonts: &FontDb) -> (Document, StyledTree, BoxTree) {
-        let doc = starfish_html::parse(html);
+        let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
         let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
         let tree = layout(&doc, &styled, Viewport::from_width(width), &ImageSizes::new(), &FontMeasurer(fonts));
         (doc, styled, tree)

@@ -65,7 +65,7 @@ type Line = Vec<(String, f32, f32)>;
 
 /// The text, x and width of each `TextRun` of each line of the page.
 fn lines<M: TextMeasurer>(html: &str, css: &str, width: f32, m: &M) -> Vec<Line> {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(
         &doc,
         &[parse_stylesheet("body,p{margin:0}"), parse_stylesheet(css)],
@@ -214,7 +214,7 @@ fn lines_are_those_of_chrome() {
     ];
     for (width, html, want) in cases {
         let html = format!("<div class=c style='width:{width}px'>{html}</div>");
-        let doc = parse(&html);
+        let doc = parse(&format!("<!DOCTYPE html>{html}"));
         let styled = style_tree(&doc, &[parse_stylesheet("body,p{margin:0}"), parse_stylesheet(css)]);
         let tree = layout(&doc, &styled, Viewport::from_width(800.0), &ImageSizes::new(), &Fixed);
         // Those of all blocks that are at the same height.
@@ -269,7 +269,7 @@ fn a_word_that_is_not_broken_stays_one_text() {
 #[test]
 fn a_cut_word_is_measured_again() {
     let page = |html: &str| {
-        let doc = parse(html);
+        let doc = parse(&format!("<!DOCTYPE html>{html}"));
         let css = "p{margin:0;font-size:16px;line-height:20px;overflow-wrap:break-word}
             i{line-height:40px} b{padding:0 10px;background:#aaa}";
         let sheets = [parse_stylesheet("body{margin:0}"), parse_stylesheet(css)];

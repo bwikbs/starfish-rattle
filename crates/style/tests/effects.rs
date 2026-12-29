@@ -16,7 +16,7 @@ fn find(doc: &Document, tag: &str) -> NodeId {
 }
 
 fn of(html: &str, css: &str, tag: &str) -> ComputedStyle {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     style_tree(&doc, &[parse_stylesheet(css)]).computed(find(&doc, tag)).clone()
 }
 

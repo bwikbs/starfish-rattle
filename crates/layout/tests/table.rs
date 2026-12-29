@@ -36,7 +36,7 @@ struct Page {
 }
 
 fn page(html: &str, css: &str, width: f32) -> Page {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let mut images = ImageSizes::new();
     for n in (0..doc.len()).map(NodeId::from_index) {

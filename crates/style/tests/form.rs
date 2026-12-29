@@ -8,7 +8,7 @@ use starfish_style::*;
 const EMPTY: &str = "\u{200b}";
 
 fn style(html: &str, css: &str) -> (Document, StyledTree) {
-    let mut doc = parse(html);
+    let mut doc = parse(&format!("<!DOCTYPE html>{html}"));
     let tree = style_page(&mut doc, &[parse_stylesheet(css)], &Media::default());
     (doc, tree)
 }
