@@ -1,103 +1,88 @@
 // Ported from starfish-rs crates/paint/src/lib.rs @ a905b2d (MIT, Copyright (c) 2026 bwikbs).
-//! The style sheets of a page: `<style>`, and the files that `<link>` and `@import` name. What cannot be read is left out,
+//! The style sheets of a page: `<style>`, and those that `<link>` and `@import` name. What cannot be read is left out,
 //! without a message.
-
-use std::path::{Path, PathBuf};
 
 use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_for};
 use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_url::Url;
 
-use crate::files::{read, resolve, url_path};
-
-/// The limit of the text of all sheets of a page, in bytes. That of `<style>` counts, but is never left out.
-pub const MAX_PAGE_SHEETS: u64 = 8 * 1024 * 1024;
+use crate::loader::{Kind, Loader, elements, find_base};
 
 /// How many `@import`s deep a file can be.
 const MAX_IMPORT_DEPTH: usize = 32;
 
 /// The sheets whose `media` is true of `media`, in document order, each after those that it imports. Each `<style>` is
-/// one of its own, so that an unclosed comment or block ends with its element. `base` is the folder that the paths of
-/// sheets start from. Without it no file is read.
-pub(crate) fn author_sheets(doc: &Document, media: &Media, base: Option<&Path>) -> Vec<Stylesheet> {
-    let mut sheets = Sheets { media, left: MAX_PAGE_SHEETS, open: Vec::new(), done: Vec::new() };
-    sheets.add_all(doc, base);
+/// one of its own, so that an unclosed comment or block ends with its element. Without a loader there is only `<style>`.
+pub(crate) fn author_sheets(doc: &Document, media: &Media, loader: Option<&mut Loader>) -> Vec<Stylesheet> {
+    let mut sheets = Sheets { media, loader, open: Vec::new(), done: Vec::new() };
+    sheets.add_all(doc);
     sheets.done
 }
 
 struct Sheets<'a> {
     media: &'a Media,
-    /// How many bytes the page may still have. A file that is larger is as a missing one, and takes nothing.
-    left: u64,
-    /// The file that is being added, after those that import it.
-    open: Vec<PathBuf>,
+    loader: Option<&'a mut Loader>,
+    /// The sheet that is being added, after those that import it.
+    open: Vec<Url>,
     done: Vec<Stylesheet>,
 }
 
 impl Sheets<'_> {
-    fn add_all(&mut self, doc: &Document, base: Option<&Path>) {
-        // Each with whether it is an element of SVG, where a `<link>` is none of HTML.
-        let mut stack = vec![(doc.root(), false)];
-        while let Some((id, in_svg)) = stack.pop() {
-            let children = doc.children(id);
+    fn add_all(&mut self, doc: &Document) {
+        let mut base = self.loader.as_ref().map(|loader| loader.page().clone());
+        let new_base = base.as_ref().and_then(|page| find_base(doc, page));
+        for (id, in_svg) in elements(doc) {
+            if let Some((at, url)) = &new_base
+                && *at == id
+            {
+                base = url.clone();
+            }
             let tag = doc.tag_name(id);
             if tag == Some("style") && media_matches(doc.get_attribute(id, "media").unwrap_or(""), self.media) {
                 let mut css = String::new();
-                for &c in &children {
+                for c in doc.children(id) {
                     if let NodeKind::Text(t) = doc.kind(c) {
                         css.push_str(t);
                     }
                 }
-                self.left = self.left.saturating_sub(css.len() as u64);
-                self.add(css, base);
+                if let Some(loader) = &mut self.loader {
+                    loader.text = loader.text.saturating_sub(css.len() as u64);
+                }
+                self.add(css, base.as_ref());
             }
             if tag == Some("link") && !in_svg && names_sheet(doc, id, self.media)
-                && let (Some(href), Some(base)) = (doc.get_attribute(id, "href"), base)
+                && let Some(href) = doc.get_attribute(id, "href")
             {
-                self.add_file(href, base);
-            }
-            // What is in a template is no part of the page.
-            if tag != Some("template") {
-                let holds_svg = match tag {
-                    Some("svg") => true,
-                    Some("desc" | "foreignobject" | "title") => false,
-                    _ => in_svg,
-                };
-                stack.extend(children.into_iter().rev().map(|c| (c, holds_svg)));
+                self.add_linked(href, base.as_ref());
             }
         }
     }
 
-    /// `folder` is where the paths in `css` start from.
-    fn add(&mut self, css: String, folder: Option<&Path>) {
+    /// The addresses in `css` start from `base`.
+    fn add(&mut self, css: String, base: Option<&Url>) {
         let sheet = parse_stylesheet_for(&css, self.media);
         // It is not needed while the others are read.
         drop(css);
-        if let Some(folder) = folder {
-            for address in &sheet.imports {
-                self.add_file(address, folder);
-            }
+        for address in &sheet.imports {
+            self.add_linked(address, base);
         }
         self.done.push(sheet);
     }
 
-    /// The file that `address` names in a page or a sheet of the folder `base`. One that imports itself is not read again.
+    /// The sheet that `address` names. One that imports itself is not loaded again.
     // shortcut: all files are read as UTF-8, and a byte order mark is a part of the text; upgrade when other encodings are read.
-    fn add_file(&mut self, address: &str, base: &Path) {
-        // The name as it is written, with its escapes, tells the type of a file.
-        if self.open.len() > MAX_IMPORT_DEPTH || !url_path(address).to_ascii_lowercase().ends_with(".css") {
+    fn add_linked(&mut self, address: &str, base: Option<&Url>) {
+        let Some(loader) = &mut self.loader else { return };
+        if self.open.len() > MAX_IMPORT_DEPTH {
             return;
         }
-        let Some(path) = resolve(address, base) else { return };
-        // Not `contains`, which compares name by name: in deep folders that took minutes for a sheet of addresses.
-        if self.open.iter().any(|open| open.as_os_str() == path.as_os_str()) {
-            return;
-        }
-        let Some(data) = read(&path, self.left, &mut self.left) else { return };
-        let css = String::from_utf8_lossy(&data).into_owned();
-        drop(data);
-        let folder = path.parent().map(Path::to_path_buf);
-        self.open.push(path);
-        self.add(css, folder.as_deref());
+        let Some(url) = Url::parse(address, base).filter(|url| !self.open.contains(url)) else { return };
+        let Ok(sheet) = loader.get(&url, Kind::Sheet) else { return };
+        let css = String::from_utf8_lossy(&sheet.bytes).into_owned();
+        drop(sheet.bytes);
+        self.open.push(url);
+        // The only address that is relative to a `data:` is its own, and it can be long.
+        self.add(css, Some(&sheet.url).filter(|url| !matches!(url, Url::Data(_))));
         self.open.pop();
     }
 }
@@ -118,9 +103,11 @@ fn names_sheet(doc: &Document, link: NodeId, media: &Media) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::MAX_PAGE_SHEETS;
     use crate::{FontPaths, load_fonts, render};
     use starfish_css::SelectorPart;
     use starfish_font::DEFAULT_REGULAR_PATH;
+    use std::path::{Path, PathBuf};
 
     /// A folder of its own for the test `name`, with `r.css`, which makes the page red.
     fn folder(name: &str) -> PathBuf {
@@ -133,12 +120,15 @@ mod tests {
     const RED: &str = "body{background:#ff0000}";
     const BLUE: &str = "<style>body{background:#0000ff}</style>";
 
+    fn loader(folder: &Path) -> Loader {
+        Loader::new(Url::from_path(&folder.join("page.html")).unwrap())
+    }
+
     /// The sheets of `html`, and what is left of `left`. The rules are written without spaces, and only with the tag.
-    fn texts_within(html: &str, base: Option<&Path>, left: u64) -> (Vec<String>, u64) {
-        let doc = starfish_html::parse(html);
-        let mut sheets = Sheets { media: &Media::default(), left, open: Vec::new(), done: Vec::new() };
-        sheets.add_all(&doc, base);
-        assert!(sheets.open.is_empty());
+    fn texts_within(html: &str, folder: &Path, left: u64) -> (Vec<String>, u64) {
+        let mut loader = loader(folder);
+        loader.text = left;
+        let sheets = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader));
         let text = |sheet: &Stylesheet| {
             let mut out = String::new();
             for rule in &sheet.rules {
@@ -150,17 +140,17 @@ mod tests {
             }
             out
         };
-        (sheets.done.iter().map(text).collect(), sheets.left)
+        (sheets.iter().map(text).collect(), loader.text)
     }
 
     fn texts(html: &str, folder: &Path) -> Vec<String> {
-        texts_within(html, Some(folder), 1000).0
+        texts_within(html, folder, 1000).0
     }
 
     /// The red, green and blue of the corner of the page.
     fn corner(html: &str, folder: &Path) -> [u8; 3] {
         let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        let [r, g, b, _] = render(html, None, 10.0, Some(folder), &fonts).pixel(0, 0).unwrap();
+        let [r, g, b, _] = render(html, None, 10.0, Some(&mut loader(folder)), &fonts).pixel(0, 0).unwrap();
         [r, g, b]
     }
 
@@ -241,7 +231,7 @@ mod tests {
             "rel=stylesheet href=r.css media=''", "rel=stylesheet href=r.css media='print, (width: 800px)'",
             "rel=stylesheet href=' r.\ncss '", "rel=stylesheet href=%72.css?v=1.txt#x", "rel=stylesheet href=upper.CSS",
             "rel=stylesheet href=.css", "rel=stylesheet href='a b.css'", "rel=stylesheet href=a%20b.css",
-            "rel=stylesheet href='sub\\s.css'", "rel=stylesheet href=q%3F.css",
+            "rel=stylesheet href='sub\\s.css'", "rel=stylesheet href=q%3F.css", "rel=stylesheet href=file:r.css",
         ] {
             assert_eq!(texts(&format!("<link {attributes}>"), &folder), [RED], "{attributes}");
         }
@@ -260,8 +250,7 @@ mod tests {
             // The file is there, but its type is told by the name as it is written.
             "rel=stylesheet href=r.%63ss", "rel=stylesheet href=r%2Ecss",
             "rel=stylesheet href=//localhost/r.css", "rel=stylesheet href=sub%2Fs.css",
-            // Chrome reads this one, but no address with a scheme is read here yet.
-            "rel=stylesheet href=file:r.css",
+            "rel=stylesheet href=http:r.css", "rel=stylesheet href=https://h/r.css",
         ] {
             assert!(texts(&format!("<link {attributes}>"), &folder).is_empty(), "{attributes}");
         }
@@ -288,11 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn without_a_base_no_sheet_is_read() {
-        let folder = folder("no-base");
+    fn without_a_loader_no_sheet_is_read() {
+        let folder = folder("no-loader");
         let absolute = format!("<link rel=stylesheet href='{}/r.css'>", folder.display());
-        assert_eq!(texts_within(&absolute, Some(Path::new("elsewhere")), 1000).0, [RED]);
-        assert_eq!(texts_within(&absolute, None, 1000), (vec![], 1000));
+        assert_eq!(texts(&absolute, Path::new("/elsewhere")), [RED]);
+        assert!(author_sheets(&starfish_html::parse(&absolute), &Media::default(), None).is_empty());
+        let html = "<style>@import 'data:text/css,a{}';</style>";
+        assert_eq!(author_sheets(&starfish_html::parse(html), &Media::default(), None).len(), 1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -313,13 +304,13 @@ mod tests {
             std::fs::write(folder.join(name), text).unwrap();
         }
         let all = ["a.css", "b.css", "c.css"].map(|name| format!("<link rel=stylesheet href={name}>")).join("");
-        assert_eq!(texts_within(&all, Some(&folder), 13), (vec!["a{}".into(), "b{}".into(), "c{}".into()], 0));
+        assert_eq!(texts_within(&all, &folder, 13), (vec!["a{}".into(), "b{}".into(), "c{}".into()], 0));
         // The second does not fit, which takes nothing from the third.
-        assert_eq!(texts_within(&all, Some(&folder), 9), (vec!["a{}".into(), "c{}".into()], 1));
-        assert_eq!(texts_within(&all, Some(&folder), 2), (vec![], 2));
+        assert_eq!(texts_within(&all, &folder, 9), (vec!["a{}".into(), "c{}".into()], 1));
+        assert_eq!(texts_within(&all, &folder, 2), (vec![], 2));
         // `<style>` counts, but it is always there. One that is not for this medium does not count.
         let html = format!("<style media=print>i{{}}      </style><style>i{{}}   </style>{all}<style>j{{}}     </style>");
-        assert_eq!(texts_within(&html, Some(&folder), 9), (vec!["i{}".into(), "c{}".into(), "j{}".into()], 0));
+        assert_eq!(texts_within(&html, &folder, 9), (vec!["i{}".into(), "c{}".into(), "j{}".into()], 0));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -330,7 +321,7 @@ mod tests {
             let file = std::fs::File::create(folder.join("large.css")).unwrap();
             file.set_len(MAX_PAGE_SHEETS + more).unwrap();
             let doc = starfish_html::parse("<link rel=stylesheet href=large.css>");
-            assert_eq!(author_sheets(&doc, &Media::default(), Some(&folder)).len(), count);
+            assert_eq!(author_sheets(&doc, &Media::default(), Some(&mut loader(&folder))).len(), count);
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -355,7 +346,6 @@ mod tests {
         // Not from there: those of a `<style>` start from the folder of the page, and come after the sheets before it.
         let html = "<style>i{}</style><style>@import 'sub/main.css';j{}</style>";
         assert_eq!(texts(html, &folder), ["i{}", "a{color:red}", "b{color:red}", "p{color:red}", "j{}"]);
-        assert_eq!(texts_within(html, None, 1000).0, ["i{}", "j{}"]);
         assert_eq!(corner("<style>@import 'r.css';</style>", &folder), [255, 0, 0]);
         assert_eq!(corner("<style>@import 'r.css';body{background:#0000ff}</style>", &folder), [0, 0, 255]);
         std::fs::remove_dir_all(folder).unwrap();
@@ -400,17 +390,47 @@ mod tests {
     #[test]
     fn a_cycle_ends_however_its_paths_are_written() {
         let folder = folder("spelling");
-        for address in ["./x.css", ".//x.css", "sub/../x.css", "sub/..//./x.css", "sub/./../x.css", "%78.css", ".\\\\x.css"] {
+        let count = |address: &str, link: &str| {
             std::fs::write(folder.join("x.css"), format!("@import '{address}';p{{}}")).unwrap();
-            for link in ["x.css", ".//x.css"] {
-                assert_eq!(texts(&format!("<link rel=stylesheet href='{link}'>"), &folder), ["p{}"], "{address} {link}");
-            }
-            // The folder of the page is as the command line has it. A path from it can have a second spelling, but no third.
-            for end in ["/", "//", "/.", "/./", "/sub/.."] {
-                let base = PathBuf::from(format!("{}{end}", folder.display()));
-                let sheets = texts("<link rel=stylesheet href=x.css>", &base);
-                assert!(matches!(sheets.len(), 1 | 2) && sheets.iter().all(|s| s == "p{}"), "{address} {end} {sheets:?}");
-            }
+            let sheets = texts(&format!("<link rel=stylesheet href='{link}'>"), &folder);
+            assert!(sheets.iter().all(|s| s == "p{}"), "{sheets:?}");
+            sheets.len()
+        };
+        for address in ["./x.css", "sub/../x.css", "sub/..//./../x.css", "sub/./../x.css", ".\\\\x.css", "file:x.css", "x.css?1#x"] {
+            assert_eq!(count(address, "x.css"), 1, "{address}");
+        }
+        // It was one when paths were compared. As in Chrome, these are other addresses of the same file.
+        assert_eq!(count("%78.css", "x.css"), 2);
+        // Each has one more `/` than the last.
+        assert_eq!(count(".//x.css", "x.css"), 1 + MAX_IMPORT_DEPTH);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Each as in Chrome.
+    #[test]
+    fn sheets_from_data_and_file_urls() {
+        let folder = folder("urls");
+        let at = folder.display();
+        for (address, expected) in [
+            ("data:text/css,a{}", vec!["a{}"]),
+            ("DATA: Text/CSS ;charset=utf-8;base64,YXt9", vec!["a{}"]),
+            ("data:text/css,a{b:%23c}#d{}", vec!["a{b:#c}"]),
+            ("data:text/plain,a{}", vec![]),
+            ("data:,a{}", vec![]),
+            ("data:text/css+x,a{}", vec![]),
+            ("data:text/css", vec![]),
+            ("data:text/css;base64,YXt9=", vec![]),
+            (&format!("file://{at}/r.css"), vec![RED]),
+            (&format!("file://localhost{at}/r.css"), vec![RED]),
+            (&format!("file://host{at}/r.css"), vec![]),
+            // Nothing but a whole address can be loaded from one of them.
+            ("data:text/css,@import 'r.css';a{}", vec!["a{}"]),
+            (&format!("data:text/css,@import '{at}/r.css';a{{}}"), vec!["a{}"]),
+            ("data:text/css,@import '%23x';a{}", vec!["a{}"]),
+            (&format!("data:text/css,@import 'file://{at}/r.css';a{{}}"), vec![RED, "a{}"]),
+            ("data:text/css,@import 'data:text/css,b%257B%257D';a{}", vec!["b{}", "a{}"]),
+        ] {
+            assert_eq!(texts(&format!("<link rel=stylesheet href=\"{address}\">"), &folder), expected, "{address}");
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -426,7 +446,7 @@ mod tests {
         let files = [("big.css", "a{}    "), ("small.css", "b{}"), ("main.css", "@import 'big.css';@import 'small.css';@import 'small.css';")];
         assert_eq!(linked(&folder, "main.css", &files).len(), 4);
         let main = files[2].1.len() as u64;
-        let within = |left: u64| texts_within("<link rel=stylesheet href=main.css><link rel=stylesheet href=small.css>", Some(&folder), left);
+        let within = |left: u64| texts_within("<link rel=stylesheet href=main.css><link rel=stylesheet href=small.css>", &folder, left);
         // The one that does not fit takes nothing from the next.
         assert_eq!(within(main + 6), (vec!["b{}".into(), "b{}".into(), "".into()], 0));
         assert_eq!(within(main - 1), (vec!["b{}".into()], main - 4));
@@ -452,7 +472,7 @@ mod tests {
             html += &format!("<link rel=stylesheet href={name}.css>");
         }
         html += "<link rel=stylesheet href=r.css>";
-        assert_eq!(texts_within(&html, Some(&folder), 1000), (vec![RED.to_string()], 1000 - RED.len() as u64));
+        assert_eq!(texts_within(&html, &folder, 1000), (vec![RED.to_string()], 1000 - RED.len() as u64));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

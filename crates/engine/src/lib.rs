@@ -4,9 +4,8 @@
 mod dump;
 mod files;
 mod images;
+mod loader;
 mod sheets;
-
-use std::path::Path;
 
 use starfish_css::{Media, parse_stylesheet_for};
 use starfish_dom::Document;
@@ -16,10 +15,11 @@ use starfish_paint::{FontMeasurer, paint};
 use starfish_style::StyledTree;
 
 pub use dump::{DumpStage, dump};
-pub use images::{MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, MAX_PAGE_FILES, MAX_PAGE_PIXELS, load_images};
-pub use sheets::MAX_PAGE_SHEETS;
+pub use images::{MAX_IMAGE_PIXELS, MAX_PAGE_PIXELS, load_images};
+pub use loader::{Loader, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_SHEETS, load_page};
 pub use starfish_font::FontDb;
 pub use starfish_raster::Pixmap;
+pub use starfish_url::Url;
 
 /// Upper bound on each side of the image, since the page decides its height.
 /// 20,000² pixels take 1.6 GB, and 7.8 GB while they become a PNG. Without that memory the process aborts.
@@ -89,11 +89,11 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
 }
 
 /// Renders a page. `css` is one more author sheet, after those of the document. What it imports is not read. Infallible.
-/// `base` is the folder that the paths of images and linked sheets start from. Without it none is read.
+/// `loader` is for the images and sheets that the page names. Without it none is loaded.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled) = style_page(html, css, viewport_width, base);
-    let images = load_images(&doc, base);
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, mut loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
+    let (doc, styled) = style_page(html, css, viewport_width, loader.as_deref_mut());
+    let images = load_images(&doc, loader);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, &images, width, height)
@@ -105,11 +105,11 @@ pub fn encode_png(pixmap: &Pixmap) -> Vec<u8> {
         .expect("a pixmap is never empty and has 4 bytes for each pixel")
 }
 
-fn style_page(html: &str, css: Option<&str>, viewport_width: f32, base: Option<&Path>) -> (Document, StyledTree) {
+fn style_page(html: &str, css: Option<&str>, viewport_width: f32, loader: Option<&mut Loader>) -> (Document, StyledTree) {
     let mut doc = starfish_html::parse(html);
     let Viewport { width, height } = Viewport::from_width(viewport_width);
     let media = Media { width, height };
-    let mut sheets = sheets::author_sheets(&doc, &media, base);
+    let mut sheets = sheets::author_sheets(&doc, &media, loader);
     sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
     let styled = starfish_style::style_page(&mut doc, &sheets, &media);
     (doc, styled)

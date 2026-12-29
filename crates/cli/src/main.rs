@@ -3,10 +3,9 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
 use std::process::ExitCode;
 
-use starfish_engine::{DumpStage, FontPaths, MAX_DIMENSION, dump, encode_png, load_fonts, render};
+use starfish_engine::{DumpStage, FontPaths, MAX_DIMENSION, dump, encode_png, load_fonts, load_page, render};
 use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_MONO_BOLD_PATH, DEFAULT_MONO_PATH, DEFAULT_REGULAR_PATH};
 
 fn main() -> ExitCode {
@@ -80,7 +79,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         return Err(format!("missing -o <out.png>\n{USAGE}"));
     }
 
-    let html = std::fs::read_to_string(&input).map_err(|e| format!("reading {input}: {e}"))?;
+    let (html, mut loader) = load_page(&input)?;
     if let Some(path) = &font_bold {
         // `load_fonts` does without a bold face, which is wrong for one that was asked for.
         std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?;
@@ -93,12 +92,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
         fallback: font_fallback.as_deref(),
     })?;
 
-    let base = Path::new(&input).parent();
     if let Some(stage) = stage {
-        return print(&dump(stage, &html, None, width as f32, base, &fonts));
+        return print(&dump(stage, &html, None, width as f32, Some(&mut loader), &fonts));
     }
     let output = output.unwrap_or_default();
-    let pixmap = render(&html, None, width as f32, base, &fonts);
+    let pixmap = render(&html, None, width as f32, Some(&mut loader), &fonts);
     std::fs::write(&output, encode_png(&pixmap)).map_err(|e| format!("writing {output}: {e}"))?;
     print(&format!("wrote {output} ({}x{})\n", pixmap.width(), pixmap.height()))
 }
