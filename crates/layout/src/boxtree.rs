@@ -211,6 +211,9 @@ pub(crate) struct Memo {
     pub passes_height: bool,
     /// The marker of the list item it is a child of is on its first line.
     pub has_marker: bool,
+    /// A list item with blocks and no line in them: its first child is a box with the marker,
+    /// which is out of the flow.
+    pub hangs_marker: bool,
     /// An anonymous block that is not the first one of its container, so its first line has no
     /// `text-indent`.
     pub after_block: bool,
@@ -774,7 +777,7 @@ fn integer(doc: &Document, id: NodeId, name: &str) -> Option<i32> {
 
 /// Put the marker of the list item `li` where its first line is going to be: before its children
 /// when none is a block, else into the first block with a line, as long as that is a plain one. If
-/// none has a line, the first block gets one.
+/// none has a line, it `hangs_marker`.
 // shortcut: a first block that is not (flex, or a list item) gets no marker; hang it beside that
 // box when pages need it.
 fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: BoxId, number: i32) {
@@ -792,13 +795,19 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         let b = tree.get(*c);
         b.level == Level::Block && matches!(doc.tag_name(b.style.node()), Some("ul" | "ol"))
     });
-    if doc.mode == Mode::Quirks && starts_with_list {
-        // It has a line of its own.
+    let is_blank_block = |c: &BoxId| tree.get(*c).level != Level::Block || is_blank(tree, *c, styled);
+    let mut blocks = tree.get(li).children.iter();
+    let has_block = blocks.clone().any(|c| tree.get(*c).level == Level::Block);
+    let hangs = has_block && blocks.all(is_blank_block);
+    let has_own_line = doc.mode == Mode::Quirks && starts_with_list;
+    if has_own_line || hangs {
         let mut line = vec![tree.push(marker)];
         let mut children = Vec::new();
         flush_run(tree, &mut line, &mut children, style.node());
         children.append(&mut tree.get_mut(li).children);
         tree.get_mut(li).children = children;
+        tree.memo.resize(tree.len(), Memo::default());
+        tree.memo[li.index()].hangs_marker = !has_own_line;
         return;
     }
     let mut at = li;
@@ -811,8 +820,7 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
             break;
         }
         let mut blocks = children.iter().filter(|c| is_block(c));
-        let with_line = blocks.clone().find(|c| !is_blank(tree, **c, styled));
-        let Some(first) = with_line.or(blocks.next()) else {
+        let Some(first) = blocks.find(|c| !is_blank(tree, **c, styled)) else {
             return;
         };
         let b = tree.get(*first);
@@ -1387,7 +1395,7 @@ mod tests {
                 "b{padding:1px}",
                 "B(B(A('•'i' ')B('a')))",
             ),
-            // Not in an empty one before it, unless there is no other.
+            // Not in an empty one before it, and beside them if all are.
             ("<li><div></div>a", "", "B(B(BA('•''a')))"),
             ("<li><p></p><p>a", "", "B(B(BB('•''a')))"),
             (
@@ -1400,7 +1408,7 @@ mod tests {
                 "",
                 "B(B(BB(F('b'))A('•''a')))",
             ),
-            ("<li><p></p><p></p>", "", "B(B(B('•')B))"),
+            ("<li><p></p><p></p>", "", "B(B(A('•')BB))"),
             ("<li><p>a", "p{display:flex}", "B(B(B(A('a'))))"),
             ("<li><ul><li>a", "", "B(B(B(B('•''a'))))"),
         ] {
