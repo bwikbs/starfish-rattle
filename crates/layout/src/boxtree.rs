@@ -14,6 +14,7 @@ use starfish_style::{
 use crate::block::{MeasureKey, Measured};
 use crate::dimensions::{Dimensions, EdgeSizes, Rect};
 use crate::intrinsic::ContentWidths;
+use crate::replaced::is_replaced;
 use crate::sizes::edges;
 use crate::text::{collapse, is_letter, makes_a_line, transform};
 
@@ -48,8 +49,8 @@ pub enum BoxKind {
     InlineBlock,
     /// The marker of a list item. `text` is one of `"•"`, `"◦"`, `"▪"`, or a number: `"1."`.
     Marker,
-    /// An `<img>` with a `src`. No children. Its natural size is that of `style.node()` in
-    /// `ImageSizes`.
+    /// An `<img>` with a `src`, or an element for embedded content, such as `<iframe>`, which is only
+    /// the room for it. No children.
     Image,
 }
 
@@ -206,10 +207,14 @@ pub(crate) struct Memo {
     pub reads_height: bool,
     /// Whether percentages of a height in it are of the next box around it: in quirks mode, where it has
     /// no height of its own. Not for a block in a cell (as in Chrome). An anonymous block has that of the
-    /// block it is in.
+    /// block it is in. For embedded content: whether it is in such a box, whose height does not count
+    /// for `min-height` and `max-height` then.
     pub passes_height: bool,
     /// The marker of the list item it is a child of is on its first line.
     pub has_marker: bool,
+    /// A list item with blocks and no line in them: its first child is a box with the marker,
+    /// which is out of the flow.
+    pub hangs_marker: bool,
     /// An anonymous block that is not the first one of its container, so its first line has no
     /// `text-indent`.
     pub after_block: bool,
@@ -463,8 +468,10 @@ fn box_type(
         Display::TableCell => Some(TablePart::Cell),
         _ => None,
     };
-    let kind = if doc.tag_name(id) == Some("img") {
+    if doc.tag_name(id) == Some("img") {
         doc.get_attribute(id, "src")?;
+    }
+    let kind = if is_replaced(doc, id) {
         return Some((BoxKind::Image, level, None));
     } else if level != Level::Inline {
         BoxKind::BlockContainer
@@ -771,7 +778,7 @@ fn integer(doc: &Document, id: NodeId, name: &str) -> Option<i32> {
 
 /// Put the marker of the list item `li` where its first line is going to be: before its children
 /// when none is a block, else into the first block with a line, as long as that is a plain one. If
-/// none has a line, the first block gets one.
+/// none has a line, it `hangs_marker`.
 // shortcut: a first block that is not (flex, or a list item) gets no marker; hang it beside that
 // box when pages need it.
 fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: BoxId, number: i32) {
@@ -789,13 +796,30 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         let b = tree.get(*c);
         b.level == Level::Block && matches!(doc.tag_name(b.style.node()), Some("ul" | "ol"))
     });
-    if doc.mode == Mode::Quirks && starts_with_list {
-        // It has a line of its own.
+    let is_line = |c: &BoxId| {
+        let b = tree.get(*c);
+        b.level != Level::Block || b.kind == BoxKind::AnonymousBlock
+    };
+    let mut children = tree.get(li).children.iter();
+    let first = children.find(|c| !is_line(c) || !is_blank(tree, **c, styled));
+    let starts_with_block = first.is_some_and(|c| !is_line(c));
+    let is_blank_block = |c: &BoxId| tree.get(*c).level != Level::Block || is_blank(tree, *c, styled);
+    let mut blocks = tree.get(li).children.iter();
+    let has_block = blocks.clone().any(|c| tree.get(*c).level == Level::Block);
+    let hangs = has_block && blocks.all(is_blank_block);
+    // Outside of a list, too, but only before a block.
+    // shortcut: Chrome has this marker inside the item, and here it hangs left of it; move it when
+    // pages need it.
+    let has_own_line = doc.mode == Mode::Quirks
+        && (starts_with_list || starts_with_block && !is_in_list(doc, style.node()));
+    if has_own_line || hangs {
         let mut line = vec![tree.push(marker)];
         let mut children = Vec::new();
         flush_run(tree, &mut line, &mut children, style.node());
         children.append(&mut tree.get_mut(li).children);
         tree.get_mut(li).children = children;
+        tree.memo.resize(tree.len(), Memo::default());
+        tree.memo[li.index()].hangs_marker = !has_own_line;
         return;
     }
     let mut at = li;
@@ -808,8 +832,7 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
             break;
         }
         let mut blocks = children.iter().filter(|c| is_block(c));
-        let with_line = blocks.clone().find(|c| !is_blank(tree, **c, styled));
-        let Some(first) = with_line.or(blocks.next()) else {
+        let Some(first) = blocks.find(|c| !is_blank(tree, **c, styled)) else {
             return;
         };
         let b = tree.get(*first);
@@ -834,6 +857,17 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         tree.memo.resize(tree.len(), Memo::default());
         tree.memo[child.index()].has_marker = true;
     }
+}
+
+fn is_in_list(doc: &Document, li: NodeId) -> bool {
+    let mut around = doc.parent(li);
+    while let Some(node) = around {
+        if matches!(doc.tag_name(node), Some("ul" | "ol" | "menu" | "dir")) {
+            return true;
+        }
+        around = doc.parent(node);
+    }
+    false
 }
 
 /// A box with no line in it: of nothing but whitespace, empty inline boxes and blocks, and boxes
@@ -880,7 +914,7 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
         .copied()
         .filter(|_| gives);
     // From the innermost ones outwards.
-    for id in ids.into_iter().rev() {
+    for id in ids.iter().rev().copied() {
         let stretches = is_flex(&tree, id, styled);
         let is_block = |c: &&BoxId| tree.get(**c).level == Level::Block;
         let blocks: Vec<BoxId> = tree
@@ -935,6 +969,22 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
             }
         });
         tree.memo[id.index()].reads_height = reads;
+    }
+    if doc.mode == Mode::Quirks {
+        for id in ids {
+            let passes = tree.memo[id.index()].passes_height && !fills_height(&tree, id, doc);
+            for c in tree.get(id).children.clone() {
+                let b = tree.get(c);
+                // shortcut: in Chrome an <img> that is not broken is as these; have it here when pages
+                // need it.
+                let is_embedded = b.kind == BoxKind::Image
+                    && b.level != Level::Positioned
+                    && doc.tag_name(b.style.node()) != Some("img");
+                if is_embedded || b.kind == BoxKind::InlineBox {
+                    tree.memo[c.index()].passes_height = passes;
+                }
+            }
+        }
     }
     tree
 }
@@ -1384,7 +1434,7 @@ mod tests {
                 "b{padding:1px}",
                 "B(B(A('•'i' ')B('a')))",
             ),
-            // Not in an empty one before it, unless there is no other.
+            // Not in an empty one before it, and beside them if all are.
             ("<li><div></div>a", "", "B(B(BA('•''a')))"),
             ("<li><p></p><p>a", "", "B(B(BB('•''a')))"),
             (
@@ -1397,7 +1447,7 @@ mod tests {
                 "",
                 "B(B(BB(F('b'))A('•''a')))",
             ),
-            ("<li><p></p><p></p>", "", "B(B(B('•')B))"),
+            ("<li><p></p><p></p>", "", "B(B(A('•')BB))"),
             ("<li><p>a", "p{display:flex}", "B(B(B(A('a'))))"),
             ("<li><ul><li>a", "", "B(B(B(B('•''a'))))"),
         ] {

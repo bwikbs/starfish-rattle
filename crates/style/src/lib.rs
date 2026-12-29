@@ -25,6 +25,7 @@ pub use computed::{
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
+pub use hints::integer;
 pub use matching::matches;
 pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
@@ -115,6 +116,7 @@ fn cascade_tree(
     let initial = ComputedStyle::initial();
     let mut root_font_size = initial.font_size;
     let mut body_color = initial.color;
+    let mut link_color = None;
 
     let (mut families, mut vars) = (FontFamilies::new(), VarCache::default());
     let rules = place_rules(&sheets);
@@ -168,10 +170,18 @@ fn cascade_tree(
                     let hits = hits.unwrap_or_default();
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
                     let mut own = hints::own_declarations(&subject);
-                    if quirks && subject.tag == "table" {
-                        let Rgba { r, g, b, a } = body_color;
-                        let declarations = parse_declarations(&format!("color: #{r:02x}{g:02x}{b:02x}{a:02x}"));
-                        let specificity = Specificity { a: 0, b: 0, c: 0 };
+                    let of_body = match subject.tag {
+                        "table" if quirks => {
+                            let Rgba { r, g, b, a } = body_color;
+                            Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+                        }
+                        "a" if doc.get_attribute(node, "href").is_some() => link_color.clone(),
+                        _ => None,
+                    };
+                    if let Some(color) = of_body {
+                        let declarations = parse_declarations(&format!("color: {color}"));
+                        // Above the rules of the UA sheet.
+                        let specificity = Specificity { a: 1, b: 0, c: 0 };
                         own.push(OwnDecls { origin: Origin::UserAgent, specificity, declarations });
                     }
                     let matched = matcher.matched_rules(&hits, None);
@@ -215,6 +225,8 @@ fn cascade_tree(
             }
             if subject_tag == "body" {
                 body_color = style.color;
+                // `vlink` and `alink` are for links that were visited or are clicked on, and there are none.
+                link_color = doc.get_attribute(node, "link").and_then(hints::legacy_color);
             }
             let hidden = style.display == Display::None || path.last().is_some_and(|open| open.hidden);
             let open = Open { node, subject, before, after, hidden };

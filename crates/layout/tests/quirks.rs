@@ -67,6 +67,8 @@ const PAGES: &str = r##"
 10 21 | 10 53 | 10 53 | <table><tr><td id=a><p>x</table>
 10 42.266 | 10 63.531 | 10 63.531 | <table><tr><td id=a><h4>x</h4></table>
 10 37 | 10 53 | 10 53 | <table><tr><td id=a><p style=margin-bottom:1em>x</table>
+10 39 | 10 39 | 10 39 | <table><tr><td id=a><p style=margin-block:9px>x</table>
+10 30 | 10 46 | 10 46 | <table><tr><td id=a><p style=margin-block-start:9px>x</table>
 10 25 | 10 53 | 10 53 | <table><tr><td id=a><p>x</p><div style=margin-top:4px></div></table>
 10 17 | 10 49 | 10 49 | <table><tr><td id=a><p>x</p><div style=margin-top:-4px></div></table>
 8 51 | 8 51 | 8 51 | <div id=a style=overflow:hidden><p>x</div>

@@ -142,7 +142,8 @@ fn leading_at<M: TextMeasurer>(
     let inside = Given::in_block(tree, id, size.height_inside, cx.styled);
     let inner = (d.content, inside);
     let (left, right) = (d.content.x, d.content.x + d.content.width);
-    for i in 0..tree.get(id).children.len() {
+    let hangs_marker = tree.memo[id.index()].hangs_marker;
+    for i in usize::from(hangs_marker)..tree.get(id).children.len() {
         let c = tree.get(id).children[i];
         match tree.get(c).level {
             Level::Inline if takes_a_line(tree, c, inner.0.width, cx) => return lead,
@@ -189,7 +190,7 @@ fn leading_at<M: TextMeasurer>(
         }
     }
     let height = size.heights.clamp(d.content.height);
-    if height == 0.0 && d.border.bottom == 0.0 && d.padding.bottom == 0.0 {
+    if height == 0.0 && d.border.bottom == 0.0 && d.padding.bottom == 0.0 && !hangs_marker {
         // As in Chrome, the bottom margin of an empty box is quirky if the top one is.
         let bottom = Strut::of(d.margin.bottom, size.quirky_margins != [false; 2]);
         lead.all = lead.top.join(bottom);

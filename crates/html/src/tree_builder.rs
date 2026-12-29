@@ -720,7 +720,7 @@ impl TreeBuilder {
     fn in_raw_text(&self) -> bool {
         let raw = matches!(
             self.doc.tag_name(self.current()),
-            Some("noembed" | "noframes" | "script" | "style" | "textarea" | "title")
+            Some("iframe" | "noembed" | "noframes" | "script" | "style" | "textarea" | "title")
         );
         // In SVG none of them does.
         raw && !self.in_svg(&self.open[..self.open.len() - 1])

@@ -27,7 +27,7 @@ pub enum Token {
     Eof,
 }
 
-/// What the text after a start tag is. `RawText` (script/style/noembed/noframes) is literal;
+/// What the text after a start tag is. `RawText` (script/style/iframe/noembed/noframes) is literal;
 /// `RcData` (textarea/title) also decodes character references. In both, `<`
 /// is text except in the matching end tag.
 #[derive(PartialEq, Eq)]
@@ -309,7 +309,7 @@ impl<'a> Tokenizer<'a> {
             // By name and also for `<script/>`, but in SVG all elements are alike.
             if !self.in_svg {
                 match name.as_str() {
-                    "noembed" | "noframes" | "script" | "style" => {
+                    "iframe" | "noembed" | "noframes" | "script" | "style" => {
                         self.mode = TokenizerMode::RawText;
                         self.mode_end_tag = name.clone();
                     }
@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn rawtext_of_elements_that_are_never_shown() {
-        for name in ["noembed", "noframes"] {
+        for name in ["iframe", "noembed", "noframes"] {
             let toks = tokens(&format!("<{name}><!-- <title><p></{name}><b>"));
             assert_eq!(rawtext_body(&toks), "<!-- <title><p>");
             assert!(

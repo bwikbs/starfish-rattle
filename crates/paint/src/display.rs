@@ -90,7 +90,12 @@ pub fn build_display_list(
         }
         Step::Picture(id) => {
             let b = tree.get(id);
-            if let Some(style) = own_style(b, styled).filter(|s| s.visible) {
+            // Of other elements only the box is painted.
+            // shortcut: Chrome also has a gray page for an <iframe> without a connection, and the controls of a
+            // <video>; draw them when pages need it.
+            if let Some(style) = own_style(b, styled).filter(|s| s.visible)
+                && doc.tag_name(b.style.node()) == Some("img")
+            {
                 emit_image(b, style, images, &mut out);
             }
         }
@@ -429,8 +434,9 @@ mod tests {
 
     #[test]
     fn images_whole_and_broken() {
-        let html = "<img src=a width=20 height=10><img src=b width=20 height=10><img src=b width=0 height=10>";
-        let css = "body{margin:0} img{display:block;padding:1px;background:#ff0000}";
+        let html = "<img src=a width=20 height=10><img src=b width=20 height=10><img src=b width=0 height=10>\
+                    <video width=20 height=10>";
+        let css = "body{margin:0} img,video{display:block;padding:1px;background:#ff0000}";
         let fonts = fonts();
         let (doc, styled, tree) = page(html, css, 800.0, &fonts);
         let first = (0..doc.len()).map(NodeId::from_index).find(|n| doc.tag_name(*n) == Some("img")).unwrap();
@@ -444,6 +450,8 @@ mod tests {
             fill(0.0, 0.0, 22.0, 12.0, RED),
             fill(0.0, 12.0, 22.0, 12.0, RED),
             fill(0.0, 24.0, 2.0, 12.0, RED),
+            // Of a video there is only the box.
+            fill(0.0, 36.0, 22.0, 12.0, RED),
             PaintCmd::Image { dest: rect(1.0, 1.0, 20.0, 10.0), corners: Corners::default(), image },
             fill(1.0, 13.0, 20.0, 1.0, gray),
             fill(1.0, 22.0, 20.0, 1.0, gray),

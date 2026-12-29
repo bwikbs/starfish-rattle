@@ -6,10 +6,10 @@ use super::align::Inlines;
 use super::run::{Piece, Run, What, Word};
 use super::{Pen, tab_width, text_indent};
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox, Level, TablePart, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::replaced::replaced_size;
+use crate::replaced::{drop_percent_limits, natural, replaced_size};
 use crate::sizes::{cut_up, height_limits, width_limits};
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
@@ -180,7 +180,7 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
 ) -> (f32, f32) {
     let b = tree.get(id);
     if b.kind == BoxKind::Image {
-        return image_widths(b, cb_height, height, cx);
+        return image_widths(tree, id, cb_height, height, cx);
     }
     let (mut limits, outside, height) = {
         let style = style_of(cx.styled, b.style);
@@ -211,20 +211,25 @@ pub(crate) fn outer_widths<M: TextMeasurer>(
     (limits.clamp(min) + outside, limits.clamp(max) + outside)
 }
 
-/// `outer_widths` of the image `b`.
+/// `outer_widths` of the image `id`.
 // Apart from that, which nests: a style takes a lot of stack.
 fn image_widths<M: TextMeasurer>(
-    b: &LayoutBox,
+    tree: &BoxTree,
+    id: BoxId,
     cb_height: Option<f32>,
     height: Option<f32>,
     cx: &Cx<M>,
 ) -> (f32, f32) {
-    let style = style_of(cx.styled, b.style);
+    let b = tree.get(id);
+    let mut style = style_of(cx.styled, b.style);
+    if tree.memo[id.index()].passes_height {
+        drop_percent_limits(style.to_mut());
+    }
     let d = b.edges(&style, 0.0);
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
     let outside = d.margin.left + pb + d.margin.right;
-    let natural = cx.images.get(b.style.node());
+    let natural = natural(b.style.node(), cx);
     let (width, _) = match height {
         Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
         None => replaced_size(&style, natural, None, cb_height),

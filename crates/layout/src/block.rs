@@ -17,7 +17,7 @@ use crate::inline::{layout_inline, marker_extent};
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
-use crate::replaced::replaced_size;
+use crate::replaced::{drop_percent_limits, natural, replaced_size};
 use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
 use crate::table::layout_table;
 
@@ -183,6 +183,7 @@ pub(crate) fn layout_block<M: TextMeasurer>(
     };
     tree.get_mut(id).dimensions.content.height = height;
     fill_height(tree, id, &given, &limits, &below, cx.doc);
+    hang_marker(tree, id, pass, cx);
     center_control(tree, id, pass, &mut content, cx);
     let top = d.border.top + d.padding.top;
     let from_border = |b: Option<f32>| b.map(|b| top + b);
@@ -213,6 +214,36 @@ fn fill_height(
     if let Some(around) = given.cb_height {
         let height = limits.clamp(around - above - below.sum() - pb_v);
         d.content.height = d.content.height.max(height);
+    }
+}
+
+/// Put the marker of a list item without a line at its top edge. The item gets room for it,
+/// whatever its `height`, but not if all blocks in it are in inline boxes (as in Chrome).
+// shortcut: in Chrome such a block, if it has a height, is moved down to the baseline of the
+// marker; do so when pages need it.
+#[inline(never)]
+fn hang_marker<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, pass: Pass, cx: &Cx<M>) {
+    if !tree.memo[id.index()].hangs_marker {
+        return;
+    }
+    let (marker, li) = (tree.get(id).children[0], tree.get(id).style.node());
+    let mut cb = tree.get(id).dimensions;
+    let border = cb.border_box();
+    let edges = border.height - cb.content.height;
+    (cb.content.y, cb.content.height) = (border.y, 0.0);
+    let given = Given {
+        pass,
+        ..Given::default()
+    };
+    layout_block(tree, marker, cb, given, &mut FloatContext::default(), cx);
+    let room = tree.get(marker).dimensions.content.height - edges;
+    let is_own = |c: &BoxId| {
+        let b = tree.get(*c);
+        b.level == Level::Block && cx.doc.parent(b.style.node()) == Some(li)
+    };
+    if tree.get(id).children[1..].iter().any(is_own) {
+        let height = &mut tree.get_mut(id).dimensions.content.height;
+        *height = height.max(room);
     }
 }
 
@@ -373,8 +404,11 @@ fn style_size<M: TextMeasurer>(
     };
     let mut height = given.height.or(heights.known());
     if b.kind == BoxKind::Image {
-        let natural = cx.images.get(b.style.node());
-        let style = image_style(&style, pb_h, given);
+        let natural = natural(b.style.node(), cx);
+        let mut style = image_style(&style, pb_h, given);
+        if tree.memo[id.index()].passes_height {
+            drop_percent_limits(&mut style);
+        }
         let (w, h) = replaced_size(&style, natural, Some(cb_width), cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));
     }
@@ -508,7 +542,7 @@ fn layout_blocks<M: TextMeasurer>(
     }
     // The last margins meet that of a box with clearance.
     let mut parted = false;
-    for i in 0..tree.get(id).children.len() {
+    for i in usize::from(tree.memo[id.index()].hangs_marker)..tree.get(id).children.len() {
         let child = tree.get(id).children[i];
         if matches!(tree.get(child).level, Level::Float | Level::Positioned) {
             place_out_of_flow(tree, child, d, y + pending.sum(), given, floats, cx);

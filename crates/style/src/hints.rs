@@ -19,7 +19,10 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "body" => &["bgcolor", "text"],
         "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => &["align"],
         "font" => &["color", "size", "face"],
-        "img" => &["width", "height", "border", "hspace", "vspace", "align"],
+        "img" | "object" => &["width", "height", "border", "hspace", "vspace", "align"],
+        "embed" => &["width", "height", "hspace", "vspace", "align"],
+        "iframe" => &["width", "height", "frameborder", "align"],
+        "video" => &["width", "height"],
         "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
@@ -119,6 +122,14 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
             format!("border: 1px solid; border-width: {width}")
         }
         "border" => format!("border: {}px solid", integer(value).unwrap_or(0)),
+        // Only the integer 0, and what is none.
+        "frameborder" => {
+            let size = value.trim_start_matches(is_space);
+            if integer(size.strip_prefix('-').unwrap_or(size)).unwrap_or(0) > 0 {
+                return None;
+            }
+            "border-width: 0".to_string()
+        }
         "cellpadding" => format!("padding: {}px", integer(value).unwrap_or(0)),
         "cellspacing" => format!("border-spacing: {}px", integer(value)?),
         "nowrap" => "white-space: nowrap".to_string(),
@@ -126,8 +137,10 @@ fn hint(tag: &str, name: &str, value: &str) -> Option<String> {
             let word = keyword(trim(value), &["top", "middle", "center", "bottom", "baseline"])?;
             format!("vertical-align: {}", if word == "center" { "middle" } else { word })
         }
-        // shortcut: the other values align the image in its line; add them with `vertical-align`.
-        "align" if tag == "img" => format!("float: {}", keyword(value, &["left", "right"])?),
+        // shortcut: the other values align the box in its line; add them with `vertical-align`.
+        "align" if matches!(tag, "img" | "iframe" | "embed" | "object") => {
+            format!("float: {}", keyword(value, &["left", "right"])?)
+        }
         "align" if tag == "table" => match keyword(trim(value), &["left", "right", "center"])? {
             "center" => "margin-left: auto; margin-right: auto".to_string(),
             side => format!("float: {side}"),
@@ -194,7 +207,7 @@ fn dimension(value: &str) -> Option<String> {
 }
 
 /// HTML, "rules for parsing non-negative integers". `None` also for one that is too large.
-pub(crate) fn integer(value: &str) -> Option<u32> {
+pub fn integer(value: &str) -> Option<u32> {
     let value = value.trim_start_matches(is_space);
     let value = value.strip_prefix('+').unwrap_or(value);
     value[..digits(value)].parse().ok()
@@ -217,7 +230,7 @@ fn font_size(value: &str) -> Option<&'static str> {
 
 /// HTML, "rules for parsing a legacy color value", as `#rrggbb`. What is no color is read as one anyway,
 /// so only an empty value and `transparent` give none.
-fn legacy_color(value: &str) -> Option<String> {
+pub(crate) fn legacy_color(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
     }
