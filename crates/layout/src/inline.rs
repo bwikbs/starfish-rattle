@@ -11,12 +11,11 @@ mod widths;
 
 use std::ops::Range;
 
-use starfish_dom::NodeId;
 use starfish_style::{Clear, ComputedStyle, LineHeight, OverflowWrap, TextAlign};
 
 use crate::Cx;
-use crate::block::{Content, Given, Pass, layout_fitted};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, white_space};
+use crate::block::{Content, Given, Pass, layout_fitted, offset_height};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, is_list_item, style_of, white_space};
 use crate::dimensions::Dimensions;
 use crate::float::{FloatContext, place_float};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
@@ -38,11 +37,11 @@ pub fn used_line_height(style: &ComputedStyle, lm: &LineMetrics) -> f32 {
     }
 }
 
-/// How far the marker of the list item `li` goes above its baseline.
+/// What a text of the list item `li` takes above and below its baseline, and so its marker.
 // Apart from what nests: a style takes a lot of stack.
-pub(crate) fn marker_above<M: TextMeasurer>(tree: &BoxTree, li: BoxId, cx: &Cx<M>) -> f32 {
+pub(crate) fn marker_extent<M: TextMeasurer>(tree: &BoxTree, li: BoxId, cx: &Cx<M>) -> (f32, f32) {
     let style = style_of(cx.styled, tree.get(li).style);
-    extent(&style, &cx.m.line_metrics(&FontQuery::of(&style))).0
+    extent(&style, &cx.m.line_metrics(&FontQuery::of(&style)))
 }
 
 /// Puts words after each other on a line. Each text takes whole 1/64 px, which counts for the width of
@@ -241,13 +240,13 @@ pub(crate) fn layout_inline<M: TextMeasurer>(
     }
     let style = tree.get(container).style;
     let indent = text_indent(tree, container, cb.content.width, cx);
-    let mut breaker = Breaker::new(tree, run, style.node(), cb, cb_height, floats, cx);
+    let mut breaker = Breaker::new(tree, run, container, cb, cb_height, floats, cx);
     breaker.line.pen = Pen::at(indent);
     breaker.split_words();
     breaker.break_lines();
     let content = breaker.content();
     if pass == Pass::Place {
-        let children = breaker.place(style, cb_height);
+        let children = breaker.place(style);
         tree.get_mut(container).children = children;
     }
     content
@@ -304,13 +303,17 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
     fn new(
         tree: &'a mut BoxTree,
         mut run: Run,
-        element: NodeId,
+        container: BoxId,
         cb: Dimensions,
         cb_height: Option<f32>,
         floats: &'a mut FloatContext,
         cx: &'a Cx<'c, M>,
     ) -> Self {
+        let element = tree.get(container).style.node();
+        let cb_height = offset_height(tree, container, cb_height, cx);
         let mut inlines = Inlines::new(element, (cb.content.width, cb_height), cx);
+        inlines.is_item = tree.get(container).kind != BoxKind::AnonymousBlock
+            && is_list_item(cx.doc, cx.styled, element);
         for word in &mut run.words {
             inlines.size(word, cx);
         }
@@ -385,6 +388,14 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         }
         // A marker makes a line, too.
         let has_marker = self.lines.is_empty() && self.run.marker.is_some();
+        if let Some(marker) = self.run.marker
+            && self.lines.is_empty()
+            && self.inlines.is_bare(0)
+        {
+            let (above, below) = marker_extent(self.tree, marker, self.cx);
+            self.inlines.add(0, above, below);
+            self.fit_band();
+        }
         if !self.line.words.is_empty() || self.line.has_edge || has_marker {
             self.line.hang = 0.0;
             self.end_line(Clear::None);
@@ -485,7 +496,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             }
             let height = match known {
                 Some(height) => height,
-                None => self.height_with(&words, next),
+                None => self.height_with(&words, next, space),
             };
             known = Some(height);
             let avail = if height > self.band_height {
@@ -559,7 +570,7 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             self.line.text_end = self.line.pen.end();
             self.line.words.end = i + 1;
         }
-        self.put_words(&words);
+        self.put_words(&words, space);
         self.inlines.keep();
         self.fit_band();
         (next, words.end)
@@ -618,10 +629,11 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             && self.line.pen.end() > self.line.avail + FITS
     }
 
-    /// How high the line is with `words` and the inline boxes among them from the aside `next` on.
-    fn height_with(&mut self, words: &Range<usize>, next: usize) -> f32 {
+    /// How high the line is with `words`, the space before them if `space`, and the inline boxes among
+    /// them from the aside `next` on.
+    fn height_with(&mut self, words: &Range<usize>, next: usize, space: bool) -> f32 {
         let count = self.inlines.count();
-        self.put_words(words);
+        self.put_words(words, space);
         for a in self.run.asides[next..]
             .iter()
             .take_while(|a| a.word < words.end)
@@ -636,13 +648,30 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         above + below
     }
 
-    /// Have `words` count for the height of the line.
-    fn put_words(&mut self, words: &Range<usize>) {
-        for word in &self.run.words[words.clone()] {
+    /// Have `words` count for the height of the line, and the space before them if `space`.
+    fn put_words(&mut self, words: &Range<usize>, space: bool) {
+        for (i, word) in words.clone().zip(&self.run.words[words.clone()]) {
             self.inlines.put(word.inline);
+            if let Some(run) = word.space_before
+                && (space || i > words.start)
+            {
+                let of_space = self.inlines.find(run.node(), self.cx);
+                self.inlines.put_text(of_space);
+            }
+            match word.piece {
+                Piece::Text(_) => self.inlines.put_text(word.inline),
+                // Only with nothing before it in its inline box.
+                Piece::Break(_) if self.inlines.is_bare(word.inline) => {
+                    self.inlines.put_text(word.inline)
+                }
+                _ => {}
+            }
             if let Piece::Atom(id, baseline) = word.piece {
                 let atom = (id, baseline);
                 self.inlines.add_atom(word.inline, atom, self.tree, self.cx);
+            }
+            if let Some((above, below)) = self.inlines.alt_extent(word, self.cx) {
+                self.inlines.add(word.inline, above, below);
             }
             if let Some((above, below)) = fallback_extent(word, self.cx) {
                 self.inlines.add(word.inline, above, below);
@@ -748,6 +777,10 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
         match what {
             What::Open { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
+                self.inlines.put_edge(inline, false);
+                if self.cx.doc.tag_name(node) == Some("wbr") {
+                    self.inlines.put_wbr(inline);
+                }
                 self.include(inline);
                 if self.inlines.all[inline].has_box {
                     self.mark(word, left, Mark::Open(inline));
@@ -755,6 +788,9 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
             }
             What::Close { node, .. } => {
                 let inline = self.inlines.find(node, self.cx);
+                self.inlines.put_edge(inline, true);
+                self.inlines.keep();
+                self.fit_band();
                 if self.inlines.all[inline].has_box {
                     self.mark(word, self.line.pen.end(), Mark::Close);
                 }
@@ -847,7 +883,11 @@ impl<'a, 'c, M: TextMeasurer> Breaker<'a, 'c, M> {
 
     /// Have an empty line at `top`, the first word of which is going to be `word`.
     fn start_line(&mut self, word: usize, top: f32) {
-        self.inlines.start_line();
+        let around = word
+            .checked_sub(1)
+            .and_then(|w| self.run.words.get(w..=w + 1));
+        let around = around.map(|w| [w[0].inline, w[1].inline]);
+        self.inlines.start_line(around);
         let (above, below) = self.inlines.extent();
         self.line = Line {
             words: word..word,
@@ -911,6 +951,7 @@ mod tests {
     use crate::boxtree::build_box_tree;
     use crate::intrinsic::content_widths;
     use crate::{DefaultMeasurer, ImageSizes, Viewport};
+    use starfish_dom::NodeId;
 
     /// The results of `f` with the box tree of `<div id=a>{html}</div>` as built, and that box.
     fn on_a<R>(

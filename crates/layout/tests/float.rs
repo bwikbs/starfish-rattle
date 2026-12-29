@@ -11,7 +11,7 @@ use starfish_style::style_tree;
 /// Lay out a page `width` px wide, and give the border boxes of its elements `tag` in document
 /// order. All images are 40 x 20.
 fn boxes(html: &str, css: &str, tag: &str, width: f32) -> Vec<Rect> {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let mut images = ImageSizes::new();
     for node in (0..doc.len()).map(NodeId::from_index) {

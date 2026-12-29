@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn each_box_is_read_once_and_none_is_changed() {
         let html = "a<b>b <i>c</i></b><u>d<p>e</p><s>f</s></u><q>g</q>".repeat(3);
-        let doc = starfish_html::parse(&html);
+        let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
         let css = "b{float:left} i{display:inline-block} u{display:flex} s{position:absolute} \
             q{display:block;width:10px}";
         let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);

@@ -9,7 +9,7 @@ mod tables;
 
 use crate::MAX_DEPTH;
 use crate::tokenizer::{Token, Tokenizer, keep_first_of_each_name};
-use starfish_dom::{Attr, Document, NodeId, NodeKind};
+use starfish_dom::{Attr, Document, Mode as Doctype, NodeId, NodeKind};
 use tables::Tables;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,8 +337,6 @@ struct TreeBuilder {
     copies_left: usize,
     /// Whether an element is no longer in `open` though some inside of it are.
     open_has_gaps: bool,
-    /// Without a doctype or with an old one. Then a `<table>` does not end a paragraph.
-    quirks: bool,
     /// The `<form>` that is open, also one that is no longer in `open`.
     form: Option<NodeId>,
     /// A newline right after `<pre>` and the like is none.
@@ -348,8 +346,11 @@ struct TreeBuilder {
 
 impl TreeBuilder {
     fn new(input_len: usize) -> Self {
+        let mut doc = Document::new();
+        // Until there is a doctype.
+        doc.mode = Doctype::Quirks;
         TreeBuilder {
-            doc: Document::new(),
+            doc,
             open: Vec::new(),
             mode: Mode::Initial,
             head: None,
@@ -359,7 +360,6 @@ impl TreeBuilder {
             formatting_is_open: true,
             copies_left: input_len.saturating_mul(16).saturating_add(1 << 20),
             open_has_gaps: false,
-            quirks: true,
             form: None,
             skips_newline: false,
             tables: Tables::default(),
@@ -484,7 +484,7 @@ impl TreeBuilder {
                 continue;
             }
             if matches!(token, Token::Doctype { .. }) && self.mode == Mode::Initial {
-                self.quirks = tok.quirks;
+                self.doc.mode = tok.doctype;
             }
             let is_tag = matches!(token, Token::StartTag { .. } | Token::EndTag { .. });
             self.process(token);
@@ -943,7 +943,8 @@ impl TreeBuilder {
             "dt" | "dd" => self.close_item(&["dt", "dd"]),
             _ => {}
         }
-        if closes_p(name) && (name != "table" || !self.quirks) && self.in_scope("p", true) {
+        let stays = name == "table" && self.doc.mode == Doctype::Quirks;
+        if closes_p(name) && !stays && self.in_scope("p", true) {
             self.close_element("p");
         }
         let current = self.doc.tag_name(self.current());

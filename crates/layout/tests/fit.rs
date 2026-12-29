@@ -16,7 +16,9 @@ fn float_width(page: &str, width: i32) -> i32 {
         .replace('|', "<img src=x style='")
         .replace('>', "'>")
         .replace('/', "</div>");
-    let doc = parse(&format!("<main><section>{html}</section></main>"));
+    let doc = parse(&format!(
+        "<!DOCTYPE html><main><section>{html}</section></main>"
+    ));
     let css =
         format!("body{{margin:0}} section{{float:left}} main{{display:block;width:{width}px}}");
     let styled = style_tree(&doc, &[parse_stylesheet(&css)]);

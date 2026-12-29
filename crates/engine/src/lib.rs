@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn dimensions_match_viewport_and_height() {
-        let pm = render_html("<body style='x'><div>hi</div></body>", 800.0);
+        let pm = render_html("<!DOCTYPE html><body style='x'><div>hi</div></body>", 800.0);
         assert_eq!(pm.width(), 800);
         // A line of 19 px between the UA's body margins of 8 px.
         assert_eq!(pm.height(), 35);
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn sums_reach_the_layout() {
         let at = |html: &str, x: u32, y: u32| {
-            let page = format!("<style>body {{ margin: 0 }} div {{ background: blue }} b {{ flex: none; width: 10px; height: 10px; background: red }}</style>{html}");
+            let page = format!("<!DOCTYPE html><style>body {{ margin: 0 }} div {{ background: blue }} b {{ flex: none; width: 10px; height: 10px; background: red }}</style>{html}");
             render_html(&page, 200.0).pixel(x, y).map(|p: [u8; 4]| (p[0], p[2]))
         };
         let (red, blue, white) = (Some((255, 0)), Some((0, 255)), Some((255, 255)));

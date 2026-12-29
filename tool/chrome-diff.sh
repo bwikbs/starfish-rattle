@@ -60,8 +60,8 @@ for wanted; do
   else
     height=$(python3 -c 'import struct, sys; print(struct.unpack(">I", open(sys.argv[1], "rb").read(24)[20:])[0])' "$golden")
   fi
-  # `fixed` boxes hang on the window, which is as high as starfish takes it for: 3/4 of its width.
-  if [ "$name" = fixed ]; then height=$((width * 3 / 4)) options=(--rows $((width * 3 / 4))); fi
+  # `fixed` boxes and a page in quirks mode hang on the window, which is as high as starfish takes it for: 3/4 of its width.
+  if [[ $name = @(fixed|quirks) ]]; then height=$((width * 3 / 4)) options=(--rows $((width * 3 / 4))); fi
   rm -f "$out/$name.png"
   chrome --window-size="$width,$height" --screenshot="$out/$name.png" "file://$PWD/$html" || true
   [ -s "$out/$name.png" ] || { echo "FAIL $name: no screenshot; see $out/chrome.log"; failed=1; continue; }

@@ -15,11 +15,15 @@ pub(crate) struct Units {
     /// 1% of the viewport.
     pub vw: f32,
     pub vh: f32,
+    /// Whether a number is a length in px.
+    pub unitless: bool,
+    /// Whether the value is from the UA sheet, which alone has `QUIRKY_EM`.
+    pub is_ua: bool,
 }
 
 impl Units {
     pub(crate) fn new(em: f32, rem: f32, media: &Media) -> Units {
-        Units { em, rem, vw: media.width / 100.0, vh: media.height / 100.0 }
+        Units { em, rem, vw: media.width / 100.0, vh: media.height / 100.0, unitless: false, is_ua: false }
     }
 
     /// `unit` is lowercase.
@@ -28,6 +32,7 @@ impl Units {
         let viewport = unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit);
         Some(match (unit, viewport) {
             ("em", _) => self.em,
+            (QUIRKY_EM, _) if self.is_ua => self.em,
             ("rem", _) => self.rem,
             // shortcut: those of DejaVu Sans, whatever the font; upgrade with a look at the font. Hinting makes
             // `ex` whole px in Chrome, which this gives for 8px to 38px but 33px, and is 1px off at some above.
@@ -45,12 +50,15 @@ impl Units {
     }
 }
 
-/// `<length-percentage>`. Only 0 may lack a unit.
+/// The `em` of the margins in the UA sheet that quirks mode ignores in some places.
+pub(crate) const QUIRKY_EM: &str = "__qem";
+
+/// `<length-percentage>`. Only 0 may lack a unit, but for `unitless`.
 pub(crate) fn length(c: &Component, units: &Units) -> Option<Length> {
     match c {
         Component::Dimension { value, unit } if unit == "%" => Some(Length::Percent(in_range(*value))),
         Component::Dimension { value, unit } => Some(Length::Px(in_range(in_range(*value) * units.px(unit)?))),
-        Component::Number(n) if *n == 0.0 => Some(Length::Px(0.0)),
+        Component::Number(n) if *n == 0.0 || units.unitless => Some(Length::Px(in_range(*n))),
         Component::Function { name, raw_args } => match math(name, raw_args, units)? {
             Math::Number(_) => None,
             Math::Length { px, percent: None } => Some(Length::Px(fit(px?))),
@@ -81,7 +89,7 @@ pub(crate) fn number(c: &Component) -> Option<f32> {
     match c {
         Component::Number(n) => Some(in_range(*n)),
         // No unit makes a number, so what they are does not matter.
-        Component::Function { name, raw_args } => match math(name, raw_args, &Units { em: 0.0, rem: 0.0, vw: 0.0, vh: 0.0 })? {
+        Component::Function { name, raw_args } => match math(name, raw_args, &Units { em: 0.0, rem: 0.0, vw: 0.0, vh: 0.0, unitless: false, is_ua: false })? {
             Math::Number(n) => Some(fit(n)),
             Math::Length { .. } => None,
         },

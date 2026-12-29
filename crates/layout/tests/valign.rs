@@ -44,7 +44,7 @@ const CSS: &str =
 /// How high the lines of `html` are, and the tops of the texts, atomic boxes (`#`) and, after all others,
 /// painted inline boxes (`~`).
 fn tops(html: &str) -> String {
-    let doc = starfish_html::parse(html);
+    let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(CSS)]);
     let view = Viewport::from_width(800.0);
     let tree = layout(&doc, &styled, view, &ImageSizes::new(), &TwoFaces);

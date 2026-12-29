@@ -10,7 +10,7 @@ use starfish_style::style_tree;
 
 /// `html` with each `<img src=img>` 40 x 20 px. The others are broken.
 fn page(html: &str, css: &str) -> (Document, BoxTree) {
-    let doc = starfish_html::parse(html);
+    let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
     let css = format!("body,p{{margin:0}} {css}");
     let styled = style_tree(&doc, &[parse_stylesheet(&css)]);
     let mut images = ImageSizes::new();

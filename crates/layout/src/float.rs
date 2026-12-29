@@ -321,7 +321,7 @@ mod tests {
 
     /// The border boxes of the children of `<body>`, which is 100 px wide with 10 px lines.
     fn boxes(html: &str) -> Vec<Rect> {
-        let doc = starfish_html::parse(html);
+        let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
         let css = "body{margin:0;font-size:10px;line-height:10px} p{margin:0}
             .l{float:left} .r{float:right} .cl{clear:left} .cr{clear:right} .cb{clear:both}
             .w30{width:30px} .w60{width:60px} .w80{width:80px} .w150{width:150px} .w0{width:0} .w20{width:20px} .h0{height:0}

@@ -16,8 +16,8 @@ mod vars;
 
 use std::rc::Rc;
 
-use starfish_css::{Media, PseudoElement, Stylesheet};
-use starfish_dom::Document;
+use starfish_css::{Media, PseudoElement, Specificity, Stylesheet, parse_declarations};
+use starfish_dom::{Document, Mode};
 
 pub use computed::{
     AlignItems, AlignSelf, BorderStyle, BoxShadow, BoxSizing, Clear, ComputedStyle, Control, Decoration, Display,
@@ -30,7 +30,7 @@ pub use starfish_css::Rgba;
 pub use starfish_dom::NodeId;
 pub use vars::CustomProps;
 
-use cascade::{Origin, cascade, place_rules};
+use cascade::{Origin, OwnDecls, cascade, place_rules};
 use generate::{Contents, Generated, Item, Texts, generate, has_content};
 use matching::{Matcher, Subject};
 use properties::FontFamilies;
@@ -102,7 +102,8 @@ fn cascade_tree(
     media: &Media,
     share: bool,
 ) -> (StyledTree, Vec<Generated>) {
-    let ua = ua::ua_stylesheet();
+    let quirks = doc.mode == Mode::Quirks;
+    let ua = ua::ua_stylesheet(quirks);
     let mut sheets: Vec<(Origin, &Stylesheet)> = vec![(Origin::UserAgent, &ua)];
     for s in author_sheets {
         sheets.push((Origin::Author, s));
@@ -113,12 +114,13 @@ fn cascade_tree(
     let mut tree = StyledTree { styles };
     let initial = ComputedStyle::initial();
     let mut root_font_size = initial.font_size;
+    let mut body_color = initial.color;
 
     let (mut families, mut vars) = (FontFamilies::new(), VarCache::default());
     let rules = place_rules(&sheets);
     let mut contents = Contents::new(&rules, ua.rules.len());
     let (mut made, mut texts) = (Vec::new(), Texts::default());
-    let mut matcher = Matcher::new();
+    let mut matcher = Matcher::new(quirks);
     for (i, placed) in rules.iter().enumerate() {
         for selector in &placed.rule.selectors {
             matcher.add(i, selector);
@@ -158,16 +160,23 @@ fn cascade_tree(
                 hits.is_none() || (subject.declares_like(&t.subject) && matcher.previous() == Some(&marks))
             });
             let same = twin.and_then(|t| Some((tree.styles[t.node.index()].clone()?, t.before, t.after)));
-            let is_root = subject.tag == "html";
+            let subject_tag = subject.tag;
+            let is_root = subject_tag == "html";
             let (style, before, after) = match same {
                 Some(same) => same,
                 None => {
                     let hits = hits.unwrap_or_default();
                     let parent = doc.parent(node).and_then(|p| tree.get(p)).unwrap_or(&initial);
-                    let own = hints::own_declarations(&subject);
+                    let mut own = hints::own_declarations(&subject);
+                    if quirks && subject.tag == "table" {
+                        let Rgba { r, g, b, a } = body_color;
+                        let declarations = parse_declarations(&format!("color: #{r:02x}{g:02x}{b:02x}{a:02x}"));
+                        let specificity = Specificity { a: 0, b: 0, c: 0 };
+                        own.push(OwnDecls { origin: Origin::UserAgent, specificity, declarations });
+                    }
                     let matched = matcher.matched_rules(&hits, None);
                     let units = Units::new(parent.font_size, root_font_size, media);
-                    let mut style = cascade(&rules, &matched, &own, parent, units, &mut families, &mut vars);
+                    let mut style = cascade(&rules, &matched, &own, parent, units, quirks, &mut families, &mut vars);
                     // <center> and `align` around a table are not for the text in it (as in Chrome).
                     if doc.tag_name(node) == Some("table") && style.text_align.moves_blocks() {
                         style.text_align = TextAlign::Start;
@@ -186,7 +195,7 @@ fn cascade_tree(
                         let matched = matcher.matched_rules(&hits, Some(pseudo));
                         let winner = contents.winner(&matched)?;
                         let units = Units::new(style.font_size, rem, media);
-                        let style = cascade(&rules, &matched, &[], &style, units, &mut families, &mut vars);
+                        let style = cascade(&rules, &matched, &[], &style, units, quirks, &mut families, &mut vars);
                         if style.display == Display::None {
                             return None;
                         }
@@ -203,6 +212,9 @@ fn cascade_tree(
             matcher.enter(marks, &subject);
             if is_root {
                 root_font_size = style.font_size;
+            }
+            if subject_tag == "body" {
+                body_color = style.color;
             }
             let hidden = style.display == Display::None || path.last().is_some_and(|open| open.hidden);
             let open = Open { node, subject, before, after, hidden };
@@ -286,7 +298,7 @@ mod tests {
     }
 
     fn style(html: &str, css: &str) -> (Document, StyledTree) {
-        let doc = parse(html);
+        let doc = parse(&format!("<!DOCTYPE html>{html}"));
         let sheet = parse_stylesheet(css);
         let tree = style_tree(&doc, &[sheet]);
         (doc, tree)
@@ -1195,7 +1207,7 @@ mod tests {
     fn matches_agrees_with_the_cascade() {
         let html = "<x><div class='b'><div class='wrap'><div class='b'><div class='c'>z</div></div></div></div></x>\
                     <p class='b'><i class='c b'>y</i></p>";
-        let doc = parse(html);
+        let doc = parse(&format!("<!DOCTYPE html>{html}"));
         for selector in ["x > .b .c", "x > .b > .c", ".b .b", ".wrap > .b > *", "p > i.b.c", "body .b > .c", "* * .c"] {
             let sheet = parse_stylesheet(&format!("{selector} {{ width: 7px }}"));
             let t = style_tree(&doc, &[parse_stylesheet(&format!("{selector} {{ width: 7px }}"))]);
@@ -1328,7 +1340,7 @@ mod tests {
         let mut hits = vec![0; COMPOUNDS.len()];
         for _ in 0..600 {
             let (html, css) = random_page(&mut pick, &COMPOUNDS, 12);
-            let doc = parse(&html);
+            let doc = parse(&format!("<!DOCTYPE html>{html}"));
             let sheet = parse_stylesheet(&css);
             assert_eq!(sheet.rules.len(), 12, "{css}");
             let t = style_tree(&doc, &[parse_stylesheet(&css)]);
@@ -1379,7 +1391,7 @@ mod tests {
                 let compound = compounds[pick(compounds.len())];
                 css += &format!("{compound}{end} {{ content: '{i}' attr(title) open-quote; width: {i}px }}");
             }
-            let doc = parse(&html);
+            let doc = parse(&format!("<!DOCTYPE html>{html}"));
             let tree = |share: bool| cascade_tree(&doc, &[parse_stylesheet(&css)], &Media::default(), share);
             let ((with, made), (without, alone)) = (tree(true), tree(false));
             let parts = |made: &[Generated]| -> Vec<(NodeId, bool, String, ComputedStyle)> {
@@ -1567,7 +1579,7 @@ mod tests {
     #[test]
     fn open_elements_keep_little_of_what_they_match() {
         let sheet = parse_stylesheet(&"b b > b { } * { }".repeat(1000));
-        let mut matcher = Matcher::new();
+        let mut matcher = Matcher::new(false);
         for (i, rule) in sheet.rules.iter().enumerate() {
             matcher.add(i, &rule.selectors[0]);
         }

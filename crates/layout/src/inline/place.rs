@@ -32,7 +32,8 @@ struct Fragment {
 impl<M: TextMeasurer> Breaker<'_, '_, M> {
     /// Make the `LineBox`es with absolute geometry, and move what is in them to its place. Returns
     /// them, and what is out of the flow after the last one.
-    pub(super) fn place(mut self, container: BoxStyleRef, cb_height: Option<f32>) -> Vec<BoxId> {
+    pub(super) fn place(mut self, container: BoxStyleRef) -> Vec<BoxId> {
+        let cb_height = self.inlines.cb.1;
         let element = container.node();
         let align = style_of(self.cx.styled, BoxStyleRef::Node(element)).text_align;
         let mut children: Vec<BoxId> = Vec::with_capacity(self.lines.len());

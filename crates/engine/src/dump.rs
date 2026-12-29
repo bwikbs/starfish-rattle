@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn stages_of_a_small_page() {
-        let html = "<style>body{margin:0;background:#010203}</style><body><p style=''>é</p>";
+        let html = "<!DOCTYPE html><style>body{margin:0;background:#010203}</style><body><p style=''>é</p>";
         assert_eq!(
             dump_page(DumpStage::Display, html),
             "F 00000000 00000000 44480000 424c0000 010203ff\n\

@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn decoded_img_emits_imageblit() {
         let folder = folder("blit");
-        let list = display("<img src='px.png' width='4' height='4'>", &folder);
+        let list = display("<!DOCTYPE html><img src='px.png' width='4' height='4'>", &folder);
         // It stands on the baseline.
         assert!(list.lines().any(|l| l == "I 00000000 41300000 40800000 40800000 2 2"), "{list}");
         std::fs::remove_dir_all(folder).unwrap();
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn img_inf_attr_falls_back_to_intrinsic() {
         let folder = folder("inf");
-        let pm = render_html("<img src='px.png' width='inf'>", &folder);
+        let pm = render_html("<!DOCTYPE html><img src='px.png' width='inf'>", &folder);
         assert_eq!(pm.height(), 2);
         assert_eq!(pm.pixel(0, 0), RED);
         std::fs::remove_dir_all(folder).unwrap();
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn img_intrinsic_render_height_grows() {
         let folder = folder("intrinsic");
-        let pm = render_html("<img src='px.png'>", &folder);
+        let pm = render_html("<!DOCTYPE html><img src='px.png'>", &folder);
         assert_eq!((pm.width(), pm.height()), (50, 2));
         assert_eq!(pm.pixel(0, 0), RED);
         std::fs::remove_dir_all(folder).unwrap();

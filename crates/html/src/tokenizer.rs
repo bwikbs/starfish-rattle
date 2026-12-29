@@ -6,7 +6,7 @@
 //! character (the tree builder coalesces runs into Text nodes).
 
 use crate::references;
-use starfish_dom::Attr;
+use starfish_dom::{Attr, Mode};
 use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,8 +51,8 @@ pub struct Tokenizer<'a> {
     pub(crate) in_svg: bool,
     /// Whether the innermost open element is one of SVG, which has `<![CDATA[..]]>`.
     pub(crate) has_cdata: bool,
-    /// Whether the last doctype asks for quirks mode.
-    pub(crate) quirks: bool,
+    /// What the last doctype asks for.
+    pub(crate) doctype: Mode,
 }
 
 /// Drop every attribute whose name an earlier one has.
@@ -71,10 +71,10 @@ fn no_nul(c: char) -> char {
     }
 }
 
-/// Whether a doctype with this after its name is one of quirks mode (HTML 13.2.6.4.1).
+/// What a doctype with this after its name asks for (HTML 13.2.6.4.1).
 // shortcut: the standard lists each old public identifier; these are what the ids of each group begin
 // with, so an id that was never in use may count too.
-fn asks_for_quirks(rest: &str) -> bool {
+fn mode_of(rest: &str) -> Mode {
     const OLD: &[&str] = &[
         "-//ietf//dtd html",
         "-//w3c//dtd html 3",
@@ -103,28 +103,44 @@ fn asks_for_quirks(rest: &str) -> bool {
     };
     let rest = rest.trim();
     if rest.is_empty() {
-        return false;
+        return Mode::Standards;
     }
+    let quirks_if = |quirks: bool| {
+        if quirks {
+            Mode::Quirks
+        } else {
+            Mode::Standards
+        }
+    };
     let (word, ids) = (
         rest.get(..6).unwrap_or(""),
         rest.get(6..).unwrap_or("").trim(),
     );
     if word.eq_ignore_ascii_case("system") {
-        return quoted(ids).is_none_or(|(id, _)| id == IBM);
+        return quirks_if(quoted(ids).is_none_or(|(id, _)| id == IBM));
     }
     let Some((public, rest)) = quoted(ids).filter(|_| word.eq_ignore_ascii_case("public")) else {
-        return true;
+        return Mode::Quirks;
     };
-    let system = quoted(&rest);
     let old = public == "html" || OLD.iter().any(|old| public.starts_with(old));
-    let loose = [
+    let is_one_of = |ids: [&str; 2]| ids.iter().any(|id| public.starts_with(id));
+    let html = is_one_of([
         "-//w3c//dtd html 4.01 frameset//",
         "-//w3c//dtd html 4.01 transitional//",
-    ];
-    match system {
-        Some((id, _)) => old || id == IBM,
-        None => old || !rest.is_empty() || loose.iter().any(|id| public.starts_with(id)),
+    ]);
+    let xhtml = is_one_of([
+        "-//w3c//dtd xhtml 1.0 frameset//",
+        "-//w3c//dtd xhtml 1.0 transitional//",
+    ]);
+    let quirks = match quoted(&rest) {
+        // As in Chrome, an empty one is none.
+        Some((id, _)) => old || id == IBM || html && id.is_empty(),
+        None => old || !rest.is_empty() || html,
+    };
+    if !quirks && (html || xhtml) {
+        return Mode::Limited;
     }
+    quirks_if(quirks)
 }
 
 const IBM: &str = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd";
@@ -139,7 +155,7 @@ impl<'a> Tokenizer<'a> {
             pending: None,
             in_svg: false,
             has_cdata: false,
-            quirks: false,
+            doctype: Mode::Standards,
         }
     }
 
@@ -450,7 +466,11 @@ impl<'a> Tokenizer<'a> {
         }
         let rest = &self.input[self.pos..];
         let len = rest.find('>').unwrap_or(rest.len());
-        self.quirks = name != "html" || asks_for_quirks(&rest[..len]);
+        self.doctype = if name == "html" {
+            mode_of(&rest[..len])
+        } else {
+            Mode::Quirks
+        };
         self.pos = (self.pos + len + 1).min(self.input.len());
         Token::Doctype { name }
     }

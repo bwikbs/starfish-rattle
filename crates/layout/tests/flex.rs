@@ -17,7 +17,7 @@ struct Page {
 }
 
 fn build(html: &str, css: &str) -> Page {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let viewport = Viewport::from_width(300.0);
     let tree = layout(
@@ -449,7 +449,7 @@ fn expand(page: &str) -> String {
 }
 
 fn lay_out(html: &str, css: &str) -> BoxTree {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let styled = style_tree(&doc, &[parse_stylesheet(css)]);
     let mut images = ImageSizes::new();
     for node in (0..doc.len()).map(NodeId::from_index) {

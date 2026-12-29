@@ -14,18 +14,19 @@ starfish render docs/examples/demo.html -o out.png --width 800
 - **Text:** wrapping, alignment, bold, italic, monospaced, underline, overline and line-through, letter spacing, preserved
   white space, in DejaVu Sans and DejaVu Sans Mono. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
-  flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`.
+  flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, and quirks mode for pages without a
+  doctype.
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
 - **Images:** PNG and JPEG files, from paths beside the page or absolute ones.
 - **CSS:** type, class, id and attribute selectors with all combinators, `:first-child`, `:nth-child()`, `:not()` and the
   like, `::before` and `::after`, `@media`, `var()`, `calc()`, `!important`, `style=`, and presentational attributes.
 
-Not yet: grid, `transform`, inline SVG, quirks mode (a page without `<!DOCTYPE html>` gets the standard layout), justified
-text, logical properties such as `margin-inline`, `position: sticky`, dashed and dotted borders, radial gradients, background
-images, web fonts and CFF fonts, right-to-left text, files that are not UTF-8, linked style sheets, JavaScript, and anything
-over the network. [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2 and [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8 list the known
-differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
+Not yet: grid, `transform`, inline SVG, justified text, logical properties such as `margin-inline`, `position: sticky`,
+dashed and dotted borders, radial gradients, background images, web fonts and CFF fonts, right-to-left text, files that are
+not UTF-8, linked style sheets, JavaScript, and anything over the network. [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2 and
+[docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md)
+what comes next.
 
 ## Notes
 

@@ -5,10 +5,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_dom::{Document, Mode, NodeId, NodeKind};
 use starfish_style::{
-    ComputedStyle, Control, Display, Float, ListStyleType, Overflow, Position, Rgba, StyledTree,
-    TextTransform, WhiteSpace,
+    ComputedStyle, Control, Display, Float, Length, ListStyleType, Overflow, Position, Rgba,
+    StyledTree, TextTransform, WhiteSpace,
 };
 
 use crate::block::{MeasureKey, Measured};
@@ -204,6 +204,10 @@ pub(crate) struct Memo {
     /// Whether the widths of its content depend on its height: percentages of that in it, or an
     /// item that is stretched to it, give an image its width.
     pub reads_height: bool,
+    /// Whether percentages of a height in it are of the next box around it: in quirks mode, where it has
+    /// no height of its own. Not for a block in a cell (as in Chrome). An anonymous block has that of the
+    /// block it is in.
+    pub passes_height: bool,
     /// The marker of the list item it is a child of is on its first line.
     pub has_marker: bool,
     /// An anonymous block that is not the first one of its container, so its first line has no
@@ -756,7 +760,7 @@ fn wrap_flex_text(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec
 /// An `<li>` that is a block, which the UA sheet makes it, has a marker.
 // shortcut: style has no `list-item`, so `display: block` does not take the marker away as it
 // should; tell them apart when style does.
-fn is_list_item(doc: &Document, styled: &StyledTree, id: NodeId) -> bool {
+pub(crate) fn is_list_item(doc: &Document, styled: &StyledTree, id: NodeId) -> bool {
     doc.tag_name(id) == Some("li") && styled.get(id).is_some_and(|s| s.display == Display::Block)
 }
 
@@ -779,6 +783,21 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         ListStyleType::Square => "\u{25AA}".to_string(),
         ListStyleType::Decimal => format!("{number}."),
     };
+    let mut marker = LayoutBox::new(BoxKind::Marker, style);
+    marker.text = Some(text);
+    let starts_with_list = tree.get(li).children.first().is_some_and(|c| {
+        let b = tree.get(*c);
+        b.level == Level::Block && matches!(doc.tag_name(b.style.node()), Some("ul" | "ol"))
+    });
+    if doc.mode == Mode::Quirks && starts_with_list {
+        // It has a line of its own.
+        let mut line = vec![tree.push(marker)];
+        let mut children = Vec::new();
+        flush_run(tree, &mut line, &mut children, style.node());
+        children.append(&mut tree.get_mut(li).children);
+        tree.get_mut(li).children = children;
+        return;
+    }
     let mut at = li;
     // The child of the item that it is in.
     let mut holder = None;
@@ -809,8 +828,6 @@ fn insert_marker(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, li: Bo
         holder = holder.or(Some(*first));
         at = *first;
     }
-    let mut marker = LayoutBox::new(BoxKind::Marker, style);
-    marker.text = Some(text);
     let marker = tree.push(marker);
     tree.get_mut(at).children.insert(0, marker);
     if let Some(child) = holder {
@@ -886,6 +903,21 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
         if tree.get(id).part == Some(TablePart::Cell) {
             tree.memo[id.index()].sizes_table = true;
         }
+        if doc.mode == Mode::Quirks {
+            let in_cell = tree.get(id).part == Some(TablePart::Cell);
+            for c in tree.get(id).children.clone() {
+                let stops = in_cell && tree.get(c).level == Level::Block;
+                let passes = !stops && is_auto_high(&tree, c, styled);
+                tree.memo[c.index()].passes_height = passes;
+                for inner in tree.get(c).children.clone() {
+                    let b = tree.get(inner);
+                    if b.kind == BoxKind::AnonymousBlock && b.part.is_none() {
+                        tree.memo[inner.index()].passes_height =
+                            passes && !fills_height(&tree, c, doc);
+                    }
+                }
+            }
+        }
         let children = tree.get(id).children.iter();
         let reads = children.copied().any(|c| {
             let b = tree.get(c);
@@ -894,7 +926,8 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
                 _ => tree.memo[c.index()].reads_height,
             };
             // Percentages in an inline box and an anonymous one are of the box around it.
-            let passes = matches!(b.kind, BoxKind::InlineBox | BoxKind::AnonymousBlock);
+            let passes = matches!(b.kind, BoxKind::InlineBox | BoxKind::AnonymousBlock)
+                || tree.memo[c.index()].passes_height;
             gives && b.level != Level::Positioned && {
                 let s = style_of(styled, b.style);
                 let heights = [s.height, s.min_height, s.max_height];
@@ -927,6 +960,36 @@ fn transform_texts(doc: &Document, tree: &mut BoxTree, ids: &[BoxId], styled: &S
             _ => after_letter = false,
         }
     }
+}
+
+/// Whether it is a box in the flow or a float, not a flex container or a part of a table, with
+/// `height: auto`.
+fn is_auto_high(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    let b = tree.get(id);
+    let is_auto = |s: &ComputedStyle| s.height == Length::Auto;
+    matches!(b.kind, BoxKind::BlockContainer | BoxKind::InlineBlock)
+        && b.part.is_none()
+        && b.level != Level::Positioned
+        && !is_flex(tree, id, styled)
+        && styled.get(b.style.node()).is_some_and(is_auto)
+}
+
+/// Whether the box fills the one around it in quirks mode if it has no height: `<html>`, and `<body>`
+/// as a block in the flow.
+pub(crate) fn fills_height(tree: &BoxTree, id: BoxId, doc: &Document) -> bool {
+    let b = tree.get(id);
+    let is_block = b.kind == BoxKind::BlockContainer && b.level == Level::Block && b.part.is_none();
+    let is_body = doc.tag_name(b.style.node()) == Some("body");
+    doc.mode == Mode::Quirks && (id == tree.root() || is_block && is_body)
+}
+
+/// Whether the `quirky_margins` at the top of the box, and at its bottom if they stay inside, do not
+/// count: `<body>` and cells in quirks mode.
+pub(crate) fn is_quirky_container(tree: &BoxTree, id: BoxId, doc: &Document) -> bool {
+    let b = tree.get(id);
+    let is_body =
+        || b.kind != BoxKind::AnonymousBlock && doc.tag_name(b.style.node()) == Some("body");
+    doc.mode == Mode::Quirks && (b.part == Some(TablePart::Cell) || is_body())
 }
 
 /// Whether `id` lays its content out as a flex container.
@@ -1052,7 +1115,8 @@ mod tests {
     }
 
     fn built(html: &str, css: &str) -> (Document, StyledTree, BoxTree) {
-        let doc = starfish_html::parse(html);
+        let mut doc = starfish_html::parse(html);
+        doc.mode = Mode::Standards;
         let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);
         let root = doc.children(doc.root())[0];
         let tree = build_box_tree(&doc, &styled, root);
@@ -1163,7 +1227,7 @@ mod tests {
     #[test]
     fn what_overflow_cuts_does_not_make_the_page_longer() {
         let height = |html: &str| {
-            let doc = starfish_html::parse(html);
+            let doc = starfish_html::parse(&format!("<!DOCTYPE html>{html}"));
             let css = "body{margin:0} div{height:10px} p{margin:0;height:50px} .o{overflow:hidden}
                 .r{position:relative} s{position:absolute;top:0;width:9px;height:70px} u{position:fixed;top:0;width:9px;height:90px}";
             let styled = starfish_style::style_tree(&doc, &[starfish_css::parse_stylesheet(css)]);

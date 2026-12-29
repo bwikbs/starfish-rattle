@@ -10,7 +10,7 @@ use starfish_html::parse;
 use starfish_style::*;
 
 fn style(html: &str, css: &str) -> (Document, StyledTree) {
-    let doc = parse(html);
+    let doc = parse(&format!("<!DOCTYPE html>{html}"));
     let tree = style_tree(&doc, &[parse_stylesheet(css)]);
     (doc, tree)
 }

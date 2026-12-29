@@ -14,7 +14,7 @@ const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
 
 /// The styles of all elements that have an `id`, in document order.
 fn ids(html: &str, css: &str) -> Vec<ComputedStyle> {
-    let doc: Document = parse(html);
+    let doc: Document = parse(&format!("<!DOCTYPE html>{html}"));
     let tree = style_tree(&doc, &[parse_stylesheet(css)]);
     let nodes = (0..doc.len()).map(NodeId::from_index);
     nodes.filter(|n| doc.get_attribute(*n, "id").is_some()).map(|n| tree.computed(n).clone()).collect()

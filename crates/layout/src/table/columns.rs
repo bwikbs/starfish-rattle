@@ -2,7 +2,7 @@
 //! The widths of the columns of a table (CSS Tables 3 §4). How the parts are cut to 1/64 px, and
 //! who gets what is left then, was measured in Chrome.
 
-use starfish_dom::NodeId;
+use starfish_dom::{Mode, NodeId};
 use starfish_style::{BoxSizing, Length};
 
 use super::grid::{Col, Grid};
@@ -119,6 +119,11 @@ fn ask_of<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> Ask {
         .min(own.most)
         .max(own.least)
         .min(ENDLESS);
+    let node = tree.get(id).style.node();
+    let is_quirks = cx.doc.mode == Mode::Quirks;
+    if ask.is_fixed && is_quirks && cx.doc.get_attribute(node, "nowrap").is_some() {
+        ask.min = ask.min.max(ask.max);
+    }
     ask.max = ask.max.max(ask.min);
     ask
 }

@@ -14,7 +14,7 @@ use crate::computed::{
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
-use crate::values::{Units, length, number, positive_length, positive_number};
+use crate::values::{QUIRKY_EM, Units, length, number, positive_length, positive_number};
 
 /// Computed numbers stay within ±this. CSS leaves the supported range to the UA, and `1e999px` arrives
 /// as infinity, which would become NaN in `0 * inf` here or `inf - inf` in layout. NaN itself, as in
@@ -141,15 +141,22 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.row_gap = from.row_gap;
             style.column_gap = from.column_gap;
         }
-        "margin-top" => style.margin_top = from.margin_top,
+        "margin-top" => {
+            style.margin_top = from.margin_top;
+            style.quirky_margins[0] = from.quirky_margins[0];
+        }
         "margin-right" => style.margin_right = from.margin_right,
-        "margin-bottom" => style.margin_bottom = from.margin_bottom,
+        "margin-bottom" => {
+            style.margin_bottom = from.margin_bottom;
+            style.quirky_margins[1] = from.quirky_margins[1];
+        }
         "margin-left" => style.margin_left = from.margin_left,
         "margin" => {
             style.margin_top = from.margin_top;
             style.margin_right = from.margin_right;
             style.margin_bottom = from.margin_bottom;
             style.margin_left = from.margin_left;
+            style.quirky_margins = from.quirky_margins;
         }
         "padding-top" => style.padding_top = from.padding_top,
         "padding-right" => style.padding_right = from.padding_right,
@@ -272,6 +279,7 @@ pub(crate) fn apply_declaration(
     let margin = |c: &Component| auto(c).or_else(|| any(c));
     let max_size = |c: &Component| if is_word(c, "none") { Some(Length::Auto) } else { padding(c) };
     let gap = |c: &Component| if is_word(c, "normal") { Some(Length::Px(0.0)) } else { padding(c) };
+    let quirky = |c: &Component| Some(matches!(c, Component::Dimension { unit, .. } if unit == QUIRKY_EM));
 
     if let Some((sides, part)) = border_parts(&decl.name) {
         return apply_border(style, comps, sides, part, units, pending);
@@ -332,9 +340,15 @@ pub(crate) fn apply_declaration(
             true
         }
 
-        "margin-top" => set(&mut style.margin_top, single(comps, margin)),
+        "margin-top" => {
+            let taken = set(&mut style.margin_top, single(comps, margin));
+            taken && set(&mut style.quirky_margins[0], single(comps, quirky))
+        }
         "margin-right" => set(&mut style.margin_right, single(comps, margin)),
-        "margin-bottom" => set(&mut style.margin_bottom, single(comps, margin)),
+        "margin-bottom" => {
+            let taken = set(&mut style.margin_bottom, single(comps, margin));
+            taken && set(&mut style.quirky_margins[1], single(comps, quirky))
+        }
         "margin-left" => set(&mut style.margin_left, single(comps, margin)),
         "margin" => {
             let Some([t, r, b, l]) = four_sides(comps, margin) else { return false };
@@ -342,7 +356,7 @@ pub(crate) fn apply_declaration(
             style.margin_right = r;
             style.margin_bottom = b;
             style.margin_left = l;
-            true
+            set(&mut style.quirky_margins, four_sides(comps, quirky).map(|[top, _, bottom, _]| [top, bottom]))
         }
 
         "padding-top" => set(&mut style.padding_top, single(comps, padding)),
@@ -430,6 +444,18 @@ pub(crate) fn apply_declaration(
         }
         name => effects::apply(style, name, &decl.value, units, pending),
     }
+}
+
+/// Whether the property `name` takes a length without a unit in quirks mode (Quirks Mode 3.2).
+pub(crate) fn takes_unitless(name: &str) -> bool {
+    matches!(
+        name,
+        "border-spacing" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width"
+            | "border-left-width" | "bottom" | "font-size" | "height" | "left" | "letter-spacing" | "margin"
+            | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "max-height" | "max-width"
+            | "min-height" | "min-width" | "padding" | "padding-top" | "padding-right" | "padding-bottom"
+            | "padding-left" | "right" | "text-indent" | "top" | "vertical-align" | "width"
+    )
 }
 
 /// `<length>`, without percentages.

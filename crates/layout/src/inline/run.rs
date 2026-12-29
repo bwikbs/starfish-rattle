@@ -1,12 +1,13 @@
 // Ported from starfish-rs crates/layout/src/inline.rs @ 31d09d3 (MIT, Copyright (c) 2026 bwikbs).
 //! The inline children of a block as a list of words.
 
-use starfish_dom::NodeId;
-use starfish_style::{Clear, OverflowWrap, StyledTree, WhiteSpace, WordBreak};
+use starfish_dom::{Mode, NodeId};
+use starfish_style::{Clear, Length, OverflowWrap, StyledTree, WhiteSpace, WordBreak};
 
 use crate::Cx;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, inline_edges, style_of, white_space,
+    BoxId, BoxKind, BoxStyleRef, BoxTree, LayoutBox, Level, TablePart, inline_edges, style_of,
+    white_space,
 };
 use crate::linebreak::{Place, Reader};
 use crate::measure::{FontQuery, TextMeasurer};
@@ -263,6 +264,33 @@ impl Run {
         run.after = chars_after(tree, container, cx);
         run.collect(tree, container, width, cx);
         run
+    }
+
+    /// In quirks mode the least width of a cell with `width: auto` has no line that ends right after an image,
+    /// or before one that follows a text (Quirks Mode 3.7, as in Chrome).
+    #[inline(never)]
+    pub(super) fn keep_images<M: TextMeasurer>(&mut self, tree: &BoxTree, id: BoxId, cx: &Cx<M>) {
+        let b = tree.get(id);
+        if cx.doc.mode != Mode::Quirks
+            || b.part != Some(TablePart::Cell)
+            || style_of(cx.styled, b.style).width != Length::Auto
+        {
+            return;
+        }
+        let is_image = |w: &Word| {
+            matches!(w.piece, Piece::Atom(..)) && cx.images.get(w.style.node()).is_some()
+        };
+        for i in 1..self.words.len() {
+            let (last, word) = (&self.words[i - 1], &self.words[i]);
+            let is_beside = match last.piece {
+                Piece::Atom(..) => is_image(last),
+                Piece::Text(_) => is_image(word),
+                Piece::Break(_) => false,
+            };
+            if is_beside && word.space_before.is_none() && !matches!(word.piece, Piece::Break(_)) {
+                self.words[i].can_break = false;
+            }
+        }
     }
 
     /// Flatten the inline subtree of `id`.

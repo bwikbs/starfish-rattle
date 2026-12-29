@@ -31,7 +31,7 @@ const CSS: &str = "body,p,div{margin:0} b{font-weight:normal} .n{white-space:now
 
 /// `html` in `<p id=p>` with the attributes `attrs`, in a page this wide.
 fn page(html: &str, attrs: &str, css: &str, width: f32) -> (BoxTree, NodeId) {
-    let doc = parse(&format!("<div id=p {attrs}>{html}</div>"));
+    let doc = parse(&format!("<!DOCTYPE html><div id=p {attrs}>{html}</div>"));
     let styled = style_tree(&doc, &[parse_stylesheet(&format!("{CSS} {css}"))]);
     let tree = starfish_layout::layout(
         &doc,
