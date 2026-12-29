@@ -1,7 +1,7 @@
 // Ported from starfish-rs crates/net/src/{loader,router,resolve}.rs @ a905b2d (MIT, Copyright (c) 2026 bwikbs).
 //! Loads what a page asks for. The page is not trusted: all that it names is read here, within the limits of the page.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use starfish_dom::{Document, NodeId};
 use starfish_url::{Url, decode_data};
@@ -113,7 +113,13 @@ pub fn load_page(input: &str) -> Result<(String, Loader), String> {
     let path = named.as_deref().unwrap_or(Path::new(input));
     let failed = |e: std::io::Error| format!("reading {input}: {e}");
     let html = std::fs::read_to_string(path).map_err(failed)?;
-    let absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map_err(failed)?.join(path) };
+    let mut absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map_err(failed)?.join(path) };
+    // The system has followed a link before a `..`, which `from_path` takes away as text.
+    if let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name())
+        && folder.components().any(|part| part == Component::ParentDir)
+    {
+        absolute = folder.canonicalize().map_err(failed)?.join(name);
+    }
     let page = Url::from_path(&absolute).ok_or_else(|| format!("reading {input}: its path is no URL"))?;
     Ok((html, Loader::new(page)))
 }
@@ -356,6 +362,33 @@ mod tests {
         }
         for input in ["file:///nonexistent.html", "/nonexistent.html", "data:,x", ""] {
             assert!(load_page(input).unwrap_err().starts_with(&format!("reading {input}: ")), "{input}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_link_before_dots_is_followed() {
+        let folder = folder("links").canonicalize().unwrap();
+        std::fs::create_dir_all(folder.join("real/in")).unwrap();
+        for name in ["real/page.html", "real/in/page.html", "page.html"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        std::os::unix::fs::symlink("real/in", folder.join("in")).unwrap();
+        std::os::unix::fs::symlink("real/page.html", folder.join("one.html")).unwrap();
+        // The page that is read, and where it says it is: only `..` changes how it is written.
+        for (input, html, page) in [
+            ("in/../page.html", "real/page.html", "real/page.html"),
+            ("in/../in/page.html", "real/in/page.html", "real/in/page.html"),
+            ("sub/../page.html", "page.html", "page.html"),
+            ("in/page.html", "real/in/page.html", "in/page.html"),
+            ("one.html", "real/page.html", "one.html"),
+            ("sub/../one.html", "real/page.html", "one.html"),
+        ] {
+            let (found, loader) = load_page(&folder.join(input).display().to_string()).unwrap();
+            assert_eq!((found.as_str(), loader.page().to_path()), (html, Some(folder.join(page))), "{input}");
+        }
+        for input in ["in/..", "in/", "in/../", "page.html/"] {
+            assert!(load_page(&folder.join(input).display().to_string()).is_err(), "{input}");
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
