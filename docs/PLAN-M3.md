@@ -43,7 +43,11 @@
 ### 1.4 알면서 두는 차이
 
 - 시트의 `title`로 고르는 묶음(Chrome은 첫 `title`의 것만 쓴다, 측정)은 보지 않는다. 385쪽에 0쪽이다.
+- `alternate`는 대소문자를 가리지 않는다. Chrome은 `title`이 없으면 소문자로 적은 것만 알아본다: `rel="ALTERNATE stylesheet"`를 적용한다(측정). `title`이 있으면 우리와 같다.
+- 이름이 `.css`인 심볼릭 링크는 가리키는 파일의 이름을 보지 않는다. Chrome은 그 이름도 `.css`여야 한다(측정).
+- `type`의 앞뒤에서 `&nbsp;`도 지운다. `<math>` 안의 `<link>`도 쓴다(MathML을 HTML로 읽는 지금의 한계). `<noscript>` 안의 것은 스크립트를 끈 Chrome처럼 쓴다. 모두 측정.
 - quirks 문서는 같은 서버의 `text/plain` 시트도 받지만(측정) 우리는 언제나 `text/css`나 빈 `Content-Type`만 받는다.
+- 시트의 BOM은 CHARSET까지 글의 일부라 첫 규칙이 걸리지 않는다. 385쪽의 로컬 시트에는 하나도 없다(측정).
 - 인코딩을 적지 않은 시트는 언제나 UTF-8로 읽는다. Chrome은 부른 문서나 시트의 인코딩을 쓴다.
 - 호스트는 ASCII 이름과 점 찍은 네 수만. 국제화 도메인, IPv6 글자 주소, `127.1` 같은 줄임, `user:pass@`는 실패다.
 - `file:`의 호스트는 비었거나 `localhost`일 때만. Chrome은 `file://127.0.0.1/…`도 읽는다(측정).
@@ -57,7 +61,7 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 |---|---|---|
 | http 페이지의 `file:` | **읽는다**(`router.rs`가 스킴만 본다) | 막는다. 리다이렉트로도 안 된다 |
 | `rel="alternate stylesheet"` | 적용 | 적용하지 않음 |
-| 시트의 `Content-Type` | `a905b2d`는 보지 않음 | `text/plain`은 버리고, 없으면 받음. `file:`은 확장자가 `.css`(대소문자 무관)여야 한다 |
+| 시트의 `Content-Type` | `a905b2d`는 보지 않음 | `text/plain`은 버리고, 없으면 받음. `file:`은 확장자가 `.css`(대소문자 무관)여야 하고, quirks 문서에서도 그렇다. 적힌 대로의 URL에서 본다: `a.c%73s`는 안 된다 |
 | 404로 온 PNG | 깨진 이미지 | 그린다. 시트는 버린다 |
 | 리다이렉트 | 10번 | 20번까지 되고 21번은 안 된다 |
 | `@import`의 순환 | 깊이 8까지 거듭 읽음 | 멈추고, 순환 안의 시트는 모두 적용된다. 우리는 조상과 같은 URL을 건너뛰어 같은 결과를 낸다 |
@@ -92,7 +96,7 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 | 일반 파일만: 장치, 파이프, 폴더, `/proc`은 거절. 열기 전과 뒤에 확인 | | **있음** `open`, `read`. 시트도 같은 함수로 | `/dev/zero`, `/dev/stdin` |
 | 경로의 NUL과 `%2F` | 거절 | **있음** `unescape` | |
 | `..` | 루트에서 멈춤 | 있음(조금 다르게) | 2.1절의 규칙이 막는 것이지 `..`가 아니다. 로컬 페이지는 어디든 읽을 수 있다(Chrome과 같음) |
-| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | 새로 | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB |
+| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | 새로 | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB. `<style>`의 글도 세지만 버리지는 않는다. 남은 것보다 큰 파일은 읽지 않고, 한도도 쓰지 않는다 |
 | 한 페이지의 요청(파일, `data:`, 리다이렉트 포함) | 5,000 | 새로 | 최대 145. 서로 두 번씩 부르는 `@import` 사슬은 2ⁿ으로 는다 |
 | `@import`의 깊이 | 32, 조상과 같은 URL은 건너뜀 | 새로 | 최대 2. 재귀의 한도(PLAN 2.3절) |
 | 리다이렉트 | 20 | 새로 | Chrome |
@@ -202,6 +206,7 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 합계 약 3,150줄. 레퍼런스 시험의 이름은 따로 적지 않으면 `a905b2d`의 것이다. `ResourceLoader` 트레이트와 캐시를 보는 시험(`cache.rs`의 넷, `repeated_linked_css_fetched_once_via_cache`)은 옮기지 않는다. 일정이 밀리면 CHARSET의 UTF-16을 뺀다. LINK과 IMPORT만으로도 로컬 페이지의 이득은 거의 다 나온다.
 
 **LINK.** 소유: `engine/src/{lib,sheets,files,images,dump}.rs`, `tests/fixtures/m3/link*`, `tool/m3-pages.txt`와 그것을 읽는 도구 줄.
+- **끝났다.** 결과는 8절.
 - `images.rs`의 `resolve`, `unescape`, `read`, `open`을 `files.rs`로 **옮기기만 하는 커밋**이 먼저다. 그다음 `<link>`: `rel`의 낱말에 `stylesheet`가 있고 `alternate`는 없음, `disabled` 없음, `type`이 비었거나 `text/css`, `media_matches`, 비지 않은 `href`, 확장자 `.css`. `<template>` 안은 뺀다. 8 MB 한도.
 - 시험: `collect_author_sheets_inline_only`, `linked_then_inline_inline_wins`, `inline_then_linked_linked_wins`, `missing_link_is_skipped_no_panic`, `link_without_href_or_non_stylesheet_rel_skipped`, `invalid_utf8_css_is_lossy_no_panic`(`paint/src/lib.rs`). 새로: `media`와 `disabled`와 `alternate`, 시트의 폴더에서 찾지 않는 이미지, 한도, 장치와 파이프.
 
@@ -270,3 +275,23 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 - 이름 찾기는 rustc(glibc)와 Rattle(자기 구현)이 다르다. 확인한 것은 `localhost`와 수로 된 주소뿐이고, 실제 DNS로 이름을 찾는 것은 시험하지 않는다.
 - 링크된 시트가 들어오면 지금까지 시트 없이 보던 124쪽이 한꺼번에 바뀐다. LINK의 PR에서 멈추거나 죽는 페이지가 없는지 V-M2B의 방법으로 본다.
 - 네트워크의 결과는 시간에 달려 있다. 한도에 가까운 페이지는 두 번 그리면 다를 수 있다. 로컬 파일은 언제나 같다.
+
+## 8. 결과
+
+### 8.1 LINK
+
+모두 측정(2026-12-29, `3a49343` 기준).
+
+**385쪽.** M2B의 비교는 `<link>`와 `@import`의 시트를 페이지 안에 넣고 쟀다(229쪽이 맞게 보임, `main`으로 다시 재도 같다). 이번에는 `<link>`를 그대로 두고 경로만 절대 경로로 바꿔 Chrome과 우리가 저마다 시트를 읽게 했다.
+
+| 맞게 보이는 쪽 | `main` | LINK |
+|---|---:|---:|
+| 시트를 파일로 | 158 | **204** |
+| 같고, Chrome이 웹 글꼴을 읽지 않게(`--disable-remote-fonts`) | 158 | **211** |
+| 시트를 페이지 안에 넣음(`@import`까지) | 229 | 바뀌는 것이 없다 |
+
+- 맞다가 틀린 쪽은 없다. 틀린 채로 더 멀어진 쪽이 하나 있다: 시트의 일부가 `@import`로 온다.
+- 229와의 차이 25쪽은 `@import` 18쪽(IMPORT가 연다)과 웹 글꼴 7쪽(뺌)이다. 시트를 페이지에 넣으면 `@font-face`의 상대 경로가 끊겨 Chrome도 글꼴을 못 읽었기 때문에 지금까지 보이지 않았다.
+- 죽거나 멈춘 쪽은 없다. 가장 느린 쪽 1.5초, 가장 큰 쪽 624 MB(`main`은 1.6초, 604 MB).
+
+**적대적인 입력.** 장치, 파이프, `/proc`, 폴더, 1 GB짜리 성긴 파일은 두 빌드 모두 0.01초, 13 MB이고 그 뒤의 시트는 걸린다. 8 MB 시트는 보통의 규칙이면 0.6초, 677 MB(Rattle 0.4초, 619 MB)로 한도 안이다. **가장 촘촘한 것은 700 MB를 넘는다**: `a{}`만 8 MB면 2.0초, 2.7 GB, 한 규칙에 `b:c;`만 8 MB면 1.3 GB. 같은 글을 `<style>`에 넣으면 `main`도 똑같다. 시트를 읽는 `crates/css`가 규칙마다 쓰는 메모리이고 LINK의 소유가 아니다. V-M3 전에 거기서 줄이거나 한도를 낮춰야 한다.

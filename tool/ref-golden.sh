@@ -72,4 +72,6 @@ cd tests/golden/m2b
 if [ "$write" ]; then md5sum -- *.png > MD5SUMS; else md5sum --check --quiet MD5SUMS || failed=1; fi
 cd ../m2
 if [ "$write" ]; then md5sum -- *.png > MD5SUMS; else md5sum --check --quiet MD5SUMS || failed=1; fi
+cd ../m3
+if [ "$write" ]; then md5sum -- *.png > MD5SUMS; else md5sum --check --quiet MD5SUMS || failed=1; fi
 exit $failed

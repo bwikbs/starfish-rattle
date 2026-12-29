@@ -24,6 +24,7 @@ case $1 in
   render) name=$(basename "$6" .png); from=out/test-gate/$name.png
     if [[ $M2B && $html = */m2b/* && $name != cut ]]; then eval "$M2B"; fi
     [ -e "$from" ] || from=tests/golden/m2b/$name.png; [ -e "$from" ] || from=tests/golden/m2/$name.png
+    [ -e "$from" ] || from=tests/golden/m3/$name.png
     [ -e "$from" ] || from=tests/golden/$name.png; cp "$from" "$6" ;;
   dump) from=out/test-gate/$name.txt; [ -e "$from" ] || from=tests/vectors/m2/$name-display.txt
     [ -e "$from" ] || from=tests/vectors/$name-display.txt; cat "$from" ;;
@@ -54,7 +55,7 @@ def write_png(path, width, pixels):
 
 def changed(name, spots, by, to=OUT):
     """The golden with the green of the pixels `spots` changed by `by`."""
-    golden = next(ROOT.glob(f"tests/golden/m2*/{name}.png"))
+    golden = next(ROOT.glob(f"tests/golden/m*/{name}.png"))
     width, _, pixels = pngdiff.read_png(golden)
     for x, y in spots:
         r, g, b, a = pixels[y * width + x]
@@ -73,7 +74,7 @@ OUT.mkdir(parents=True)
 (OUT / "starfish").write_text(STAND_IN)
 (OUT / "starfish").chmod(0o755)
 
-listed = [line.split() for table in ("m2-pages.txt", "m2b-pages.txt")
+listed = [line.split() for table in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt")
           for line in (ROOT / "tool" / table).read_text().splitlines() if line and line[0] != "#"]
 names = [line[0] for line in listed if "skip" not in line]
 expect("every golden and vector passes", ["tool/gate-m2.sh", *names], 0)
@@ -85,6 +86,7 @@ for name in ("gate-m2.sh", "pngdiff.py"):
     (few / "tool" / name).write_bytes((ROOT / "tool" / name).read_bytes())
 (few / "tool/m2-pages.txt").write_text("page tests/fixtures/page.html 400 ref\n")
 (few / "tool/m2b-pages.txt").write_text("sel tests/fixtures/m2b/sel.html 400 chrome wait:SELECT\n")
+(few / "tool/m3-pages.txt").write_text("")
 gate = ["bash", str(few / "tool/gate-m2.sh")]
 expect("a page that waits passes", gate, 1)
 expect("a page that waits is wrong", gate, 0, M2B="from=tests/golden/m2/page.png")
@@ -99,7 +101,7 @@ for what, line in (("without a golden", sel.replace("sel ", "none ", 1)), ("with
     (few / "tool/m2b-pages.txt").write_text(line + "\n")
     expect(f"a page that waits, {what}", gate, 1, M2B=wrong)
 (few / "tool/m2b-pages.txt").unlink()
-expect("one of the two lists is not there", gate, 2)
+expect("one of the lists is not there", gate, 2)
 corner = [(0, 0)]
 picture("e2m2", "a pixel is off by 1", corner, 1, 1)
 picture("e2m1", "a pixel beside a marker is off by 1", [(38, 134)], 1, 1)
@@ -151,6 +153,7 @@ for name, x0, y0 in ("form", 11, 429), ("form", 42, 429), ("form", 74, 429), ("s
     expect(f"{name}: no control at {x0},{y0}", ["tool/gate-m2.sh", name], 1)
     (OUT / f"{name}.png").unlink()
 picture("table2", "12 pixels are off", [(x, 0) for x in range(12)], 200, 0)
+picture("link", "a pixel is off by 1", corner, 1, 1)
 picture("table2", "13 pixels are off", [(x, 0) for x in range(13)], 200, 1)
 
 (OUT / "e2m3.png").write_bytes((ROOT / "tests/golden/m2/e2m2.png").read_bytes())
@@ -186,6 +189,7 @@ empty = OUT / "empty"
 (empty / "tool/gate-m2.sh").write_bytes((ROOT / "tool/gate-m2.sh").read_bytes())
 (empty / "tool/m2-pages.txt").write_text("# no page\n")
 (empty / "tool/m2b-pages.txt").write_text("")
+(empty / "tool/m3-pages.txt").write_text("")
 expect("a table without a page", ["bash", str(empty / "tool/gate-m2.sh")], 2)
 (empty / "tool/m2-pages.txt").unlink()
 expect("no table", ["bash", str(empty / "tool/gate-m2.sh")], 2)
