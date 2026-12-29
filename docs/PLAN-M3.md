@@ -46,9 +46,12 @@
 - `alternate`는 대소문자를 가리지 않는다. Chrome은 `title`이 없으면 소문자로 적은 것만 알아본다: `rel="ALTERNATE stylesheet"`를 적용한다(측정). `title`이 있으면 우리와 같다.
 - 이름이 `.css`인 심볼릭 링크는 가리키는 파일의 이름을 보지 않는다. Chrome은 그 이름도 `.css`여야 한다(측정).
 - `type`의 앞뒤에서 `&nbsp;`도 지운다. `<math>` 안의 `<link>`도 쓴다(MathML을 HTML로 읽는 지금의 한계). `<noscript>` 안의 것은 스크립트를 끈 Chrome처럼 쓴다. 모두 측정.
-- quirks 문서는 같은 서버의 `text/plain` 시트도 받지만(측정) 우리는 언제나 `text/css`나 빈 `Content-Type`만 받는다.
-- `<base href>`를 읽지 않아(URL까지) 그 폴더의 것 대신 페이지 옆의 시트를 쓸 수 있다. `<style>` 안의 `@import`도 그렇다(측정).
-- `file:`, `//localhost/…`, `data:`로 적은 주소는 읽지 않는다(URL까지). Chrome은 셋 다 읽고, `file:red.css`도 상대 주소로 읽는다(측정).
+- quirks 문서는 같은 서버의 `text/plain` 시트도, `data:`라면 어떤 형식의 시트도 받는다(측정). 우리는 언제나 `text/css`나 빈 `Content-Type`만, `data:`는 `text/css`만 받는다. `application/x-unknown-content-type`은 Chrome이 표준 문서에서도 받는다(측정).
+- `<math>` 안의 `<base>`도 쓴다(위의 `<link>`와 같은 까닭, 측정).
+- `image/svg+xml`이라고 적은 `data:`의 PNG를 그린다. Chrome은 그리지 않는다(측정).
+- 첫 `IDAT`에서 끊긴 PNG는 Chrome에서는 크기가 있고(측정) 우리에게는 없다. 디코더의 차이다.
+- `<base>`의 주소가 12,288자보다 길면 거기서는 아무것도 읽지 않는다. 그런 경로의 파일은 없다.
+- 한 페이지의 요청 5,000개와 규칙 50만 개의 한도(2.2절).
 - `integrity`를 확인하지 않는다. Chrome은 맞지 않는 시트를 버린다(측정).
 - `rel`에 `manifest`가 함께 있거나 `xalternate`처럼 `alternate`가 들어 있기만 한 낱말이 있으면 Chrome은 쓰지 않는다(측정). 우리는 쓴다.
 - `/sys`의 파일은 스스로 일반 파일이고 비지 않았다고 하므로 읽는다. `/proc`의 파일은 비었다고 해서 읽지 않는다.
@@ -63,6 +66,7 @@
 - 인코딩을 적지 않은 시트는 언제나 UTF-8로 읽는다. Chrome은 부른 문서나 시트의 인코딩을 쓴다.
 - 호스트는 ASCII 이름과 점 찍은 네 수만. 국제화 도메인, IPv6 글자 주소, `127.1` 같은 줄임, `user:pass@`는 실패다.
 - `file:`의 호스트는 비었거나 `localhost`일 때만. Chrome은 `file://127.0.0.1/…`도 읽는다(측정).
+- `file://?a`에서 Chrome은 경로를 비워 두고 우리는 `/`로 본다. `data:` 뒤의 `/`나 `//`는 정리하지 않는다(내용은 같다). 둘 다 `new URL()`과의 비교에서 나왔다(8.3절).
 - 본문이 `Content-Length`보다 짧거나 chunked가 끝나지 않은 문서는 실패다. Chrome의 `--dump-dom`은 이때 끝나지 않아 무엇이 보이는지 모른다. 시트와 이미지는 Chrome도 버린다(측정).
 
 ### 1.5 레퍼런스가 틀린 것
@@ -109,8 +113,9 @@ Chrome 쪽은 모두 측정, 레퍼런스 쪽은 코드를 읽은 것이다.
 | 일반 파일만: 장치, 파이프, 폴더, `/proc`은 거절. 열기 전과 뒤에 확인 | | **있음** `open`, `read`. 시트도 같은 함수로 | `/dev/zero`, `/dev/stdin` |
 | 경로의 NUL과 `%2F` | 거절 | **있음** `unescape` | |
 | `..` | 루트에서 멈춤 | 있음(조금 다르게) | 2.1절의 규칙이 막는 것이지 `..`가 아니다. 로컬 페이지는 어디든 읽을 수 있다(Chrome과 같음) |
-| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | 새로 | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB. `<style>`의 글도 세지만 버리지는 않는다. 남은 것보다 큰 파일은 읽지 않고, 한도도 쓰지 않는다 |
-| 한 페이지의 요청(파일, `data:`, 리다이렉트 포함) | 5,000 | HTTP에서 | 최대 145. 서로 두 번씩 부르는 `@import` 사슬은 2ⁿ으로 늘지만, 읽은 글이 8 MB를 쓰므로 많아야 70만 개에서 끝난다. 깊은 폴더에서는 그래도 30초가 넘는다(8.2절) |
+| 한 페이지의 시트 글의 합, http로 온 HTML | 각 8 MB | 시트는 **있음** `loader.rs`. HTML은 HTTP에서 | CSS 1 / 5 / 10 MB가 82 / 369 / 723 MB와 0.09 / 0.40 / 0.77초(측정). 385쪽의 최대가 1.4 MB와 4.4 MB. `<style>`의 글도 세지만 버리지는 않는다. 남은 것보다 큰 파일은 읽지 않고, 한도도 쓰지 않는다 |
+| 한 페이지의 요청(파일, `data:`, 리다이렉트 포함) | 5,000 | **있음** `Loader::get`. 리다이렉트는 HTTP에서 | 최대 145. 실패한 것도 센다. 시트가 이미지보다 먼저 쓴다. 다시 나온 이미지 주소는 요청이 아니다 |
+| 한 페이지의 복합 셀렉터와 선언의 합 | 500,000 | **있음** `sheets.rs` | 최대 약 4만 4천. 넘는 규칙과 그 뒤의 것은 모두 버린다. `<style>`의 것도 버리고, `style=`은 세지 않는다. 시트는 자기가 부른 시트보다 먼저 센다. `a{}`만 8 MB면 1,317 MB에서 623 MB가 된다 |
 | `@import`의 깊이 | 32, 조상과 같은 URL은 건너뜀 | **있음** `sheets.rs`. 경로를 바이트로 비교한다 | 최대 2. 재귀의 한도(PLAN 2.3절) |
 | 리다이렉트 | 20 | 새로 | Chrome |
 | 한 요청의 시간 | 10초(모든 리다이렉트와 본문까지) | 새로 | 1바이트씩 흘리는 서버. 읽기마다가 아니라 끝나는 시각으로 잰다 |
@@ -141,6 +146,8 @@ pub enum Url {
 impl Url {
     /// Without its fragment. `None` for what is not valid or cannot be loaded.
     pub fn parse(text: &str, base: Option<&Url>) -> Option<Url>;
+    /// What the addresses after a `<base>` with this `href` start from. `None` if nothing can be loaded from there.
+    pub fn base(&self, href: &str) -> Option<Url>;
     /// `path` is absolute.
     pub fn from_path(path: &Path) -> Option<Url>;
     /// `None` also for a name with a `/` or a NUL in it.
@@ -192,11 +199,13 @@ pub fn dump(stage: DumpStage, html: &str, css: Option<&str>, viewport_width: f32
 pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 ```
 
+URL 패키지에서 달라진 것: `Url::base`가 더해졌다(틀린 `<base>`는 없는 것이 아니라 그 뒤로 아무것도 읽지 못하게 한다, 측정). `Resource`의 `content_type`은 CHARSET이, `Kind::Page`와 `Loader`의 `public`, `until`은 HTTP가 넣는다. 지금은 쓰는 곳이 없다. `css`에는 `parse_stylesheet_within(css, media, left: &mut usize)`이 더해졌다. `load_images`는 크레이트 안의 함수가 되었다: 스타일 전에 `find_images`가 `<img>`와 `<base>`를 찾고, 시트를 버린 뒤에 읽는다.
+
 약속:
 
 1. LINK과 IMPORT는 `Url`과 `Loader` 없이 지금의 `base: Option<&Path>`로 만든다. URL 패키지가 `render`, `dump`, `load_images`, `author_sheets`를 한 번에 바꾼다(부르는 곳 13줄, 측정). 먼저 보이게 하려고 치르는 값이고 버리는 코드는 `resolve` 하나다.
 2. **명령줄에 적은 경로는 지금처럼 `std::fs::read`로 읽는다.** `/dev/stdin`과 `<(…)`가 된다. `Loader`의 규칙은 페이지가 부른 것에만 건다.
-3. 상대 URL의 기준은 리다이렉트 **뒤의** URL이다(측정). `@import`는 자기 시트의 URL, 나머지는 첫 `<base href>`나 페이지의 URL.
+3. 상대 URL의 기준은 리다이렉트 **뒤의** URL이다(측정). `@import`는 자기 시트의 URL, 나머지는 첫 `<base href>`나 페이지의 URL. `<base>`보다 앞에 있는 요소는 페이지의 URL에서 시작한다(측정).
 4. HTML의 인코딩: BOM → `Content-Type`의 `charset` → `<meta>` → 옳은 UTF-8인 로컬 파일은 UTF-8 → windows-1252. 인코딩을 적지 않은 UTF-8이 **http에서는 깨져 보이는 것이 Chrome과 같다**(측정). `<meta>`가 UTF-16이라고 하면 UTF-8이다. 모르는 이름은 없는 것으로 본다.
 5. 시트의 인코딩: BOM → `Content-Type` → `@charset "…";` → UTF-8.
 6. 응답의 헤더와 본문: `Transfer-Encoding: chunked`가 `Content-Length`를 이긴다. 서로 다른 `Content-Length` 둘은 실패, 1xx는 건너뜀, LF만 있는 줄도 받음, 상태 줄이 없으면(HTTP/0.9) 실패, 둘 다 없으면 연결이 끝날 때까지(HTTP/1.0). 모두 Chrome과 같다(측정).
@@ -228,7 +237,8 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 - `@import`는 `@charset`, `@layer` 문장, 모르는 at-rule, 못 쓰는 규칙 뒤에서는 되고, 다른 규칙이나 `@media`, `@namespace` 뒤에서는 안 된다. URL 뒤의 글을 그대로 `media_matches`에 넘긴다(`layer`와 `supports()`는 못 읽는 질의라 저절로 거짓이 된다). 블록이 붙으면 무효다.
 - 시험(`8866dd1`): `import_urls`, `import_dropped_when_invalid_or_print`(`css`), `imports_cascade_before_their_sheet`(`paint`). `layer`와 `supports`, 기능이 든 질의의 기대값은 1.3절과 1.5절대로 고친다. 새로: 자신을 부름, a→b→a, 시트의 폴더에서 찾기, 서로 두 번씩 부르는 시트 40개.
 
-**URL.** 소유: `crates/url` 전부, `engine/src/{lib,loader,files,sheets,images,dump}.rs`, `cli/src/main.rs`.
+**URL.** 소유: `crates/url` 전부, `engine/src/{lib,loader,files,sheets,images,dump}.rs`, `cli/src/main.rs`, 한도에는 `css/src/{lib,parser}.rs`.
+- **끝났다.** 결과는 8.3절.
 - WHATWG URL의 `file:`, `http:`, `data:`만. 탭과 줄바꿈 지우기, `\`는 `/`, `.`과 `..`(`%2e`도), 이스케이프, 기본 포트. 끝의 `/`는 남긴다(`a.png/`는 파일이 아니다).
 - `Loader`는 여기서 `file:`과 `data:`만 한다. `https:`와 `http:`를 명령줄에 적으면 알아볼 수 있는 오류를 낸다.
 - 시험: `resolve.rs`의 여섯(`relative_path_becomes_cwd_joined_file_url` … `join_relative_against_dir_base`), `data.rs`의 열셋에서 둘을 바꾼 것(`over_cap_is_bad_data_url`은 `Loader`의 한도로, `final_url_is_the_data_url`은 `Loader`의 시험으로), `loader.rs`의 `local_loader_reads_temp_file`과 `local_loader_missing_file_is_not_found`, `router.rs`의 `unsupported_scheme_is_rejected`, `file_scheme_routes_to_local`, `data_scheme_routes_to_data`, `paint`의 `render_document_relative_img_resolves_and_loads`, `render_document_subdir_img_resolves`, `data_img_renders_pixels`, `data_css_link_applies_plain`, `data_css_link_applies_base64`, `malformed_data_subresources_no_panic`. 지금의 `resolve_relative_and_absolute`의 표는 모두 살아남아야 한다(루트 위의 `..`와 `File:`만 바뀐다). 새로: 무작위 바이트로 `parse`가 죽지 않고 결과를 다시 넣으면 같음, `data:`의 측정한 꼴 열둘.
@@ -318,7 +328,7 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 
 **꼴의 표.** 약 400가지 꼴을 `<style>`, 링크된 파일, quirks 문서에서 Chrome과 비교했다. 다른 것은 모두 1.4절에 적은 것이다.
 
-**읽는 파일의 수.** 실패한 파일과 너무 큰 파일은 한도를 쓰지 않지만 부르는 글이 한도를 쓰므로, 끝없이 읽게 할 수는 없다. 파일 하나를 부르는 데 12바이트 이상이 들어(파일 끝의 닫지 않은 `@import'.css`) `@import`로는 많아야 70만 개다(`<link>`는 HTML의 크기만큼). 가장 많이 연 것은 검토에서 638,911개였다(`@import'b.css` 13바이트). 요청 5,000개의 한도는 만들지 않았다. HTTP에서 넣는다.
+**읽는 파일의 수.** 실패한 파일과 너무 큰 파일은 한도를 쓰지 않지만 부르는 글이 한도를 쓰므로, 끝없이 읽게 할 수는 없다. 파일 하나를 부르는 데 12바이트 이상이 들어(파일 끝의 닫지 않은 `@import'.css`) `@import`로는 많아야 70만 개다(`<link>`는 HTML의 크기만큼). 가장 많이 연 것은 검토에서 638,911개였다(`@import'b.css` 13바이트). 요청 5,000개의 한도는 만들지 않았다. URL에서 넣었다(8.3절).
 
 **적대적인 입력.** 5절의 셋은 두 빌드 모두 한도 안이다: 서로 두 번씩 부르는 시트 40개는 0.6~0.9초, 68 MB(Rattle은 0.8~1.6초, 58 MB), 깊이 1,000인 사슬 0.01초, `@import` 10만 줄 0.3초, 81 MB(Rattle 0.3~0.5초, 98 MB). 자신을 가리키는 폴더 링크로 자신을 두 번씩 부르면 두 빌드 모두 1.0초다. 넘는 것은 다음과 같다:
 
@@ -329,7 +339,7 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 | `@import` 뒤에 `,` 8 MB | 0.4초, 545 MB | 0.3초, 535 MB |
 | `@import`만 20 MB인 `<style>`(한도를 세지만 버리지 않는다) | 2.5초, 382 MB | 2.4초, 329 MB |
 
-**깊은 폴더.** 검토에서 폴더 100개 아래의 시트 32개가 차례로 부르고 마지막이 없는 파일을 49만 번 부르는 데 86초가 걸렸다. 부르는 시트들과 경로를 이름마다 비교했기 때문이고, 바이트로 비교하니 1.7초(두 빌드 모두 1.6~1.8초)다. 같은 경로를 `./`, `//`, `sub/..`로 달리 적어도 순환은 끝난다. 남는 것은 커널이다: 파일을 찾을 때마다 폴더를 차례로 지나 1,800개면 한 번에 약 0.06밀리초이고, 35초 가운데 우리 코드는 1.4초(Rattle 2.0초) 이하다. 같은 폴더의 파일을 부르는 `<link>`도 하나에 그만큼 든다. 요청 5,000개의 한도가 있으면 약 0.3초가 된다(계산). HTTP 전에 넣을지는 소유자가 정한다.
+**깊은 폴더.** 검토에서 폴더 100개 아래의 시트 32개가 차례로 부르고 마지막이 없는 파일을 49만 번 부르는 데 86초가 걸렸다. 부르는 시트들과 경로를 이름마다 비교했기 때문이고, 바이트로 비교하니 1.7초(두 빌드 모두 1.6~1.8초)다. 같은 경로를 `./`, `//`, `sub/..`로 달리 적어도 순환은 끝난다. 남는 것은 커널이다: 파일을 찾을 때마다 폴더를 차례로 지나 1,800개면 한 번에 약 0.06밀리초이고, 35초 가운데 우리 코드는 1.4초(Rattle 2.0초) 이하다. 같은 폴더의 파일을 부르는 `<link>`도 하나에 그만큼 든다. 요청 5,000개의 한도가 있으면 약 0.3초가 된다(계산). URL에서 넣으니 0.5초다(8.3절).
 
 **CSS 파서의 메모리.** 벡터는 처음에 네 칸을 잡는데 규칙의 벡터는 거의 한 칸만 쓴다. 다 읽은 뒤 남는 칸을 돌려주게 했다. 보통 페이지의 시간은 같다(시트가 가장 큰 12쪽의 합이 전과 후 모두 1.14초). 파서만 재면 조금 느리다: 320 kB에 6.0 → 7.0밀리초, 2.4 MB에 48 → 57밀리초(검토에서 잰 중앙값).
 
@@ -342,4 +352,27 @@ pub fn load_images(doc: &Document, loader: Option<&mut Loader>) -> ImageStore;
 | 한 규칙에 `b:c;` | 1,303 MB | 1,016 MB | 858 MB |
 | 보통의 규칙 | 677 MB | 469 MB | 440 MB |
 
-`a{}`는 아직 700 MB를 넘는다. 280만 개의 규칙 하나에 약 460바이트가 든다. 그 가운데 270이 규칙이고 나머지가 `style`의 목록이다. 토큰만으로도 400 MB라, 작은 수정으로는 되지 않는다. **제안(만들지 않았다):** 한 페이지의 복합 셀렉터와 선언을 합쳐 50만 개까지만 받고 그 뒤의 규칙은 버린다. 385쪽의 최대는 합쳐 약 4만 4천 개(규칙 10,309개, 복합 셀렉터 24,710개, 선언 18,859개)다. 50만 개의 규칙 뒤를 건너뛰는 블록으로 채운 8 MB로 흉내 내면 650~668 MB다. `.a`만 8 MB인 셀렉터 하나(760 MB)는 이 한도로 줄지 않는다.
+`a{}`는 아직 700 MB를 넘는다. 280만 개의 규칙 하나에 약 460바이트가 든다. 그 가운데 270이 규칙이고 나머지가 `style`의 목록이다. 토큰만으로도 400 MB라, 작은 수정으로는 되지 않는다. **제안(URL에서 만들었다, 8.3절):** 한 페이지의 복합 셀렉터와 선언을 합쳐 50만 개까지만 받고 그 뒤의 규칙은 버린다. 385쪽의 최대는 합쳐 약 4만 4천 개(규칙 10,309개, 복합 셀렉터 24,710개, 선언 18,859개)다. 50만 개의 규칙 뒤를 건너뛰는 블록으로 채운 8 MB로 흉내 내면 650~668 MB다. `.a`만 8 MB인 셀렉터 하나(760 MB)는 이 한도로 줄지 않는다.
+
+### 8.3 URL
+
+모두 측정(2026-12-29, `d2f6abb` 기준). 385쪽은 8.1절과 같은 방법이다.
+
+**385쪽.** 시트를 파일로 읽을 때 맞게 보이는 쪽이 222에서 **226**이 되었다. 새로 맞은 4쪽은 모두 `data:` 이미지가 있는 쪽이다. 맞다가 틀린 쪽도 틀린 채로 더 멀어진 쪽도 없다. 시트가 가장 큰 12쪽의 시간과 메모리는 같다(합 1.17초와 1.18초).
+
+**주소.** 46,422개(그 가운데 30,000개는 무작위)를 Chrome의 `new URL()`과 비교했다. 1,244개가 다르고 모두 설명된다: 받지 않기로 한 호스트(ASCII가 아닌 것 245, 줄인 수 266)가 511개, 내용이 같은 `data:`의 적는 법이 568개, 같은 파일인 여러 `/`가 67개, `file://?a`가 98개다.
+
+**읽기.** `<base>`, `data:`, `file:`의 꼴 219가지를 표준과 quirks 문서로 그려 Chrome이 무엇을 읽는지와 비교했다. 438쪽 가운데 27쪽이 다르고 모두 1.4절에 적었다. 여기서 우리 오류 하나를 찾아 고쳤다: 이미지를 스타일 뒤에 읽어서, `<select>` 안의 `<base>`가 시트에만 걸리고 이미지에는 걸리지 않았다. `<template>` 안의 이미지는 이제 읽지 않는다(Chrome과 같음).
+
+**적대적인 입력.** 5절의 것(10 MB `data:`, `../` 100만 개, `%` 100만 개, NUL)은 두 빌드 모두 0.2초, 110 MB 이하다. 그 밖의 40가지 가운데 2초나 300 MB를 넘는 것은 `data:`에 담은 `a{}` 8 MB(아래)와 `<base>` 100만 개(423 MB, `main`은 409 MB)다. 장치와 파이프는 `file:`, `<base>`, `data:` 시트의 `@import` 어디로도 열리지 않는다.
+
+| 한도의 효과 | 전 | 후 | Rattle, 후 |
+|---|---:|---:|---:|
+| 폴더 1,800개 아래의 시트가 없는 파일을 49만 번 부름 | 33초 | **0.5초** | 0.5초 |
+| `@import`만 20 MB인 `<style>` | 3.3초, 382 MB | 0.6초, 382 MB | 0.5초, 329 MB |
+| `a{}` 8 MB | 1,317 MB | **623 MB** | 565 MB |
+| `a{b:c}` 8 MB | 1,240 MB | 662 MB | 575 MB |
+| 한 규칙에 `b:c;` 8 MB | 1,016 MB | 650 MB | 566 MB |
+| `.a`만 8 MB인 셀렉터 하나 | 760 MB | 760 MB | 632 MB |
+
+아직 넘는 것: `@import` 뒤에 `(` 8 MB(4.6초, 672 MB, 전과 같음). 복합 셀렉터 하나는 길이와 관계없이 하나로 세므로 `.a`는 줄지 않는다.
