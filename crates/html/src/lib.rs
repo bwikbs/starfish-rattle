@@ -1411,7 +1411,7 @@ mod tests {
     #[test]
     fn raw_text_elements_keep_their_text() {
         for tag in [
-            "style", "script", "title", "textarea", "noembed", "noframes",
+            "style", "script", "title", "textarea", "iframe", "noembed", "noframes",
         ] {
             let html = format!("<p><b>x</p><{tag}>t</{tag}>");
             assert_eq!(brief(&html), format!("<p><b>x</></><{tag}>t</>"));

@@ -62,8 +62,8 @@ impl Viewport {
     }
 }
 
-/// The natural sizes in px of the decoded images, by the index of their `<img>`. One without a size
-/// is broken.
+/// The natural sizes in px of the decoded images, by the index of their `<img>`. An `<img>` without
+/// a size is broken.
 #[derive(Debug, Clone, Default)]
 pub struct ImageSizes {
     sizes: Vec<Option<(f32, f32)>>,

@@ -101,6 +101,7 @@ fn values_add_no_declarations() {
     let all = [
         ("img", "width"), ("img", "height"), ("img", "border"), ("img", "hspace"), ("img", "vspace"),
         ("img", "align"), ("div", "align"), ("body", "bgcolor"), ("body", "text"), ("font", "color"),
+        ("iframe", "frameborder"), ("iframe", "align"), ("body", "link"),
         ("font", "size"), ("font", "face"), ("ul", "type"), ("li", "type"), ("a", "href"), ("table", "width"),
         ("table", "border"), ("table", "cellspacing"), ("table", "align"), ("td", "valign"), ("td", "bgcolor"),
     ];

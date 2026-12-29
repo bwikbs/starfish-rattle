@@ -1,21 +1,97 @@
 // Ported from starfish-rs crates/layout/src/inline.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
-//! The size of an image.
+//! The size of an image, and of the room for embedded content.
 
-use starfish_style::ComputedStyle;
+use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_style::{ComputedStyle, integer};
 
+use crate::Cx;
+use crate::measure::TextMeasurer;
 use crate::sizes::{cut, edges, height_limits, width_limits};
+
+/// Whether the element shows something else than its children. An `<object>` does if it has no
+/// fallback content: nothing is loaded, so else that shows.
+// shortcut: Chrome gives no room to one without fallback whose `type` is that of a page or an image
+// and that does not load; do so when pages need it.
+pub(crate) fn is_replaced(doc: &Document, id: NodeId) -> bool {
+    match doc.tag_name(id) {
+        Some("img" | "iframe" | "video" | "canvas" | "embed" | "audio") => true,
+        Some("object") => {
+            let mut child = doc.first_child(id);
+            while let Some(c) = child {
+                let is_fallback = match doc.kind(c) {
+                    NodeKind::Text(t) => !t.chars().all(|c| c.is_ascii_whitespace()),
+                    _ => doc.tag_name(c) != Some("param"),
+                };
+                if is_fallback {
+                    return false;
+                }
+                child = doc.next_sibling(c);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What an element that `is_replaced` has without its style.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Natural {
+    pub size: (f32, f32),
+    /// A width and a height, both more than 0, that the ratio of the two is of.
+    pub ratio: Option<(f32, f32)>,
+}
+
+impl Natural {
+    /// The ratio is that of the size.
+    pub(crate) fn of(size: (f32, f32)) -> Natural {
+        let ratio = Some(size).filter(|(w, h)| *w > 0.0 && *h > 0.0);
+        Natural { size, ratio }
+    }
+}
+
+/// A broken image has nothing, and the style gives an `<audio>` all it has.
+pub(crate) fn natural<M: TextMeasurer>(node: NodeId, cx: &Cx<M>) -> Natural {
+    let number = |name: &str| {
+        let value = cx.doc.get_attribute(node, name)?;
+        i32::try_from(integer(value)?).ok().map(|n| n as f32)
+    };
+    let default = (300.0, 150.0);
+    match cx.doc.tag_name(node) {
+        Some("canvas") => Natural::of((
+            number("width").unwrap_or(default.0),
+            number("height").unwrap_or(default.1),
+        )),
+        // shortcut: with both attributes and `auto` for both sizes Chrome has it as wide as its
+        // container; do so when pages need it.
+        Some("video") => {
+            let px = |name: &str| {
+                let percent = cx.doc.get_attribute(node, name)?.contains('%');
+                number(name).filter(|_| !percent)
+            };
+            let ratio = Natural::of(px("width").zip(px("height")).unwrap_or_default()).ratio;
+            Natural {
+                size: default,
+                ratio,
+            }
+        }
+        Some("iframe" | "embed" | "object") => Natural {
+            size: default,
+            ratio: None,
+        },
+        _ => Natural::of(cx.images.get(node).unwrap_or_default()),
+    }
+}
 
 /// The other side of an image one side of which is `v` long, and `from` by nature.
 pub(crate) fn other_side(v: f32, from: f32, to: f32) -> f32 {
     cut(v * to / from)
 }
 
-/// The content size of an `<img>` (CSS 2.1 §10.3.2, §10.4, §10.6.2). Limits keep the ratio, if it
-/// has one. A broken image has no `natural` size: no ratio, 0 × 0. Without a `cb_width` its
-/// content width is being measured.
+/// The content size of a box that `is_replaced` (CSS 2.1 §10.3.2, §10.4, §10.6.2). Limits keep the
+/// ratio, if it has one. Without a `cb_width` its content width is being measured.
 pub(crate) fn replaced_size(
     style: &ComputedStyle,
-    natural: Option<(f32, f32)>,
+    natural: Natural,
     cb_width: Option<f32>,
     cb_height: Option<f32>,
 ) -> (f32, f32) {
@@ -24,11 +100,12 @@ pub(crate) fn replaced_size(
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
     let widths = width_limits(style, cb_width, pb_h);
     let heights = height_limits(style, cb_height, pb_v);
-    let (natural_w, natural_h) = natural.unwrap_or((0.0, 0.0));
-    let has_ratio = natural_w > 0.0 && natural_h > 0.0;
+    let (natural_w, natural_h) = natural.size;
+    let has_ratio = natural.ratio.is_some();
+    let (ratio_w, ratio_h) = natural.ratio.unwrap_or((1.0, 1.0));
     // The other side for this height, and for this width.
-    let across = |h: f32| other_side(h, natural_h, natural_w);
-    let down = |w: f32| other_side(w, natural_w, natural_h);
+    let across = |h: f32| other_side(h, ratio_h, ratio_w);
+    let down = |w: f32| other_side(w, ratio_w, ratio_h);
 
     let width = widths.size.map(|w| widths.clamp(w));
     let height = heights.size.map(|h| heights.clamp(h));
@@ -55,6 +132,10 @@ mod tests {
     use starfish_style::{BoxSizing, Length};
 
     const AUTO: Length = Length::Auto;
+    const PICTURE: Natural = Natural {
+        size: (40.0, 20.0),
+        ratio: Some((40.0, 20.0)),
+    };
 
     fn px(v: f32) -> Length {
         Length::Px(v)
@@ -66,7 +147,7 @@ mod tests {
 
     /// The size of a 40 x 20 image with `[size, min, max]` of each axis, in 200 x 100.
     fn sized(w: [Length; 3], h: [Length; 3], cb_height: Option<f32>) -> (f32, f32) {
-        replaced_size(&style(w, h), Some((40.0, 20.0)), Some(200.0), cb_height)
+        replaced_size(&style(w, h), PICTURE, Some(200.0), cb_height)
     }
 
     fn style(w: [Length; 3], h: [Length; 3]) -> ComputedStyle {
@@ -136,7 +217,7 @@ mod tests {
     #[test]
     fn a_broken_image_has_no_ratio() {
         let a = [AUTO; 3];
-        let size = |s: &ComputedStyle| replaced_size(s, None, Some(200.0), None);
+        let size = |s: &ComputedStyle| replaced_size(s, Natural::default(), Some(200.0), None);
         assert_eq!(size(&style(a, a)), (0.0, 0.0));
         assert_eq!(size(&style([px(30.0), AUTO, AUTO], a)), (30.0, 0.0));
         assert_eq!(size(&style(a, [px(30.0), AUTO, AUTO])), (0.0, 30.0));
@@ -148,18 +229,12 @@ mod tests {
         let a = [AUTO; 3];
         let mut s = style([pc(50.0), AUTO, pc(10.0)], a);
         // While the content is measured there is no width to take a part of.
-        assert_eq!(
-            replaced_size(&s, Some((40.0, 20.0)), None, None),
-            (40.0, 20.0)
-        );
+        assert_eq!(replaced_size(&s, PICTURE, None, None), (40.0, 20.0));
         s = style([px(80.0), AUTO, AUTO], a);
         s.box_sizing = BoxSizing::BorderBox;
         (s.padding_left, s.padding_top) = (px(10.0), px(3.0));
         s.border_right_width = 10.0;
         // The ratio is that of the content.
-        assert_eq!(
-            replaced_size(&s, Some((40.0, 20.0)), Some(200.0), None),
-            (60.0, 30.0)
-        );
+        assert_eq!(replaced_size(&s, PICTURE, Some(200.0), None), (60.0, 30.0));
     }
 }

@@ -18,7 +18,7 @@ use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, 
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::replaced::{other_side, replaced_size};
+use crate::replaced::{Natural, natural, other_side, replaced_size};
 use crate::sizes::{
     Limits, cut, gap, height_limits, nearest, resolve_if_known, width_limits,
 };
@@ -117,8 +117,7 @@ struct Item {
 
 /// An item that is an image.
 struct Image {
-    /// Its width and height, if it has a size.
-    natural: Option<(f32, f32)>,
+    natural: Natural,
     /// The main size its other one gives it, or its picture.
     main: f32,
 }
@@ -246,7 +245,7 @@ impl Flex {
         };
         let cross_size = [s.width, s.height][self.cross];
         let image = (b.kind == BoxKind::Image).then(|| {
-            let natural = cx.images.get(b.style.node());
+            let natural = natural(b.style.node(), cx);
             let mut s = s.clone().into_owned();
             if self.main == X {
                 [s.width, s.min_width, s.max_width] = [Length::Auto; 3];
@@ -255,7 +254,7 @@ impl Flex {
             }
             let (w, h) = replaced_size(&s, natural, Some(width), self.known[Y]);
             Image {
-                natural: natural.filter(|(w, h)| *w > 0.0 && *h > 0.0),
+                natural,
                 main: [w, h][self.main],
             }
         });
@@ -318,7 +317,7 @@ impl Flex {
             it.size[self.cross] = cross;
         }
         let (min, max) = if let Some(image) = &it.image {
-            let main = match (fills, image.natural) {
+            let main = match (fills, image.natural.ratio) {
                 (Some(h), Some((w, of))) if self.main == X => other_side(h, of, w),
                 (Some(w), Some((of, h))) => other_side(w, of, h),
                 _ => image.main,
@@ -436,8 +435,8 @@ impl Flex {
             if let Some(image) = it.image.as_ref().filter(|_| fills.is_none()) {
                 let limits = it.limits[X];
                 let of_height = || {
-                    let natural = image.natural;
-                    natural.map_or(0.0, |(w, h)| other_side(it.size[Y], h, w))
+                    let Natural { size, ratio } = image.natural;
+                    ratio.map_or(size.0, |(w, h)| other_side(it.size[Y], h, w))
                 };
                 it.size[X] = limits.clamp(limits.size.unwrap_or_else(of_height));
             }

@@ -14,6 +14,7 @@ use starfish_style::{
 use crate::block::{MeasureKey, Measured};
 use crate::dimensions::{Dimensions, EdgeSizes, Rect};
 use crate::intrinsic::ContentWidths;
+use crate::replaced::is_replaced;
 use crate::sizes::edges;
 use crate::text::{collapse, is_letter, makes_a_line, transform};
 
@@ -48,8 +49,8 @@ pub enum BoxKind {
     InlineBlock,
     /// The marker of a list item. `text` is one of `"•"`, `"◦"`, `"▪"`, or a number: `"1."`.
     Marker,
-    /// An `<img>` with a `src`. No children. Its natural size is that of `style.node()` in
-    /// `ImageSizes`.
+    /// An `<img>` with a `src`, or an element for embedded content, such as `<iframe>`, which is only
+    /// the room for it. No children.
     Image,
 }
 
@@ -463,8 +464,10 @@ fn box_type(
         Display::TableCell => Some(TablePart::Cell),
         _ => None,
     };
-    let kind = if doc.tag_name(id) == Some("img") {
+    if doc.tag_name(id) == Some("img") {
         doc.get_attribute(id, "src")?;
+    }
+    let kind = if is_replaced(doc, id) {
         return Some((BoxKind::Image, level, None));
     } else if level != Level::Inline {
         BoxKind::BlockContainer
@@ -842,7 +845,7 @@ fn is_blank(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
     let b = tree.get(id);
     match (b.level, b.kind) {
         _ if b.part == Some(TablePart::Table) => false,
-        (Level::Float | Level::Positioned, _) => true,
+        (Level::Float | Level::Positioned, _) | (Level::Block, BoxKind::Image) => true,
         (_, BoxKind::BlockContainer | BoxKind::AnonymousBlock | BoxKind::InlineBox) => {
             let takes_room =
                 b.kind == BoxKind::InlineBox && inline_edges(styled, b, 0.0) != [0.0; 2];

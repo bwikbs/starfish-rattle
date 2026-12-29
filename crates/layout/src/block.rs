@@ -17,7 +17,7 @@ use crate::inline::{layout_inline, marker_extent};
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
 use crate::measure::TextMeasurer;
-use crate::replaced::replaced_size;
+use crate::replaced::{natural, replaced_size};
 use crate::sizes::{Limits, cut, edges, height_limits, width_limits};
 use crate::table::layout_table;
 
@@ -373,7 +373,7 @@ fn style_size<M: TextMeasurer>(
     };
     let mut height = given.height.or(heights.known());
     if b.kind == BoxKind::Image {
-        let natural = cx.images.get(b.style.node());
+        let natural = natural(b.style.node(), cx);
         let style = image_style(&style, pb_h, given);
         let (w, h) = replaced_size(&style, natural, Some(cb_width), cb_height);
         (width, height) = (Some(w), Some(given.height.unwrap_or(h)));

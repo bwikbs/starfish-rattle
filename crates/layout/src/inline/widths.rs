@@ -9,7 +9,7 @@ use crate::Cx;
 use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox, Level, TablePart, style_of};
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
-use crate::replaced::replaced_size;
+use crate::replaced::{natural, replaced_size};
 use crate::sizes::{cut_up, height_limits, width_limits};
 
 /// The `(min, max)` widths of the inline children, without making lines. For `content_widths`.
@@ -224,7 +224,7 @@ fn image_widths<M: TextMeasurer>(
     let pb = d.padding.left + d.padding.right + d.border.left + d.border.right;
     let pb_v = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
     let outside = d.margin.left + pb + d.margin.right;
-    let natural = cx.images.get(b.style.node());
+    let natural = natural(b.style.node(), cx);
     let (width, _) = match height {
         Some(h) => replaced_size(&with_height(&style, h, pb_v), natural, None, None),
         None => replaced_size(&style, natural, None, cb_height),
