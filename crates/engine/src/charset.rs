@@ -51,13 +51,10 @@ fn windows_1252(byte: u8) -> char {
     }
 }
 
+/// An odd byte at the end is dropped, as in Chrome.
 fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
     let units = bytes.chunks_exact(2).map(|pair: &[u8]| unit([pair[0], pair[1]]));
-    let mut text: String = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
-    if bytes.len() % 2 == 1 {
-        text.push(char::REPLACEMENT_CHARACTER);
-    }
-    text
+    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
 }
 
 /// The names of the Encoding Standard.
@@ -382,10 +379,13 @@ mod tests {
             let le: Vec<u8> = units.iter().flat_map(|u: &u16| u.to_le_bytes()).collect();
             assert_eq!(decode_html(&[b"\xFF\xFE", &le[..]].concat(), None, true).replace('\u{FFFD}', "?"), text, "{units:?}");
             let be: Vec<u8> = units.iter().flat_map(|u: &u16| u.to_be_bytes()).collect();
-            // An odd byte at the end.
+            // An odd byte at the end is dropped.
             let page = [b"\xFE\xFF", &be[..], b"x"].concat();
-            assert_eq!(decode_html(&page, None, true).replace('\u{FFFD}', "?"), format!("{text}?"), "{units:?}");
+            assert_eq!(decode_html(&page, None, true).replace('\u{FFFD}', "?"), text, "{units:?}");
         }
+        assert_eq!(decode_html(b"\xFF\xFE\x0A", None, true), "");
+        assert_eq!(decode_html(b"\xFF\xFEa\0\x0A", None, true), "a");
+        assert_eq!(decode_css(b"a\0\x0A", Some("text/css;charset=utf-16le")), "a");
     }
 
     /// Each as in Chrome.
