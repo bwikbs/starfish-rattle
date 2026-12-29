@@ -19,7 +19,7 @@ use images::{PageImages, find_images, load_images};
 
 pub use dump::{DumpStage, dump};
 pub use images::{MAX_IMAGE_PIXELS, MAX_PAGE_PIXELS};
-pub use loader::{Loader, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_REQUESTS, MAX_PAGE_SHEETS, load_page};
+pub use loader::{Loader, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_HTML, MAX_PAGE_REQUESTS, MAX_PAGE_SHEETS, load_page};
 pub use sheets::MAX_PAGE_PARTS;
 pub use starfish_font::FontDb;
 pub use starfish_raster::Pixmap;

@@ -257,7 +257,7 @@ mod tests {
             // The file is there, but its type is told by the name as it is written.
             "rel=stylesheet href=r.%63ss", "rel=stylesheet href=r%2Ecss",
             "rel=stylesheet href=//localhost/r.css", "rel=stylesheet href=sub%2Fs.css",
-            "rel=stylesheet href=http:r.css", "rel=stylesheet href=https://h/r.css",
+            "rel=stylesheet href=http://127.1/r.css", "rel=stylesheet href=https://h/r.css",
         ] {
             assert!(texts(&format!("<link {attributes}>"), &folder).is_empty(), "{attributes}");
         }
