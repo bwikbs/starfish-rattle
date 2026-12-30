@@ -98,6 +98,10 @@ pub(crate) fn emit_svg(b: &LayoutBox, doc: &Document, styled: &StyledTree, left:
     let mut root = svg;
     let mut next = Some(svg);
     while let Some(node) = next.filter(|n| styled.get(*n).is_some()) {
+        // Each `<svg>` climbs, so many that are deep count, too. A step takes some 10 ns.
+        if !left.take_bytes(1) {
+            return;
+        }
         around.extend(styled.get(node).and_then(|s| s.svg.as_deref()));
         root = node;
         next = doc.parent(node);
@@ -632,6 +636,10 @@ mod tests {
         let path = format!("<path d='M0 0H9V9Z{}'/>", " ".repeat(1024 * 1024 - 11));
         let html = format!("<svg>{}</svg><svg><rect width=9 height=9 /></svg>", path.repeat(17));
         assert_eq!(shapes_of(&list(&html, "")).len(), 15);
+        // What an `<svg>` is in counts, too: there is enough left for two of these, but not for one that is 400 deep.
+        let (path, small) = (format!("<path d='M0 0H9V9Z{}'/>", " ".repeat(MAX_BYTES - 411)), "<svg><rect width=9 height=9 /></svg>");
+        let html = format!("<svg>{path}</svg>{small}{}{small}", "<div>".repeat(400));
+        assert_eq!(shapes_of(&list(&html, "")).len(), 2);
         // The lines are for the page, too: 1024 of 1000 lines and what is around them.
         let path = format!("<path d='M0 0{}'/>", "H9V9".repeat(500));
         let html = format!("<svg>{}</svg>", path.repeat(1100));
