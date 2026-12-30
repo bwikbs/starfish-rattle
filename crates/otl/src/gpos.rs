@@ -3,7 +3,6 @@
 
 use crate::common::{
     charge, coverage_index, feature_lookups, glyph_class, last_not_after, subtables, table_at, u16_at,
-    work_budget,
 };
 use crate::{GlyphInfo, GlyphPosition};
 
@@ -14,6 +13,11 @@ struct Adjustment {
     first: GlyphPosition,
     /// `None` when the subtable has no values for the second glyph.
     second: Option<GlyphPosition>,
+}
+
+/// The steps for a word. Text fonts try up to 24 subtables for each glyph, few of which have it.
+fn work_budget(glyph_count: usize) -> usize {
+    glyph_count.saturating_mul(96).saturating_add(256)
 }
 
 pub(crate) fn position(gpos: &[u8], glyphs: &[GlyphInfo], positions: &mut [GlyphPosition]) {
@@ -54,8 +58,9 @@ fn add(position: &mut GlyphPosition, change: GlyphPosition) {
 /// A pair of classes without an adjustment still counts as found, with zero values: it keeps the
 /// later subtables of the lookup from applying.
 fn find_pair(table: &[u8], first: u16, second: u16, budget: &mut usize) -> Option<Adjustment> {
-    charge(budget)?;
+    charge(budget, 1)?;
     let index = coverage_index(table_at(table, 2)?, first)?;
+    charge(budget, 4)?;
     let formats = (value_format(table, 4)?, value_format(table, 6)?);
     let first_size = value_size(formats.0);
     let size = first_size + value_size(formats.1);

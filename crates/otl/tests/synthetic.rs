@@ -193,9 +193,9 @@ fn extreme_advances_saturate() {
 
 #[test]
 fn overlapping_tables_do_not_run_for_long() {
-    // 500 lookups that share 500 subtables that share 500 ligatures, none of which
-    // match: 10^8 comparisons for every glyph if nothing bounds the work.
-    let many = 500;
+    // 1,000 lookups that share 1,000 subtables that share 1,000 ligatures, none of which
+    // match: 10^9 comparisons for every glyph if nothing bounds the work.
+    let many = 1_000;
     let order: Vec<u16> = (0..many).collect();
     let mut gsub = table(b"latn", b"liga", &order, &[]);
     gsub.truncate(gsub.len() - 2);
@@ -246,16 +246,60 @@ fn what_a_word_reads_of_the_lists_is_bounded() {
     let is_used = |[scripts, features, lookups, times]: [u16; 4]| {
         substituted(&long_lists(scripts, features, lookups, times), &[5, 6]) == [(90, 0)]
     };
-    // 1024 + 2 * 256 steps, of which the ligature takes 3. A lookup takes one in the list and one of its own.
+    // 1024 + 2 * 1088 steps. A lookup takes one in the list and one of its own.
     for (under, over) in [
-        ([1530, 1, 1, 1], [1531, 1, 1, 1]),
-        ([1, 1530, 1, 1], [1, 1531, 1, 1]),
-        ([1, 1, 765, 1], [1, 1, 766, 1]),
-        ([1, 1, 1, 1530], [1, 1, 1, 1531]),
+        ([3179, 1, 1, 1], [3180, 1, 1, 1]),
+        ([1, 3179, 1, 1], [1, 3180, 1, 1]),
+        ([1, 1, 1590, 1], [1, 1, 1591, 1]),
+        ([1, 1, 1, 3179], [1, 1, 1, 3180]),
     ] {
         assert!(is_used(under), "{under:?}");
         assert!(!is_used(over), "{over:?}");
     }
+}
+
+/// Whether glyphs 1, 2, 3 and so on, `length` of them, become the last ligature after `others`, which have as
+/// many components and differ from the one after `same` on.
+fn is_found(length: u16, others: u16, same: u16) -> bool {
+    let after = 2 + 2 * (others + 1);
+    let mut words = vec![1, 8, 1, 14, 1, 1, 1, others + 1];
+    words.extend(vec![after; usize::from(others)]);
+    words.extend([after + 2 * (length + 1), 80, length]);
+    words.extend((2..=length).map(|k| if k <= same { k } else { 0 }));
+    words.extend([90, length]);
+    words.extend(2..=length);
+    let gsub = table(b"latn", b"liga", &[0], &[(LIGATURE, vec![be(&words)])]);
+    substituted(&gsub, &(1..=length).collect::<Vec<_>>()) == [(90, 0)]
+}
+
+#[test]
+fn an_icon_is_found_among_5000_that_start_alike() {
+    for length in 4..=30 {
+        assert!(is_found(length, 4999, 3), "{length}");
+    }
+}
+
+#[test]
+fn components_that_are_compared_count() {
+    // 1024 * 21 + 64 * 64 steps, and 16 for a ligature of which 63 components are right.
+    assert!(is_found(64, 1598, 63));
+    assert!(!is_found(64, 1599, 63));
+    assert!(is_found(64, 25_578, 4));
+    assert!(!is_found(64, 25_579, 4));
+}
+
+#[test]
+fn what_a_pair_reads_is_bounded() {
+    let is_kerned = |others: usize, first: u16| {
+        let mut subtables = vec![pairs(first, (4, 0), &[(9, &[-1])]); others];
+        subtables.push(pairs(5, (4, 0), &[(6, &[-30])]));
+        advances(&table(b"latn", b"kern", &[0], &[(PAIR, subtables)]), &[5, 6]) == [70, 100]
+    };
+    // 256 + 2 * 96 steps. A subtable takes 2, and 4 more if it has the first glyph.
+    assert!(is_kerned(219, 4));
+    assert!(!is_kerned(220, 4));
+    assert!(is_kerned(73, 5));
+    assert!(!is_kerned(74, 5));
 }
 
 #[test]

@@ -2,13 +2,19 @@
 // rustybuzz 0.20.1 (MIT, Copyright (c) HarfBuzz developers).
 
 use crate::GlyphInfo;
-use crate::common::{charge, coverage_index, feature_lookups, subtables, table_at, u16_at, work_budget};
+use crate::common::{charge, coverage_index, feature_lookups, subtables, table_at, u16_at};
 
 const LIGATURE: u16 = 4;
 const EXTENSION: u16 = 7;
 
 /// The longest sequence HarfBuzz matches. It also bounds the work of one comparison.
 const MAX_COMPONENTS: usize = 64;
+
+/// The steps for a word. In an icon font thousands of names can start with the same letters, and each has to
+/// be tried for a word of a few glyphs. Text fonts need up to 113, and 50 for each glyph.
+fn work_budget(glyph_count: usize) -> usize {
+    1024 + 1024 * glyph_count.min(20) + glyph_count.saturating_mul(64)
+}
 
 pub(crate) fn substitute(gsub: &[u8], glyphs: &mut Vec<GlyphInfo>) {
     let mut budget = work_budget(glyphs.len());
@@ -38,7 +44,7 @@ pub(crate) fn substitute(gsub: &[u8], glyphs: &mut Vec<GlyphInfo>) {
 
 /// The first ligature in the font's order that starts `run`, and how many glyphs it replaces.
 fn find_ligature(table: &[u8], run: &[GlyphInfo], budget: &mut usize) -> Option<(u16, usize)> {
-    charge(budget)?;
+    charge(budget, 16)?;
     if u16_at(table, 0)? != 1 {
         return None;
     }
@@ -48,7 +54,7 @@ fn find_ligature(table: &[u8], run: &[GlyphInfo], budget: &mut usize) -> Option<
     }
     let set = table_at(table, 6 + 2 * index)?;
     for i in 0..usize::from(u16_at(set, 0)?) {
-        charge(budget)?;
+        charge(budget, 1)?;
         let Some(ligature) = table_at(set, 2 + 2 * i) else { continue };
         let Some(count) = u16_at(ligature, 2) else { continue };
         let count = usize::from(count);
@@ -56,9 +62,11 @@ fn find_ligature(table: &[u8], run: &[GlyphInfo], budget: &mut usize) -> Option<
             continue;
         }
         // The first component is implied by the coverage, so the list starts at the second.
-        if (1..count).all(|k| u16_at(ligature, 2 + 2 * k) == Some(run[k].glyph_id)) {
+        let same = (1..count).take_while(|&k| u16_at(ligature, 2 + 2 * k) == Some(run[k].glyph_id)).count();
+        if same == count - 1 {
             return Some((u16_at(ligature, 0)?, count));
         }
+        charge(budget, same / 4)?;
     }
     None
 }

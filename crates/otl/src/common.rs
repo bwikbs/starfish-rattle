@@ -4,16 +4,11 @@
 // A font is untrusted: every read is checked, and `None` means "not there or malformed".
 
 /// Offsets in a font may overlap, so a small table can describe an enormous amount of work.
-/// Every entry of a list, lookup, subtable and ligature tried costs one step, and shaping stops when they
-/// run out. Text fonts take up to 144 steps for a word and 25 for each glyph, but in an icon font hundreds
-/// of ligatures can start with the same letter.
+/// Every entry of a list, lookup, subtable and ligature read costs steps, about by its time, and shaping
+/// stops when they run out.
 // shortcut: 1 MB of text can still take some seconds; count for the whole page if that is too much.
-pub(crate) fn work_budget(glyph_count: usize) -> usize {
-    glyph_count.saturating_mul(256).saturating_add(1024)
-}
-
-pub(crate) fn charge(budget: &mut usize) -> Option<()> {
-    *budget = budget.checked_sub(1)?;
+pub(crate) fn charge(budget: &mut usize, steps: usize) -> Option<()> {
+    *budget = budget.checked_sub(steps)?;
     Some(())
 }
 
@@ -41,7 +36,7 @@ pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4], budget: &mut usiz
     let script = script_table(scripts, b"latn", budget).or_else(|| script_table(scripts, b"DFLT", budget))?;
     let language = table_at(script, 0)?;
     for i in 0..usize::from(u16_at(language, 4)?) {
-        charge(budget)?;
+        charge(budget, 1)?;
         let record = 2 + 6 * usize::from(u16_at(language, 6 + 2 * i)?);
         if features.get(record..record + 4) != Some(&feature[..]) {
             continue;
@@ -49,7 +44,7 @@ pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4], budget: &mut usiz
         let list = table_at(features, record + 4)?;
         let mut lookups = Vec::new();
         for j in 0..usize::from(u16_at(list, 2)?) {
-            charge(budget)?;
+            charge(budget, 1)?;
             lookups.push(u16_at(list, 4 + 2 * j)?);
         }
         lookups.sort();
@@ -61,7 +56,7 @@ pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4], budget: &mut usiz
 
 fn script_table<'a>(scripts: &'a [u8], tag: &[u8; 4], budget: &mut usize) -> Option<&'a [u8]> {
     for i in 0..usize::from(u16_at(scripts, 0)?) {
-        charge(budget)?;
+        charge(budget, 1)?;
         let record = 2 + 6 * i;
         if scripts.get(record..record + 4) == Some(&tag[..]) {
             return table_at(scripts, record + 4);
@@ -78,7 +73,7 @@ pub(crate) fn subtables<'a>(
     extension: u16,
     budget: &mut usize,
 ) -> Option<Vec<&'a [u8]>> {
-    charge(budget)?;
+    charge(budget, 1)?;
     // shortcut: LookupFlag is ignored because the interface has no GDEF glyph classes; needed
     // once text with combining marks is shaped.
     let lookup = table_at(table_at(table, 8)?, 2 + 2 * usize::from(index))?;
@@ -88,7 +83,7 @@ pub(crate) fn subtables<'a>(
         return Some(found);
     }
     for i in 0..usize::from(u16_at(lookup, 4)?) {
-        charge(budget)?;
+        charge(budget, 1)?;
         let Some(subtable) = table_at(lookup, 6 + 2 * i) else { continue };
         if lookup_kind == kind {
             found.push(subtable);
