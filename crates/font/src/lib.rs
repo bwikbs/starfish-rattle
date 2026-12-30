@@ -588,9 +588,11 @@ mod tests {
     /// Layout asks for each inline box, and the `x` of a page's font can have many points.
     #[test]
     fn x_height_does_not_read_the_outline_each_time() {
-        let (f, start) = (db(), std::time::Instant::now());
-        for i in 0..2_000_000 {
-            assert_eq!(f.x_height(&font(400, 16.0 * (1 + i % 2) as f32)), 8.75 * (1 + i % 2) as f32);
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/m5/fonts/points.ttf");
+        let f = FontDb::from_bytes(std::fs::read(file).unwrap(), None).unwrap();
+        let start = std::time::Instant::now();
+        for i in 0..100_000 {
+            assert_eq!(f.x_height(&font(400, 10.0 * (1 + i % 2) as f32)), 7.0 * (1 + i % 2) as f32);
         }
         assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }

@@ -72,6 +72,12 @@ def ligature(others):
     return be(1, 0, 10, 30, 44) + names + be(1, 4, 4, 0, 1, 8) + found
 
 
+def many_points():
+    """An `x` of 16,129 points in one place, for `more`. All but the first are flags that say so 256 times."""
+    glyph = padded(be(1, 50, 700, 50, 700, 63 * 256, 0) + bytes([1] + [0x39, 255] * 63) + be(50, 700))
+    return {b"glyf": glyph, b"loca": be(0, 0, len(glyph) // 2)}
+
+
 def checksum(data):
     data = padded(data)
     return sum(struct.unpack(f">{len(data) // 4}I", data)) & 0xFFFFFFFF
@@ -111,6 +117,8 @@ FONTS = {
     "zero.ttf": font(500, ascent=0, descent=0, typo=(1000, -400, 100)),
     # Slow to shape, so that a long text does without its ligature.
     "many.ttf": font(500, b"wx", more={b"GSUB": ligature(400)}),
+    # An `x` that takes long to read.
+    "points.ttf": font(500, b"x", more=many_points()),
     # For icons.
     "icon.woff": woff(font(1000, [0xE001, 0xF015])),
 }

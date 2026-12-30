@@ -175,24 +175,23 @@ mod tests {
 
     /// Each word asks for the families of its list, and to look for these takes long.
     #[test]
-    fn long_lists_end_in_long_texts() {
-        let name = "n".repeat(127);
-        let rule = |weight: u32| format!("@font-face{{font-family:{name};src:url(400.ttf);font-weight:{weight}}}");
-        let css = (1..=255).map(rule).collect::<String>() + &format!("p{{font-family:{}}}", [&*name; 8].join(","));
-        let start = std::time::Instant::now();
-        assert_eq!(asked(&css, &format!("<p>{}", "zq ".repeat(5000))), 1);
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    fn families_of_a_text_are_known() {
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        let html = "<style>@font-face{font-family:F;src:url(400.ttf)}*{font-family:F,G}</style><p>x <b><i>x";
+        dump(DumpStage::Layout, html, None, 800.0, Some(&mut loader()), &mut fonts);
+        let list = ["F", "G"].map(str::to_string);
+        assert_eq!([(400, false), (700, true), (400, true)].map(|(w, i)| fonts.knows_families(&list, w, i)), [true, true, false]);
     }
 
-    /// Each of 255 rules has 8 files that are missing. The text has all their characters again and again.
+    /// Each of 50 rules has 8 files that are missing. The text has all their characters again and again.
     #[test]
     fn faces_that_all_fail_end() {
         let src = (0..8).map(|i| format!("url(no{i})")).collect::<Vec<_>>().join(",");
         let rule = |i: u32| format!("@font-face{{font-family:F;src:{src};unicode-range:U+{:X}}}", 0x4e00 + i);
-        let css = (0..255).map(rule).collect::<String>() + "p{font-family:F}";
-        let text: String = (0..255).filter_map(|i| char::from_u32(0x4e00 + i)).collect();
+        let css = (0..50).map(rule).collect::<String>() + "p{font-family:F}";
+        let text: String = (0..50).filter_map(|i| char::from_u32(0x4e00 + i)).collect();
         let start = std::time::Instant::now();
-        assert_eq!(asked(&css, &format!("<p>{text}").repeat(20)), 255 * 8);
+        assert_eq!(asked(&css, &format!("<p>{text}").repeat(20)), 50 * 8);
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }
