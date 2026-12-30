@@ -15,6 +15,7 @@ use crate::effects::{content_corners, emit_box, emit_lines, emit_marker};
 use crate::font_of;
 use crate::images::{ImageId, ImageStore};
 use crate::order::{Step, own_style, walk};
+use crate::svg::{Budget, emit_svg};
 
 /// The radii of the corners in px, `x` across and `y` down: top left, top right, bottom right, bottom
 /// left. Those of an element fit its sides: who makes a command scales them down as `RoundRect` does.
@@ -48,6 +49,9 @@ pub enum PaintCmd {
     Shadow { rect: Rect, corners: Corners, color: Rgba, blur: f32, spread: f32, offset: (f32, f32) },
     /// `corners` are those of `dest`, which is inside the border and the padding.
     Image { dest: Rect, corners: Corners, image: ImageId },
+    /// A shape of an `<svg>`: closed contours as lines `[x0, y0, x1, y1]` on the page, cut to `clip`, which is on whole
+    /// pixels. Nothing is rounded to them but the clip.
+    FillPath { lines: Vec<[f32; 4]>, even_odd: bool, color: Rgba, clip: Rect },
     /// What follows is painted only inside `rect`, if there is one, and inside all of `round`, up to the next `Clip`.
     /// It has no end of its own, and layers do not matter to it. `rect` is on whole pixels and in all of `round`.
     Clip { rect: Option<Rect>, round: Vec<(Rect, Corners)> },
@@ -67,6 +71,7 @@ pub fn build_display_list(
 ) -> Vec<PaintCmd> {
     let mut out = Vec::new();
     let mut decorations = Decorations::new(tree, fonts, canvas);
+    let mut left = Budget::new();
     let source = canvas_source(doc, styled, tree.get(tree.root()).style.node());
     let clips = Clips::new(tree, doc, styled);
     let mut clip = PaintCmd::Clip { rect: None, round: Vec::new() };
@@ -93,10 +98,11 @@ pub fn build_display_list(
             // Of other elements only the box is painted.
             // shortcut: Chrome also has a gray page for an <iframe> without a connection, and the controls of a
             // <video>; draw them when pages need it.
-            if let Some(style) = own_style(b, styled).filter(|s| s.visible)
-                && doc.tag_name(b.style.node()) == Some("img")
-            {
-                emit_image(b, style, images, &mut out);
+            match (own_style(b, styled), doc.tag_name(b.style.node())) {
+                (Some(style), Some("img")) if style.visible => emit_image(b, style, images, &mut out),
+                // What is in one that is hidden can show.
+                (_, Some("svg")) => emit_svg(b, doc, styled, &mut left, &mut out),
+                _ => {}
             }
         }
         Step::Paint(id, opacity) => {
@@ -264,8 +270,8 @@ mod tests {
 
     #[test]
     fn an_svg_is_only_its_box() {
-        // No frame, as that of an image that is not there, and nothing of what is in it.
-        let page = "<svg width=20 height=10>text<rect width=9 height=9></rect><desc>x</desc></svg>";
+        // No frame, as that of an image that is not there, and nothing of the text in it.
+        let page = "<svg width=20 height=10>text<desc>x</desc></svg>";
         assert_eq!(list(page, "body{margin:0}"), []);
         let cmds = list(page, "body{margin:0} svg{display:block;background:#ff0000;padding:1px}");
         assert_eq!(fills(&cmds), [(rect(0.0, 0.0, 22.0, 12.0), RED)]);

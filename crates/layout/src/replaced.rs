@@ -2,7 +2,7 @@
 //! The size of an image, an `<svg>`, and of the room for embedded content.
 
 use starfish_dom::{Document, NodeId, NodeKind};
-use starfish_style::{ComputedStyle, Length, Overflow, integer, svg_length};
+use starfish_style::{ComputedStyle, Length, Overflow, integer, svg_length, svg_number};
 
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::measure::TextMeasurer;
@@ -118,9 +118,7 @@ pub fn view_box(value: &str) -> Option<ViewBox> {
             rest = rest.strip_prefix(',').unwrap_or(rest);
             rest = rest.trim_start_matches(is_space);
         }
-        let (first, after) = rest.split_at(number_len(rest));
-        *number = first.parse().ok().filter(|n: &f32| n.is_finite())?;
-        rest = after;
+        (*number, rest) = svg_number(rest)?;
     }
     let [x, y, width, height] = numbers;
     (rest.is_empty() && width >= 0.0 && height >= 0.0).then_some(ViewBox {
@@ -129,22 +127,6 @@ pub fn view_box(value: &str) -> Option<ViewBox> {
         width,
         height,
     })
-}
-
-/// How many bytes of a number `s` starts with. Unlike in CSS and in `f32::from_str`, no point ends it (SVG 1.1 §4.2).
-fn number_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    let sign = |i: usize| i + usize::from(matches!(b.get(i), Some(b'+' | b'-')));
-    let digits = |i: usize| i + b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let mut len = digits(sign(0));
-    if b.get(len) == Some(&b'.') && digits(len + 1) > len + 1 {
-        len = digits(len + 1);
-    }
-    if matches!(b.get(len), Some(b'e' | b'E')) {
-        // Without digits it is no number, as it should be.
-        len = digits(sign(len + 1));
-    }
-    len
 }
 
 /// A ratio that a page gives. As in Chrome, there is none of two very small numbers, or one that is 0 as an `f32`.

@@ -8,6 +8,8 @@ mod effects;
 mod images;
 mod order;
 mod raster;
+mod svg;
+mod svg_path;
 
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, FontQuery, LineMetrics, TextMeasurer};

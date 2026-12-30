@@ -13,6 +13,7 @@ use crate::computed::{
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
+use crate::svg::{self, SvgStyle};
 use crate::values::{QUIRKY_EM, Units, length, number, positive_length, positive_number};
 
 /// Computed numbers stay within ±this. CSS leaves the supported range to the UA, and `1e999px` arrives
@@ -58,7 +59,9 @@ pub(crate) fn apply_wide_keyword(
     if is_word(c, "inherit") {
         copy(style, parent, name, true, pending)
     } else if is_word(c, "initial") {
-        copy(style, &ComputedStyle::initial(), name, false, pending)
+        // What is not there is inherited.
+        let svg = Some(Rc::new(SvgStyle::initial()));
+        copy(style, &ComputedStyle { svg, ..ComputedStyle::initial() }, name, false, pending)
     } else if is_word(c, "unset") {
         unset(style, name, parent, pending)
     } else {
@@ -131,7 +134,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             (style.custom, style.decorations) = (old.custom, old.decorations);
             // The end of the cascade makes it from `pending`.
             style.overflow = Overflow::Visible;
-            for name in ["border", "overflow", "box-shadow"] {
+            for name in ["border", "overflow", "box-shadow", "fill", "fill-opacity", "fill-rule"] {
                 copy(style, from, name, is_parent, pending);
             }
         }
@@ -263,6 +266,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "appearance" | "-webkit-appearance" => style.native = from.native,
         "border-collapse" => style.border_collapse = from.border_collapse,
         "border-spacing" => style.border_spacing = from.border_spacing,
+        name @ ("fill" | "fill-opacity" | "fill-rule" | "transform") => svg::copy(style, from, name, is_parent),
         _ => return false,
     }
     true
@@ -524,6 +528,7 @@ pub(crate) fn apply_declaration(
             // One value is for both, and the first of two is across.
             set(&mut style.border_spacing, spaces.map(|[across, down, ..]| [across, down]))
         }
+        name @ ("fill" | "fill-opacity" | "fill-rule" | "transform") => svg::apply(style, name, &decl.value, units),
         name => effects::apply(style, name, &decl.value, units, pending),
     }
 }
@@ -753,7 +758,7 @@ pub(crate) fn is_word(c: &Component, word: &str) -> bool {
 }
 
 /// The value of a property that takes a single keyword of `table`.
-fn one_of<T: Copy>(comps: &[Component], table: &[(&str, T)]) -> Option<T> {
+pub(crate) fn one_of<T: Copy>(comps: &[Component], table: &[(&str, T)]) -> Option<T> {
     single(comps, |c| table.iter().find(|(word, _)| is_word(c, word)).map(|(_, value)| *value))
 }
 
@@ -963,7 +968,7 @@ fn flex_of(comps: &[Component], basis: impl Fn(&Component) -> Option<Length>) ->
     }
 }
 
-fn opacity_of(c: &Component, units: &Units) -> Option<f32> {
+pub(crate) fn opacity_of(c: &Component, units: &Units) -> Option<f32> {
     let opacity = match (number(c), length(c, units)) {
         (Some(n), _) => n,
         (_, Some(Length::Percent(percent))) => percent / 100.0,

@@ -473,6 +473,7 @@ const ALL: &[(&str, &str)] = &[
     ("vertical-align", "top"), ("z-index", "1"), ("overflow", "hidden"), ("overflow-x", "hidden"),
     ("overflow-y", "hidden"), ("table-layout", "fixed"), ("appearance", "auto"),
     ("-webkit-appearance", "auto"), ("border-collapse", "collapse"), ("border-spacing", "1px 2px"),
+    ("fill", "red"), ("fill-opacity", ".5"), ("fill-rule", "evenodd"), ("transform", "scale(2)"),
 ];
 
 #[test]
@@ -507,7 +508,8 @@ fn a_border_inherits_currentcolor() {
 fn all_sets_every_property() {
     let html = "<div><h2 style='--x: 5px'>x</h2></div>";
     let parent = "div { color: red; font: italic 20px monospace; letter-spacing: 3px; border: 2px solid; overflow: hidden; \
-                  background: currentcolor; width: 50px; text-decoration: underline; line-height: 2; box-shadow: 1px 1px lime }";
+                  background: currentcolor; width: 50px; text-decoration: underline; line-height: 2; box-shadow: 1px 1px lime; \
+                  fill: lime; fill-opacity: .2; fill-rule: evenodd; transform: scale(3) }";
     let values: String = ALL.iter().map(|(name, value)| format!("{name}: {value};")).collect();
     let own = format!("h2 {{ --y: 1; {values} }}");
     for word in ["inherit", "initial", "unset"] {
@@ -625,7 +627,8 @@ fn all_can_take_the_box_of_a_pseudo_element() {
 
 #[test]
 fn every_property_takes_the_wide_keywords() {
-    for (name, value) in ALL {
+    // What an element inherits of `fill` and the like is not in its style: `fills` in svg.rs has their words.
+    for (name, value) in ALL.iter().filter(|(name, _)| !name.starts_with("fill")) {
         // Of the three parts of a border, two show only with the third.
         let base = if name.starts_with("border") && !name.ends_with("radius") && !name.ends_with("collapse") {
             "border: 3px solid;"

@@ -697,8 +697,8 @@ fn deep_decorations_are_limited() {
     assert_eq!((0..doc.len()).map(NodeId::from_index).map(count).max(), Some(32));
 }
 
-/// One for each element, so a new field has to be worth its bytes.
+/// One for each element, so a new field has to be worth its bytes. All that is only of SVG is one pointer.
 #[test]
 fn a_style_is_small() {
-    assert!(size_of::<ComputedStyle>() <= 512, "{}", size_of::<ComputedStyle>());
+    assert!(size_of::<ComputedStyle>() <= 520, "{}", size_of::<ComputedStyle>());
 }

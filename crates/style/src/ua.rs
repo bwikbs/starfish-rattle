@@ -72,7 +72,9 @@ dialog { position: absolute; border: solid; padding: 1em; background: white; col
 iframe { border: 2px solid; border-color: #9a9a9a #eee #eee #9a9a9a }
 audio  { width: 300px; height: 54px }
 svg    { overflow: hidden }
+svg a:link { color: inherit }
 [hidden]:not(svg), dialog:not([open]) { display: none }
+svg [hidden] { display: inline }
 audio:not([controls]), embed:not([src]):not([type]), svg iframe, svg video, svg canvas, svg audio, svg object {
   display: none !important }
 input, button, select, textarea {
