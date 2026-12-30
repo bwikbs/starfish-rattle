@@ -1,0 +1,358 @@
+# M6 계획
+
+CSS grid, 그리고 flex와 grid의 `order`를 넣는다. 까닭은 PLAN-M5.md 9.6절이다: 385쪽 가운데 272쪽이 맞고, grid만으로 12쪽, `order`만으로 2쪽이 더 맞게 된다. 시작점은 `039b8e6`, 레퍼런스는 starfish-rs의 `8866dd1`이고, 둘이 Chrome과 다르면 Chrome을 따른다.
+
+- **(측정)** 은 2026-12-31에 이 PC에서 돌려 본 것이다. Chrome은 159 headless로, 여기서 새로 쓴 작은 페이지만 그렸다. 페이지의 수는 385쪽의 HTML과 CSS에 규칙을 맞추어 보는 스크립트로 셌다(폭 800, 그리지 않았다). **(V-M5)** 는 PLAN-M5.md 9.6절이 Chrome으로 센 것, **(추정)** 은 추정, **(읽음)** 은 코드를 읽은 것이다. 표시가 없는 것은 결정이다.
+- 진행 규칙, 방언, 완료 기준은 PLAN.md 2.3절, 4.1절, 7절 그대로다.
+
+## 1. 범위
+
+### 1.1 무엇이 페이지에 있는가
+
+`display: grid`가 글에 있는 쪽은 51이고, **grid가 보이는 쪽은 25**다(측정. V-M5도 25). 나머지 26쪽에서는 그 규칙에 맞는 요소가 없거나(거의 틀의 쓰지 않는 규칙) flex가 이긴다. 숨은 grid만 있는 쪽은 0이다.
+
+| 이긴 값이 쓰는 것 (측정) | 25쪽 | 12쪽(V-M5) | | 25쪽 | 12쪽(V-M5) |
+|---|---:|---:|---|---:|---:|
+| `grid-template-columns` | 24 | 12 | `grid-template-rows` | 7 | 5 |
+| `fr` | 23 | 12 | `grid-auto-rows`(모두 `min-content`) | 6 | 2 |
+| `minmax()` / `minmax(0, ..)` | 19 / 14 | 12 / 8 | `auto` 트랙 / 고정 트랙 | 5 / 5 | 2 / 0 |
+| 틈 | 16 | 7 | 이름 있는 줄 / `%` 트랙 | 3 / 2 | 2 / 1 |
+| `min-content` / `max-content` | 12 / 6 | 둘에 7 | `auto-fit` / `auto-fill` | 2 / 1(빈 grid) | 둘에 3 |
+| 이름으로 놓기 / 영역 | 9 / 6 | 7 / 5 | `justify-self` / `align-items` | 2 / 2 | 1 / 1 |
+| 줄 번호(가장 큰 것 7) | 7 | 3 | `justify-items`, `align-content`, `fit-content()`, `repeat(수)`, 열로 흐르기 | 1씩 | 0, 0, 0, 1, – |
+
+`subgrid`, `dense`, masonry, `span`, 음수 줄, `inline-grid`, 셀이나 float 안의 grid, `rtl`은 **0쪽**이다. V-M5의 수와 한두 쪽 다른 줄이 있는 것은 V-M5가 진 규칙의 값도 셌기 때문으로 본다(추정). V-M5의 `align-self` 2쪽은 다시 나오지 않았다: 그 선언은 flex의 자식에 걸린다.
+
+**모양 (측정).** grid 69개, 한 쪽에 많아야 34개. 아이템은 가운데 값 3, 가장 많게 7,793. 열은 많아야 6, 적은 행은 많아야 3. grid가 grid에 겹친 깊이는 23쪽에서 1, 한 쪽씩 2와 6이고, flex와 섞이면 9까지다.
+
+**아이템 (쪽, 측정).** 블록 17, flex 11, 빈 상자 8, grid 7, inline인 요소 7, 표 1, 맨글자 1. 이미지, 폼 컨트롤, `absolute`, float, `display: contents`가 아이템인 쪽은 0이다. 아이템에 걸린 것: 마진 16, `relative` 14, `min-width` 8, `z-index` 6, `min-height` 6, `max-width` 4, `overflow` 3, `auto` 마진 1, `order` 0.
+
+**더해 가면 갖추는 쪽:**
+
+| | 25쪽 (측정) | 12쪽 (V-M5) |
+|---|---:|---:|
+| 고정, `fr`, `minmax()`, `auto`, `%`, `repeat(수)`, 내용 크기, 틈, 자동 행 | 4 | 0 |
+| + 줄 번호와 `span` | 10 | 2 |
+| + 영역과 이름 | 17 | 8 |
+| + 정렬과 `auto` 마진 | 21 | 9 |
+| + `auto-fit`, `auto-fill` | 23 | **12** |
+| + `fit-content()`, 열로 흐르기 | **25** | 12 |
+
+12쪽이 어느 쪽인지는 남아 있지 않다. V-M5의 수에 맞는 묶음이 150가지라 그 열은 내가 다시 세지 못했고, 기능의 수가 어긋나지 않는지만 보았다.
+
+**`order` (측정).** 글에 있는 쪽 55, 보이는 flex의 자식에 걸린 쪽 7, 그 가운데 **순서가 바뀌는 쪽 3**. 값은 0, 1, 2, 4, 99이고 grid에는 0쪽이다.
+
+### 1.2 넣는 것
+
+1. `order`: flex와 grid의 자리, 줄바꿈, 칠하는 순서.
+2. `display: grid`와 `inline-grid`. 1.1절의 트랙 전부와 CSS Grid 1의 12절(트랙의 크기).
+3. 놓기: 줄 번호, 음수 줄, `span`, 이름, 영역, 행이나 열로 자동(`dense` 없이). 첫 줄 앞과 마지막 줄 뒤의 암시 트랙.
+4. 정렬: `justify-items`, `justify-self`, `align-content`, 묶음 속성 `place-*`. 있는 `justify-content`, `align-items`, `align-self`, `gap`을 grid도 읽는다. `auto` 마진, 늘이기, 첫 바탕줄.
+5. 묶음 속성 `grid-area`, `grid-row`, `grid-column`, `grid-template`, `grid`, 옛 이름 `grid-gap`, `grid-row-gap`, `grid-column-gap`.
+
+음수 줄, `span`, `inline-grid`, `place-*`는 보이는 grid에 걸린 쪽이 0이지만 넣는다. 25쪽 가운데 5쪽이 `span`을, 3쪽이 음수 줄을, 2쪽이 `place-*`를 글에 적었고(측정. 걸리지 않거나 다른 규칙에 진다), 같은 함수의 몇 줄이다.
+
+### 1.3 넣지 않는 것과 이유
+
+| 뺀 것 | 쪽 | 이유 |
+|---|---:|---|
+| `dense`, `subgrid`, masonry | 0 | `dense`가 붙은 `grid-auto-flow`는 `dense`를 뺀 것으로 읽는다 |
+| `absolute`인 자식의 `grid-area` | 0 | 영역이 아니라 grid의 패딩 상자를 본다. 지금의 규칙 그대로다 |
+| `last baseline`, 열의 바탕줄 | 0 | `end`와 `start`로 둔다 |
+| 아이템인 이미지의 `stretch`를 `normal`과 가리기 | 0 | 둘 다 늘이지 않는다. 이미지가 아이템인 쪽이 없다 |
+| `rtl`에서 열의 방향 | 0 | `rtl` 자체가 없다 |
+| `safe` / `legacy` | 0 / 재지 않음 | 그 선언을 버린다. 지금 flex와 같다 |
+| `@supports`, `@layer`, `@container` 안의 grid | **0** | 파서가 읽지 않는다. 읽지 않아도 25쪽 모두 grid가 보인다(측정) |
+| `min(100%, 400px)`처럼 퍼센트와 길이를 섞는 함수 | 0 | 지금도 버린다 |
+
+### 1.4 알면서 두는 차이
+
+- 행의 템플릿이 없는 grid에서 Chrome은 음수 줄을 얼마를 적든 첫 줄의 바로 앞 하나로 본다: `grid-row: -1000`이면 행이 둘이다. 템플릿이 하나라도 있으면 그 수대로 만든다(둘 다 측정). 우리는 늘 그 수대로 만든다.
+- 줄 번호와 `repeat()`가 10,000을 넘으면 Chrome과 다르다(2절).
+- `<fieldset>`에 건 grid를 Chrome은 안의 상자로 옮겨 배치한다(측정). 우리는 지금 flex에 하는 대로 두고, 그것이 같은지는 재지 않았다. 쪽은 0이다.
+
+### 1.5 Chrome의 규칙: 트랙의 크기 (모두 측정)
+
+이 표들이 시험이다. `A`는 최소 폭 70, 최대 폭 100, `B`는 20과 40인 아이템이고 컨테이너는 300이다.
+
+| 열 | 결과 | | |
+|---|---|---|---|
+| `auto auto` | 180 120 | 같은 것을 폭 100 / 50에 | 75 25 / 70 20 |
+| `min-content max-content auto`에 A 셋 | 70 100 130 | `0fr 1fr` | 70 230 |
+| `1fr 1fr`, 첫 아이템의 최소 폭 200 | 200 100 | 같은 것이 `minmax(0,1fr) 1fr` | 150 150 |
+| `fit-content(80px / 50px / 200px) auto` | 80 / 70 / 100, 나머지 | `minmax(100px,50px) 1fr` | 100 200 |
+| `minmax(auto,50px) auto` / 그 아이템의 `width: 90px` | 50 250 / 90 210 | `minmax(min-content,50px) auto` | 70 230 |
+| `.2fr .3fr`, 내용이 작음 | 60 90 | `10% 90%`, 틈 10 | 30 270(넘친다) |
+| `repeat(4, minmax(50px,100px))` | 75씩 | `calc(10% - 50px) auto` | 0 300 |
+
+| 여러 트랙에 걸친 아이템 (최소 100, 최대 160) | 결과 |
+|---|---|
+| `auto auto` / `50px auto`에 최대 100인 것 / `min-content max-content` | 80 80 / 50 50 / 50 110 |
+| `auto 1fr` / `1fr 2fr`에 최소 400인 것 | 0 300 / 100 200. **`fr`에 걸치면 자동 최소는 0이다** |
+| `minmax(10px,30px) auto` / `minmax(10px,max-content) auto` / 같은 것과 `max-content` | 30 130 / 40 120 / 10 150 |
+| 40과 10인 두 `auto` 위로 100 | 65 35. 남는 60을 똑같이 |
+
+**아이템의 최소 기여**(`1fr 1fr`, 내용 200): `overflow: hidden`이나 `min-width: 0`이면 150 150, `min-width: 170px`이면 170 130, `width: 200px`이면 `overflow`와 상관없이 200 100, `max-width: 160px`이면 160 140, `width: 50%`이면 200 100이고 상자는 그 트랙의 절반이다. 마진, 테두리, 패딩은 더하고, 퍼센트인 마진과 패딩은 이때 0이다. 음수 마진은 뺀다. 이미지에 `max-width: 100%`면 최소가 0이다. 표와 `<input>`은 자기 폭이지만 `width: 100%`인 `<input>`은 0이다.
+
+**1/64px로 자르는 법:**
+- `fr`: `f32`로 계산하고 버린 나머지를 다음 `fr` 트랙으로 넘긴다. `fr = 남은 폭 / max(합, 1)`, `v = fr * 계수 + 나머지`, 크기는 `v`의 내림. 폭과 계수를 섞은 1,800가지에서 **모두 같다**. `f64`로 하면 1,052, 나머지를 버리면 304가지만 같다.
+- 그 밖에 똑같이 나누는 것(`auto`를 늘이기, 상한까지 키우기, 걸친 아이템)은 정수로, 트랙마다 `남은 것 / 남은 트랙 수`다. 100을 셋으로 나누면 33.3281, 33.3281, 33.3438이고 뒤의 것이 크다.
+
+**행과 정해지지 않은 높이:**
+
+| | |
+|---|---|
+| `1fr 2fr`, 높이 `auto`, 내용 10과 30 | 15 30 |
+| `auto 1fr auto`, `min-height: 100px`, 내용 10, 20, 30 | 10 60 30 |
+| `1fr 1fr`, `max-height: 40px`, 내용 10과 50 | 10 50. 컨테이너만 40 |
+| `50% 50%`, 높이 `auto`, 내용 10과 30 | 20 20. `auto`로 한 번 재어 얻은 40의 절반씩. **컨테이너는 40 그대로다** |
+| `row-gap: 10%`, 같은 것 | 틈 4, 컨테이너는 40이고 넘친다 |
+| `min-content 1fr`에 두 행에 걸친 100 | 10 90 |
+| `min-content min-content`에 같은 것 | 45 55 |
+| 자동 행 `20px 30px`, 템플릿 뒤 / 첫 줄 앞 | 처음부터 되풀이 / 거꾸로 되풀이 |
+| 아이템의 `height: 50%`, 자동 행 | 행은 `auto`로 재고(10) 상자는 그 절반(5) |
+| 늘어난 아이템 안의 `height: 50%` | 듣는다. `align-self: start`면 듣지 않는다 |
+
+**줄어드는 grid(float, `inline-grid`)**: 최대 폭이 `1fr 3fr`에 A, B면 400(100과 300), `minmax(0,1fr) 2fr`면 300, `50% 50%`면 140을 얻은 뒤 70씩, `auto auto`에 `gap: 10%`면 140 그대로이고 틈 14를 뺀 88과 38이다. 좁은 자리에서는 최소 폭까지: `1fr 1fr`이 60에서 90(70과 20). `repeat(auto-fill, 50px)`은 한 번만 되풀이한다.
+
+### 1.6 Chrome의 규칙: 놓기 (모두 측정)
+
+| 열 셋, 행 둘 | |
+|---|---|
+| 순서 | 둘 다 정해진 것 → 행이 정해진 것 → 나머지. 뒤로 돌아가지 않는다 |
+| 행만 정해진 것이 다 차면 | 열을 더 만든다 |
+| `span 5` / 줄 5 / 줄 -1 | 암시 열로 다섯 / 다섯 / 넷 |
+| `-5`(첫 줄 앞) | 열이 하나 앞에 생기고, **자동으로 놓는 것은 거기서부터** 찬다 |
+| `3/1` / `2/2` / `span 2/3` / `span 2/span 3` | 1/3 / 2번 하나 / 1/3 / `span 2` |
+| `0`, `1.5` | 선언이 없는 것 |
+| 없는 이름, `grid-area: zz` | 마지막 줄의 다음 줄. 열과 행이 둘씩 는다 |
+| `zz/span 2` / `span zz` / `2/span zz` | 다섯 번째 줄부터 둘 / 하나 / 2에서 5까지 |
+| `x 2`, `x -1`, `x 3`(둘뿐), `x -3` | 둘째 / 마지막 / 마지막 줄 다음 / 첫 줄 앞 |
+| `[foo-start] .. [foo-end]`에 `foo` / 영역 `a`에 `a-start`, `a-end` | 그 사이 / 그 줄 |
+| `grid-area: 1/2/3`, `grid-row: a` / `grid-area: a` | 빠진 끝은, 시작이 이름이면 그 이름이고 아니면 `auto` |
+| 이름의 대소문자 | **가린다.** 레퍼런스는 가리지 않는다 |
+| 네모가 아닌 영역, 길이가 다른 줄 | 선언이 없는 것 |
+| 영역이 템플릿보다 넓음 / 행의 템플릿이 없음 | 남는 것은 자동 트랙 |
+| 겹치기 | 줄을 적으면 겹친다. 자동은 빈 칸만 |
+
+`order`: 소수, `1px`은 없는 것이고 `calc(1 + 1)`과 `var()`는 된다. 넘는 수는 `i32`로 자른다. 같으면 문서의 순서다. 맨글자는 0. `row-reverse`와 줄바꿈은 정렬한 뒤의 것이다. **칠하는 순서도 `order`를 따르고, `z-index`가 그보다 먼저다. `absolute`인 자식은 `order`를 무엇으로 적어도 0이다.** flex와 grid가 같다.
+
+### 1.7 Chrome의 규칙: 정렬과 아이템 (모두 측정)
+
+| | |
+|---|---|
+| `normal`, `stretch` | 트랙을 채운다. `width`나 `max-width`가 있으면 거기까지고 앞에 붙는다 |
+| `start`, `end`, `center`, `flex-*`, `self-*`, `left`, `right` | 내용의 최대 폭(트랙 안에서)이나 내용의 높이. 넘치면 `center`와 `end`는 앞으로도 넘친다 |
+| `auto` 마진 | `*-self`보다 먼저다. 늘이지 않는다. 넘치면 0 |
+| 마진 | 트랙 안쪽이고 합쳐지지 않는다. 퍼센트는 트랙의 폭에서 |
+| `space-between` 등 | 트랙에 틈을 더한다. 걸친 아이템은 그 틈도 덮는다. 넘치면 `start`, `end`와 `center`는 앞으로 넘친다. 트랙이 하나면 `space-between`은 앞, `space-around`는 가운데 |
+| `justify-content`가 `normal`, `stretch` / 그 밖 | `auto` 트랙이 늘어난다 / 늘지 않는다 |
+| `auto-fill` | 틈까지 넣어 들어가는 만큼, 적어도 하나. 0px은 1px로 친다. `minmax(80px,1fr)`은 80으로 센다. `min-height`면 넘을 때까지 센다 |
+| `auto-fit` | 빈 트랙은 0이고 **그 옆의 틈도 없어진다** |
+| `auto-fill`에 `1fr`이나 `auto`가 함께 | 선언이 없는 것. `minmax(20px,1fr)`은 된다 |
+| 표 | 트랙을 채운다. 자기 열보다 좁아지지 않는다 |
+| 단추, `<input>`, `<select>` / `<textarea>`에 `width` | 트랙을 채운다 / 자기 폭 |
+| 이미지, `<svg>`, `<iframe>`, `<canvas>` | 자기 크기로 앞에 붙는다. 비율만 있는 `<svg>`는 폭을 채운다 |
+| 맨글자, inline인 요소, float | 한 덩어리가 아이템 하나. 빈칸만 있으면 없다. 사이의 주석은 나누지 않는다 |
+| `z-index` | `static`인 아이템에도 듣는다. 아이템은 하나의 덩어리로 칠한다 |
+| 바탕줄 | 한 행의 아이템끼리 맞추고 그만큼 행이 높아진다. 여러 행에 걸치면 첫 행에서 |
+| `inline-grid`, flex 안의 grid의 바탕줄 | 첫 행의 첫 아이템의 것, 비었으면 아래 끝 |
+| 컨테이너 | float 옆으로 들어가고 자기 마진은 밖과 합쳐진다. 아이템의 마진은 안에 남는다 |
+
+## 2. 한도와 시간
+
+**Chrome의 한도(측정):** 한 축에 10,000,000트랙이다. `grid-row: 20000000`은 그 줄이 되고 4.8초가 든다. `repeat(100000, .1px)`은 십만 열이다.
+
+줄 번호는 페이지가 적으므로 아이템 하나로 큰 grid가 된다. 우리의 한도는 넷이고, 넘으면 자르고 넘어간다.
+
+| 무엇 | 한도 | 넘으면 |
+|---|---:|---|
+| 줄 번호, `span`, 템플릿과 `auto-fill`의 트랙(한 축) | 10,000 | 거기까지 |
+| 한 grid의 행에서 `span`의 합 | 1,000,000 | 그 뒤의 아이템은 `span 1` |
+| 한 페이지가 잰 트랙의 합 | 20,000,000 | 그 뒤의 grid는 앞의 두 한도가 100이다 |
+| grid 속성 하나의 값 | 64 KB(`vars.rs`의 `MAX_VALUE`) | 선언을 버린다 |
+
+자동으로 생기는 행에는 한도가 없다. 아이템의 수를 넘지 못한다(실제로 7,793행인 쪽이 있을 수 있다).
+
+**시간이 제곱이 되는 곳과 피하는 법.** 작은 시험 프로그램을 두 컴파일러로 돌렸다(측정. rustc / Rattle `-O3`, 답이 같다):
+
+| 일 | 레퍼런스 | 우리 | 입력 | 시간 | 메모리 |
+|---|---|---|---|---:|---:|
+| 빈 칸 찾기 | 칸의 표를 한 칸씩 | 행마다 찬 열의 범위. 맞닿으면 합친다 | 자동 아이템 10만 | 0.00 / 0.00초 | 7 MB |
+| | | | `span 1000 / span 10` 10만 | 0.06 / 0.02초 | 76 MB |
+| | | | 높이 994~1,000인 것 1,000 | 0.05 / 0.03초 | 3 MB |
+| | | | 줄을 적은 2만과 걸친 8만 | 0.05 / 0.05초 | 6 MB |
+| 걸친 아이템 나누기 | 아이템마다 트랙 전부 | 걸친 트랙만 | 10만 아이템, 1만 트랙 | 0.00 / 0.00초 | 6 MB |
+| `fr` 구하기 | 트랙이 하나 빠질 때마다 처음부터 | 내용 / 계수로 정렬해 한 번 | 10만 트랙 | 0.00 / 0.01초 | 5 MB |
+| 한도만큼의 트랙 | – | – | 10,000트랙 grid 2,000개 | 0.48 / 0.52초 | 2 MB |
+
+- 칸의 표 없이 찾는 법은 한 칸씩 찾는 것과 무작위 grid 3,000개에서 답이 모두 같다(측정). 어떤 행 `r`에서 모든 열이 막혔으면, 막은 것들이 있는 행 가운데 가장 위의 다음 행으로 바로 간다.
+- **겹친 grid.** 지금 flex가 하는 대로 한다(읽음): 열은 `content_widths`만 묻고 이것은 아무것도 놓지 않으며 `Memo::widths`에 남는다. 그다음 아이템마다 그 열의 폭에서 높이를 `measure` 한 번, `Place` 한 번. `measure`의 답은 `Memo::measured`에 하나 남으므로 겹마다 같은 폭을 다시 물으면 안을 보지 않는다. 그래서 잰 상자는 많아야 상자 수 × 깊이이고 PLAN-M2.md 3.4절의 약속 그대로다. 새 캐시는 두지 않는다.
+- 퍼센트인 행은 트랙만 두 번 셈한다. 아이템을 다시 재지 않는다.
+
+## 3. 설계와 인터페이스
+
+### 3.1 흐름
+
+1. **스타일.** 트랙 목록, 줄, 영역은 `GridStyle` 하나에 두고 `Rc`로 든다. 없는 요소는 `None`이다.
+2. **상자.** `boxtree`는 flex와 똑같이 자식을 블록으로 만든다. `is_flex`가 하던 일 가운데 "자식이 아이템이다"는 새 `holds_items`로 묻는다. `order`는 **여기서 자식을 안정 정렬**하는 것으로 끝난다: 배치와 칠하기가 모두 `children`의 순서를 따르므로 다른 곳은 고치지 않는다. `absolute`인 자식의 열쇠는 0이다.
+3. **놓기** → **열**(`content_widths`로) → **아이템의 높이**(`measure`) → **행** → **정렬** → `Place`면 `layout_block`에 영역의 크기를 `containing`으로, 늘어난 크기를 `Given`의 `width`와 `height`로 준다.
+4. 모든 트랙 셈은 1/64px의 정수(`i64`)다. `EPSILON`이 없고 1.5절의 나누는 법이 그대로 정수 나눗셈이다. `fr`만 `f32`다.
+
+### 3.2 `ComputedStyle`의 자리
+
+지금 정확히 520바이트라 빈자리가 없다(측정). `box_shadow`를 `Option<Rc<BoxShadow>>`로 바꾸면 16이 비고, `order: i32`와 `grid: Option<Rc<GridStyle>>`을 넣고 **512**다(측정. rustc). 고치는 곳은 `effects.rs`와 `properties.rs`의 세 줄, 읽는 곳 넷이다.
+
+### 3.3 시그니처
+
+```rust
+// style/src/computed.rs
+pub struct ComputedStyle { /* .. */ pub order: i32, pub grid: Option<Rc<GridStyle>> }
+pub enum JustifyContent { Normal, /* 있는 여섯 */ }     // flex는 Normal을 FlexStart로 본다. `stretch`도 Normal
+
+// style/src/grid.rs (새것)
+pub enum Breadth { Length(Length), MinContent, MaxContent, Auto, Fr(f32) }
+pub struct TrackSize { pub min: Breadth, pub max: Breadth, pub cap: Option<Length> }  // cap: `fit-content()`
+pub struct TrackList {
+    pub tracks: Vec<TrackSize>,
+    pub names: Vec<(usize, String)>,         // 줄과 이름, 줄의 순서로
+    pub repeat: Option<AutoRepeat>,          // `auto-fill`, `auto-fit`: 어느 트랙 앞에, 무엇을
+}
+pub enum GridLine { Auto, Number(i32), Span(u32), Name(String, i32), SpanName(String, u32) }
+pub struct Area { pub name: String, pub columns: Range<u32>, pub rows: Range<u32> }
+pub struct GridStyle {
+    pub columns: TrackList, pub rows: TrackList,
+    pub auto_columns: Vec<TrackSize>, pub auto_rows: Vec<TrackSize>,
+    pub areas: Vec<Area>, pub by_column: bool,
+    pub align_content: JustifyContent, pub justify_items: AlignItems,
+    pub justify_self: AlignSelf, pub column: [GridLine; 2], pub row: [GridLine; 2],
+}
+
+// layout/src/grid.rs, grid/{place,tracks}.rs (새것)
+pub(crate) fn layout_grid<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, limits: Limits, pass: Pass, cx: &Cx<M>) -> Content;
+pub(crate) fn grid_widths<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> ContentWidths;
+fn place(items: &[Want], explicit: [u32; 2]) -> (Vec<[Range<u32>; 2]>, [u32; 2]);
+fn size_tracks(tracks: &mut [Track], room: Room, gap: i64, items: &[Need]);   // Need: 범위, 최소, min-content, max-content
+
+// layout/src/boxtree.rs
+pub(crate) fn is_grid(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool;
+pub(crate) fn holds_items(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool;   // flex나 grid
+```
+
+- `Display`에 `Grid`와 `InlineGrid`가 는다. `size_tracks`는 필요한 수를 미리 받으므로 클로저도 `dyn`도 없다. 범위의 목록, `Rc`에 든 스타일의 비교, 정렬은 위의 시험 프로그램이 두 컴파일러를 지났다(측정). 위의 시그니처를 그대로 컴파일해 보지는 않았다.
+- 덤프의 스타일 줄에는 초깃값이 아닐 때만 `order`와 `grid`를 적는다. 있는 골든이 바뀌지 않는다. 배치의 덤프는 그대로다.
+- **flex와 표에서 그대로 쓰는 것:** `content_widths`, `outer_widths`, `measure`, `width_limits`, `height_limits`, `gap`, `replaced_size`, `clips`, `cuts_picture`, 표의 최소 폭과 `captions_height`, `move_relative`. `flex.rs`의 `justified()`는 틈을 구하는 부분만 두 곳이 함께 쓴다. 아이템의 구조체는 나누지 않는다: flex의 것은 주축과 교차축이고 grid의 것은 영역이다.
+- **`is_flex`를 부르는 곳(읽음):** `boxtree.rs` 445, 555, 1048, 1097, `inline/align.rs` 633, 640, `block.rs` 261, 614, `cascade.rs` 221, 309, `controls.rs` 251, `order.rs` 252는 `holds_items`가 되고, `boxtree.rs` 943, `block.rs` 156, 432, `flex.rs` 568, `intrinsic.rs` 67은 하나씩 본다. 빠뜨린 곳이 가장 있을 법한 잘못이다.
+
+### 3.4 레퍼런스에서 옮길 것
+
+| 파일 | 줄 | |
+|---|---:|---|
+| `layout/src/tracks.rs` | 360 | **옮긴다.** 단계와 시험이 명세 그대로다. 고칠 것: `&mut dyn FnMut`, 아이템마다 트랙 길이의 `Vec` 둘, `span`마다 아이템 전부를 거르기, `fr`을 되풀이로 찾기, 1/64px로 자르지 않음 |
+| `layout/src/grid.rs` | 1,324 | 모양만 따른다. 틀린 것: 첫 줄 앞의 트랙이 없다, `auto-fit`의 빈 트랙에 틈이 남는다, 행의 틈의 퍼센트를 폭에서 얻는다, 바탕줄이 없다, 트랙이 1,000까지다. 느린 것: 칸의 표, 폭마다의 캐시. 0쪽인 masonry와 `subgrid`는 옮기지 않는다 |
+| `style/src/grid.rs` | 493 | 파서를 옮긴다. 이름을 모으는 `thread_local`은 `String`으로, 소문자로 바꾸지 않는다 |
+
+## 4. 작업 패키지
+
+**한 번에 하나만** 돌린다. 줄은 시험을 포함한 추정이다. 맞는 쪽은 비교를 고친 뒤의 수다(5절 5번). 고치기 전으로는 7을 뺀다.
+
+| 순서 | 패키지 | 줄 | 먼저 | 그때 맞는 쪽(지금 279. 추정) |
+|---:|---|---:|---|---:|
+| 1 | ORDER | 150 | – | **281** |
+| 2 | TRACKS | 1,300 | ORDER | 283 |
+| 3 | AREAS | 400 | TRACKS | **289** |
+| 4 | ALIGN | 500 | TRACKS | **293** |
+| 5 | V-M6 | 250 | 전부 | 검증 |
+
+합계 약 2,600줄. 어디서 멈추어도 `main`은 옳다: 아직 읽지 않는 속성은 지금처럼 없는 선언이다. AREAS가 없을 때 이름으로 놓는 9쪽은 틀린 채로 다르게 틀린다.
+
+**ORDER.** 소유: `style/src/{computed,properties,effects}.rs`, `layout/src/boxtree.rs`, `engine/src/dump.rs`.
+- 첫 커밋은 `box_shadow`를 `Rc`로(그림이 그대로), 둘째가 `order`.
+- 시험: `order_sorts_items_stably_along_the_main_axis`, `order_sets_paint_order_and_abs_children_count_as_zero`, `order_and_flex_flow`의 `order`. 새로: 1.6절의 `order` 전부, 넘는 수, 목록의 번호는 문서의 순서로 남는다.
+
+**TRACKS.** 소유: `style/src/{grid,computed,properties,cascade,controls,lib}.rs`(`grid.rs`가 새것), `layout/src/{grid,boxtree,block,intrinsic,flex,lib}.rs`, `layout/src/grid/{place,tracks}.rs`, `layout/src/inline/{align,place}.rs`, `paint/src/order.rs`, `engine/src/dump.rs`.
+- `display: grid`, 트랙, `repeat(수)`, 자동 행과 열, 틈, 줄 번호와 `span`, 행으로 자동 놓기, 늘이기와 자동 최소, 줄어드는 폭, 2절의 한도.
+- 시험(style): `display_grid_and_inline_grid`, `track_lists`, `grid_template_columns_*` 열, `grid_template_rows_none`, `grid_column_{longhands,range,span}`, `grid_row_single_and_negative`, `grid_area_four_line_form`, `grid_props_not_inherited`. (layout): `flexible_tracks_hold_their_items`, `content_tracks_grow_to_their_limits`, `auto_tracks_hold_the_items_boxes`, `implicit_tracks`, `border_box_container_height_holds_the_padding`, `grid_fixed_2x2`, `grid_fr_thirds`, `grid_fr_thirds_with_column_gap`, `grid_px_then_fr_fills`, `grid_repeat_equals_fr`, `grid_percent_track`, `grid_gap_adds_spacing`, `grid_minmax_*` 셋, `grid_max_content_column_sized_to_item`, `grid_auto_column_max_content`, `grid_auto_placement_wraps_implicit_row`, `grid_auto_skips_explicitly_placed_cell`, `grid_fixed_row_no_room_adds_a_column`, `grid_explicit_column_span`, `grid_row_placement_explicit`, `grid_row_span_two`, `grid_implicit_row_auto_height`, `grid_container_auto_height`, `grid_nested`, `grid_inline_children_blockify_into_separate_cells`, `grid_item_keeps_inter_word_space`, `grid_item_with_its_own_height_is_not_stretched`, `grid_stretch_respects_max_size`, `grid_stretch_default_no_regression`, `grid_image_keeps_its_aspect_ratio`, `grid_item_backgrounds_paint_at_their_cells`, `grid_no_regression_non_grid_page`. 기대값은 Chrome과 다르면 Chrome의 것으로.
+- 새로: 1.5절의 표 전부, 1.6절의 줄 번호, `every_box_is_placed_once`와 `deep_containers_take_linear_time`에 grid를, 1.7절의 아이템의 종류.
+
+**AREAS.** 소유: `style/src/{grid,properties}.rs`, `layout/src/grid.rs`, `layout/src/grid/place.rs`.
+- 영역, 이름 있는 줄, `grid-template`, `grid`. 시험: `grid_template_areas_basic`, `grid_template_areas_dot_and_none`, `grid_template_shorthand`, `grid_area_name_form`, `shorthands`, `grid_named_area_*` 셋, `grid_area_height_is_the_items_containing_block_height`. 새로: 1.6절의 이름의 줄 전부.
+
+**ALIGN.** 소유: AREAS의 것에 `style/src/computed.rs`, `layout/src/{flex,grid}.rs`, `layout/src/grid/tracks.rs`.
+- 정렬 속성 전부, `auto` 마진, 바탕줄, `auto-fill`과 `auto-fit`, `fit-content()`, 열로 흐르기. AREAS와 순서를 바꾸어도 된다. AREAS가 6쪽이라 먼저다.
+- 시험: `grid_align_content_values`, `grid_justify_items_values`, `grid_justify_self_and_align_self`, `grid_align_props_not_inherited`, `grid_template_auto_{fill,fit}_parsed`, `grid_align_content_center_definite_height`, `grid_align_items_end_on_grid`, `grid_align_self_overrides_container`, `grid_auto_width_non_stretch_both_axes`, `grid_justify_align_items_center`, `grid_justify_content_*` 넷, `grid_justify_self_*` 둘, `grid_auto_fill_{count,exact}`, `grid_auto_fit_collapse`, `grid_fit_content_caps_column`, `abs_children_of_flex_and_grid_sit_where_a_sole_item_would`(`grid-area`를 뺀 것). 새로: 1.7절의 표 전부.
+- 옮기지 않는 시험: `grid_auto_flow_dense_flag`, `grid_dense_backfill`, `grid_sparse_no_backfill`(뒤의 것은 새로 쓴 표에 있다).
+
+**V-M6.** 소유: `tool/`의 새 스크립트와 `tests/golden/m6`. 구현하지 않은 에이전트가 5절 전부를 한다.
+
+## 5. 검증
+
+공통 기준은 M5와 같다(`cargo test`, `tool/rattle.sh test`, `check-dialect.sh`, `diff-builds.sh`, 지금까지의 모든 골든. `grid`와 `order`가 없는 페이지는 한 바이트도 바뀌지 않는다). M6의 조건:
+
+1. **Chrome 골든**(`tests/fixtures/m6`, `tool/m6-pages.txt`). 배경색이 있는 상자뿐이고 자리는 정수 픽셀이다. 모두 **다른 픽셀 0**이다.
+
+   | 페이지 | 보는 것 | 패키지 |
+   |---|---|---|
+   | `order` | flex의 방향, 줄바꿈, 겹친 상자의 순서 | ORDER |
+   | `tracks` | 1.5절. 걸친 아이템, 행, 겹친 grid와 flex, 표 | TRACKS |
+   | `places` | 1.6절의 줄과 이름 | TRACKS, AREAS |
+   | `align` | 1.7절 | ALIGN |
+
+2. **무작위로 Chrome과 비교**(`tool/m6-random.py`). 트랙 1~5개(모든 종류), 틈, 아이템 0~12개(크기, 마진, `span`, 줄, `overflow`, `order`), 높이와 폭이 있거나 없거나, grid나 flex를 한 겹 안에. 정수와 소수 폭. Chrome의 `getBoundingClientRect`와 `starfish dump layout`의 자리를 1/64px까지 견준다. 3,000쪽에서 1.3절과 1.4절의 것 말고 다른 쪽 **0**. 씨앗을 적어 둔다.
+3. **적대적인 입력**(`cap.sh 1G`, 두 빌드, 너비 800. 모두 6초와 700 MB, 추정한 상한이다. V-M6가 조인다):
+
+   | 한도 | 입력 |
+   |---|---|
+   | 줄 번호 | `grid-row: 1000000`, `-1000000`, `99999999999`, 그런 grid 10만 개 |
+   | 템플릿 | `repeat(100000, 1px)`, `repeat(auto-fill, .01px)`, 이름이 1만 개, 그런 grid 1만 개 |
+   | `span` | `span 100000`인 아이템 10만 개, 열과 행 둘 다 |
+   | 아이템 | 한 grid에 10만 개, 자동 / 한 행 / 한 열 / 1만 트랙에 걸침 |
+   | `fr` | `grid-auto-rows: 1fr`에 높이가 모두 다른 10만 개, 높이는 정해져 있음 |
+   | 겹치기 | grid 500겹, 겹마다 `1fr`, `auto`, `min-content`. grid와 flex를 번갈아. 겹마다 높이 `50%`. 잎이 둘씩인 것 |
+   | 합 | 1만 트랙인 grid를 500겹으로 20줄 |
+   | `order` | 자식 10만 개가 거꾸로, `i32`의 끝 |
+   | 값 | `1e39fr`, `calc()`의 무한과 NaN, `minmax(1e39px, -1px)`, 영역 문자열 1 MB |
+
+4. **속도.** grid가 없는 쪽의 시간과 메모리의 합이 1% 넘게, 385쪽의 합이 5% 넘게 늘지 않는다.
+5. **385쪽.** 네트워크를 끊고 PLAN-M4.md 5절 5번대로만 그린다. 엔진과 Chrome 모두 `alone.sh` 안에서만 부른다.
+
+   ```sh
+   cap.sh 3G timeout 1500 bash alone.sh python3 pages.py ours links PROGRAM NAME
+   ```
+
+   **비교를 먼저 고친다.** 지금은 Chrome에 DejaVu만 주므로 Arial인 글 칸이 179px이고 우리는 185px이다(PLAN-M5.md 9.6절). 그렇다고 PC의 글꼴을 주면 글자가 모두 달라진다. 대신 **글자는 DejaVu Sans 그대로이고 평균 폭과 가장 넓은 폭의 수만 Liberation Sans의 것인 `Arial`** 을 Chrome에만 하나 더 준다. `OS/2`의 `xAvgCharWidth`와 `head`의 `xMin`, `xMax`, 그리고 `name`만 바꾼다(보통과 굵은 것). 재어 보았다(측정):
+
+   | | DejaVu만 | 그 `Arial`도 | PC의 글꼴 |
+   |---|---:|---:|---:|
+   | `<input>` / `size=10` / `size=30` | 179 / 109 / 249 | **185 / 105 / 265** | 185 / 105 / 265 |
+   | 굵은 칸 / 20px인 칸 | 201 / 257 | **187 / 273** | 187 / 273 |
+   | `monospace` / `DejaVu Sans`인 칸 / `<textarea>` | 178 / 179 / 182 | 178 / 179 / 182 | 178 / 179 / 182 |
+   | 글 48줄(크기 넷, 굵기와 기울기, 가족 넷)의 그림 | – | **한 픽셀도 같다** | 다르다 |
+
+   이것이 진짜 차이를 숨기지 않는 까닭: 칸의 폭을 무시하거나 우리 쪽에 맞추지 않고, Chrome이 자기 규칙으로 PC에서와 같은 폭을 낸다. 우리가 틀리면 그대로 틀리게 보인다. 검증하는 사람은 다음을 남긴다.
+   - 글꼴은 스크립트가 그 자리에서 만들고 저장소에 넣지 않는다. 위의 표를 먼저 되풀이한다.
+   - **M6 앞의 `039b8e6`을 고친 비교로 다시 센다.** 272가 279쯤이 되어야 한다. 판정이 바뀐 쪽마다 글 칸이 있는지 보고, 없는데 바뀌었거나 맞던 쪽이 틀리게 되었으면 멈추고 원인을 밝힌다.
+   - 뒤의 모든 수를 그 279와 견준다. PLAN-M5.md의 수와 섞지 않는다.
+
+   통과: 전보다 나빠진 쪽이 없고(있으면 원인을 밝힌다), 맞는 쪽이 ORDER 뒤에 281, 끝에 **293**쯤이다. grid가 보이는 25쪽 가운데 틀린 쪽마다 남은 원인을 센다. 이름과 글은 적지 않고 수만 적는다.
+
+## 6. 소유자가 정할 것
+
+1. **`dense`** (기본: 넣지 않는다). 0쪽이다. 넣으면 약 30줄이고, 되돌아가는 자리를 찾는 시간에 한도가 하나 더 필요하다(추정).
+2. **트랙의 한도 10,000** (기본: 그대로). 하루의 분마다 한 행인 시간표(1,440)가 들어간다. 레퍼런스는 1,000, Chrome은 천만이다.
+3. **`absolute`인 자식의 `grid-area`** (기본: 넣지 않는다). 0쪽이고 약 60줄이다(추정). 보통 문서보다 앱의 화면에서 쓴다.
+4. **`box_shadow`를 `Rc`로** (기본: 한다). 520바이트의 한도를 올리지 않는 가장 작은 방법이다. 그림자가 있는 요소만 할당이 하나 는다.
+5. **비교용 `Arial`** (기본: 만든다). 고르지 않으면 7쪽은 우리 탓이 아닌데 틀린 것으로 남는다.
+
+## 7. 그다음
+
+V-M6의 385쪽이 다음 계획의 출발점이다. PLAN-M5.md 9.6절에 남은 것은 이미지가 없음 44(네트워크), SVG 파일 5, `rtl` 4, `<img align>` 4, `justify` 3, `::marker` 2, grid와 함께여야 하는 `text-wrap: balance` 1이다. 작은 것 넷(`<img align>`, `justify`, `::marker`, `text-wrap`)을 묶으면 시험을 빼고 약 290줄에 10쪽쯤이다(V-M5의 수를 더한 것. 추정).
+
+## 8. 위험
+
+- **293은 추정이다.** 12쪽은 두 프로그램에서 grid를 **뺀** 그림으로 센 것이다. 넣은 뒤에 그 안의 글과 상자에서 다른 차이가 새로 보일 수 있다. 12쪽이 어느 쪽인지도 모른다. 그래서 TRACKS와 AREAS 뒤에도 25쪽만 한 번씩 센다.
+- **페이지의 준비한 사본에는 스크립트가 없다.** 스크립트가 채우는 grid는 빈 것으로 셌다.
+- 기능을 센 스크립트는 우리가 쓴 간단한 CSS 맞추기다. 폭 800에서만 보았고, 385쪽 가운데 큰 한 쪽은 속성을 줄여 셌다(grid는 없다).
+- 한 아이템이 `fr`과 다른 트랙에 함께 걸친 것, 퍼센트인 행과 `min-height`가 만난 것은 재지 않은 조합이 많다. 무작위 비교가 그것을 찾는다.
+- 2절의 시간은 놓기와 트랙의 셈만의 것이다. 아이템 10만 개를 재고 칠하는 시간은 flex와 비슷할 것으로 본다(추정).
+- `is_flex`를 바꾸는 곳이 여섯 파일에 있다. 한 곳을 빠뜨려도 컴파일되고 드문 페이지에서만 보인다.
