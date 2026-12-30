@@ -32,7 +32,7 @@ const MAX_OPEN: usize = 512;
 /// What may still be drawn on this page. When one of them is used up, there is nothing left for what follows either.
 pub(crate) struct Budget<'a> {
     bytes: usize,
-    lines: usize,
+    pub(crate) lines: usize,
     steps: usize,
     /// The elements around the one that is drawn, with each `<use>` and what it shows.
     open: Vec<NodeId>,

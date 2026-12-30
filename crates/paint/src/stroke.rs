@@ -448,7 +448,9 @@ pub(crate) fn merged(lines: &[[f64; 4]], even_odd: bool, rows: (f32, f32), left:
         let end = edges[i].y1;
         edges[i].stop(end, &mut out);
     }
-    if left.take_lines(out.len().saturating_sub(lines.len())) { out } else { summed(lines) }
+    // Those that crossings add. If they do not fit, there are still some left for the next shapes.
+    let more = out.len().saturating_sub(lines.len());
+    if more <= left.lines && left.take_lines(more) { out } else { summed(lines) }
 }
 
 /// Mostly they are in order already. `false` if there are no steps left for it.
@@ -498,7 +500,7 @@ fn summed(lines: &[[f64; 4]]) -> Vec<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::svg::MAX_STEPS;
+    use crate::svg::{MAX_LINES, MAX_STEPS};
     use crate::svg_path::parse_path;
     use LineCap::{Butt, Square};
     use LineJoin::{Bevel, Miter};
@@ -872,6 +874,19 @@ mod tests {
         let dot = |width: f32| stroke_of("M0 0h0", width, LineCap::Round, Miter).len();
         assert_eq!([1e4, 1e38].map(dot), [128; 2]);
         assert!((8..24).contains(&dot(2.0)), "{}", dot(2.0));
+    }
+
+    #[test]
+    fn crossings_that_do_not_fit_leave_lines_for_the_next_shape() {
+        let star = polygon(&[(20.0, 2.0), (31.0, 36.0), (2.0, 15.0), (38.0, 15.0), (9.0, 36.0)]);
+        let mut left = Budget::new();
+        let more = merged(&star, true, ROWS, &mut left).len() - star.len();
+        assert_eq!(left.lines, MAX_LINES - more);
+        left.lines = more - 1;
+        assert_eq!(merged(&star, true, ROWS, &mut left), summed(&star));
+        assert_eq!(left.lines, more - 1);
+        left.lines = more;
+        assert_eq!(merged(&star, true, ROWS, &mut left).len(), star.len() + more);
     }
 
     #[test]
