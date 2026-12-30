@@ -30,11 +30,11 @@ starfish render http://127.0.0.1:8000/ -o out.png
   `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, turning and scaling by `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, CFF fonts, right-to-left text, kerning between a letter and a space, other encodings such as EUC-KR, what is in an
-`<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
+background images, CFF fonts, WOFF2 files with bytes after their data (as some of Font Awesome have), right-to-left text,
+kerning between a letter and a space, other encodings such as EUC-KR, what is in an `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
-[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9, and [docs/PLAN-M5.md](docs/PLAN-M5.md), 9 list the known
+[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9, and [docs/PLAN-M5.md](docs/PLAN-M5.md), 1.5 and 9 list the known
 differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
 
 ## The network
