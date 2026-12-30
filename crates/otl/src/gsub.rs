@@ -11,8 +11,8 @@ const EXTENSION: u16 = 7;
 const MAX_COMPONENTS: usize = 64;
 
 pub(crate) fn substitute(gsub: &[u8], glyphs: &mut Vec<GlyphInfo>) {
-    let Some(lookups) = feature_lookups(gsub, b"liga") else { return };
     let mut budget = work_budget(glyphs.len());
+    let Some(lookups) = feature_lookups(gsub, b"liga", &mut budget) else { return };
     for lookup in lookups {
         let Some(tables) = subtables(gsub, lookup, LIGATURE, EXTENSION, &mut budget) else { continue };
         if tables.is_empty() {

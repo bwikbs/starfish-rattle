@@ -193,9 +193,9 @@ fn extreme_advances_saturate() {
 
 #[test]
 fn overlapping_tables_do_not_run_for_long() {
-    // 10,000 lookups that share 10,000 subtables that share 10,000 ligatures, none of which
-    // match: 10^12 comparisons for every glyph if nothing bounds the work.
-    let many = 10_000;
+    // 500 lookups that share 500 subtables that share 500 ligatures, none of which
+    // match: 10^8 comparisons for every glyph if nothing bounds the work.
+    let many = 500;
     let order: Vec<u16> = (0..many).collect();
     let mut gsub = table(b"latn", b"liga", &order, &[]);
     gsub.truncate(gsub.len() - 2);
@@ -211,6 +211,51 @@ fn overlapping_tables_do_not_run_for_long() {
 
     // The same tables do ligate when the text matches, so the test reaches the innermost loop.
     assert_eq!(substituted(&gsub, &[5, 6]), [(90, 0)]);
+}
+
+/// A table for the ligature 90 of 5 and 6, by the last of so many scripts, features of its language and
+/// lookups, the others of which have other names and types. The feature lists the lookups `times` times.
+fn long_lists(scripts: u16, features: u16, lookups: u16, times: u16) -> Vec<u8> {
+    let script_list = [vec![scripts], [0x6161, 0x6161, 0].repeat(usize::from(scripts) - 1)].concat();
+    let language = [vec![0, 0xffff, features], vec![1; usize::from(features) - 1], vec![0]].concat();
+    let order: Vec<u16> = (0..times).flat_map(|_| 0..lookups).collect();
+    let listed = 2 * order.len() as u16;
+    let feature_list = 10 + 6 * scripts + 2 + 4 + 2 * language.len() as u16;
+    let lookup_list = feature_list + 18 + listed;
+    let mut out = be(&[1, 0, 10, feature_list, lookup_list]);
+    out.extend(be(&script_list));
+    out.extend_from_slice(b"latn");
+    out.extend(be(&[2 + 6 * scripts, 4, 0]));
+    out.extend(be(&language));
+    out.extend(be(&[2]));
+    for tag in [b"liga", b"dlig"] {
+        out.extend_from_slice(tag);
+        out.extend(be(&[14]));
+    }
+    out.extend(be(&[0, order.len() as u16]));
+    out.extend(be(&order));
+    let after = 2 + 2 * lookups;
+    out.extend(be(&[vec![lookups], vec![after; usize::from(lookups) - 1], vec![after + 6]].concat()));
+    out.extend(be(&[1, 0, 0, LIGATURE, 0, 1, 8]));
+    out.extend(ligatures(5, &[(90, &[6])]));
+    out
+}
+
+#[test]
+fn what_a_word_reads_of_the_lists_is_bounded() {
+    let is_used = |[scripts, features, lookups, times]: [u16; 4]| {
+        substituted(&long_lists(scripts, features, lookups, times), &[5, 6]) == [(90, 0)]
+    };
+    // 1024 + 2 * 256 steps, of which the ligature takes 3. A lookup takes one in the list and one of its own.
+    for (under, over) in [
+        ([1530, 1, 1, 1], [1531, 1, 1, 1]),
+        ([1, 1530, 1, 1], [1, 1531, 1, 1]),
+        ([1, 1, 765, 1], [1, 1, 766, 1]),
+        ([1, 1, 1, 1530], [1, 1, 1, 1531]),
+    ] {
+        assert!(is_used(under), "{under:?}");
+        assert!(!is_used(over), "{over:?}");
+    }
 }
 
 #[test]

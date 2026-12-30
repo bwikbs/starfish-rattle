@@ -21,8 +21,8 @@ pub(crate) fn position(gpos: &[u8], glyphs: &[GlyphInfo], positions: &mut [Glyph
     if positions.len() != glyphs.len() || glyphs.len() < 2 {
         return;
     }
-    let Some(lookups) = feature_lookups(gpos, b"kern") else { return };
     let mut budget = work_budget(glyphs.len());
+    let Some(lookups) = feature_lookups(gpos, b"kern", &mut budget) else { return };
     for lookup in lookups {
         let Some(tables) = subtables(gpos, lookup, PAIR, EXTENSION, &mut budget) else { continue };
         if tables.is_empty() {
