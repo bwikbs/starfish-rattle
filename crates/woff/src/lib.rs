@@ -174,6 +174,50 @@ mod tests {
         assert!(unpacked(with(&[(glyf + 16, 7)])).is_some());
     }
 
+    /// `made` with this in the place of the first table, which has so many bytes without its packing.
+    fn with_stream(stream: &[u8], length: usize) -> Vec<u8> {
+        let mut out = made(1, stream.len());
+        out[64..].copy_from_slice(stream);
+        out[16..20].copy_from_slice(&(28 + length.next_multiple_of(4) as u32).to_be_bytes());
+        out[56..60].copy_from_slice(&(length as u32).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn what_a_stream_says_is_true() {
+        // 100 times `a`, and four bytes that are not packed.
+        let good = [0x78, 0xda, 0x4b, 0x4c, 0xa4, 0x3d, 0x00, 0x00, 0x7a, 0x47, 0x25, 0xe5];
+        let longer = [0x78, 0x01, 0x01, 0x04, 0x00, 0xfb, 0xff, 0x61, 0x61, 0x61, 0x61, 0x03, 0xce, 0x01, 0x85];
+        let with = |head: [u8; 2]| [&head[..], &good[2..]].concat();
+        assert_eq!(unpacked(with_stream(&good, 100)).map(|font| font[28..] == [b'a'; 100]), Some(true));
+        for (what, data) in [
+            ("one less", with_stream(&good, 99)),
+            ("one more", with_stream(&good, 101)),
+            ("a dictionary", with_stream(&with([0x78, 0x20]), 100)),
+            ("another way to pack", with_stream(&with([0x79, 0x18]), 100)),
+            ("a wrong head", with_stream(&with([0x78, 0xdb]), 100)),
+            ("longer when packed", with_stream(&longer, 4)),
+        ] {
+            assert_eq!(unpacked(data), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_table_has_a_place_of_its_own() {
+        // Two tables of 8 bytes, of which the second starts there.
+        let two = |start: u32| {
+            let mut out = made(2, 16);
+            out[16..20].copy_from_slice(&60_u32.to_be_bytes());
+            out[52..60].copy_from_slice(&[8_u32, 8].map(u32::to_be_bytes).concat());
+            out[68..80].copy_from_slice(&[start, 8, 8].map(u32::to_be_bytes).concat());
+            unpacked(out).is_some()
+        };
+        assert_eq!([92, 91, 85, 84, 77, 76, 75].map(two), [true, false, false, false, false, false, false]);
+        let mut one = made(1, 8);
+        one[48..52].copy_from_slice(&63_u32.to_be_bytes());
+        assert_eq!(unpacked(one), None);
+    }
+
     /// So many tables, all empty but the first one, which has so many zeros.
     fn made(count: usize, zeros: usize) -> Vec<u8> {
         let mut out = vec![0; 44 + 20 * count + zeros];

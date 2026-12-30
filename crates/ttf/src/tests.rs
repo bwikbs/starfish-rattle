@@ -1,5 +1,5 @@
 use crate::PathSeg::{self, Close, LineTo, MoveTo, QuadTo};
-use crate::{Extent, Face, FaceError};
+use crate::{Face, FaceError};
 
 const ON: u8 = 1;
 const OFF: u8 = 0;
@@ -411,13 +411,12 @@ fn check_limits_the_length_and_the_box() {
     assert!(!is_sound(&[comb(1)]));
     let area = |width, height| {
         let box_ = [(ON, 0, 0), (ON, width, 0), (ON, width, height), (ON, 0, height)];
-        let extent = face(&[triangle(), simple(&[&box_]), triangle()]).check(&mut 100);
-        extent.map(|e| (e.points, e.area))
+        face(&[triangle(), simple(&[&box_]), vec![]]).check(&mut 100).map(|boxes| boxes[1..].to_vec())
     };
     // A quarter of the height is what a slanted one is wider.
-    assert_eq!(area(15000, 4000), Some((4, 64.0)));
+    assert_eq!(area(15000, 4000), Some(vec![[0.0, 0.0, 15000.0, 4000.0], [0.0; 4]]));
     assert_eq!(area(15001, 4000), None);
-    assert_eq!(area(0, 16000), Some((4, 64.0)));
+    assert!(area(0, 16000).is_some());
     assert_eq!(area(0, 16001), None);
     // The control points of curves count.
     let bent = |y| simple(&[&[(ON, 0, 0), (OFF, 0, y), (ON, 1, 0)]]);
@@ -428,23 +427,23 @@ fn check_limits_the_length_and_the_box() {
 #[test]
 fn check_counts_what_it_reads_for_all_faces() {
     let after = |glyphs: &[Vec<u8>], mut left: usize| {
-        let extent = face(glyphs).check(&mut left);
-        (extent.map(|e| e.points), left)
+        let is_sound = face(glyphs).check(&mut left).is_some();
+        (is_sound, left)
     };
     // Each triangle has five segments, and a contour of a point three.
     let three = [triangle(), triangle(), composite(&[&[0x0003, 0, 0, 0]])];
-    assert_eq!(after(&three, 100), (Some(4), 85));
-    assert_eq!(after(&three, 15), (Some(4), 0));
-    assert_eq!(after(&three, 14), (None, 0));
-    assert_eq!(after(&[simple(&[&[(ON, 0, 0)][..]; 20])], 100), (Some(20), 40));
+    assert_eq!(after(&three, 100), (true, 85));
+    assert_eq!(after(&three, 15), (true, 0));
+    assert_eq!(after(&three, 14), (false, 0));
+    assert_eq!(after(&[simple(&[&[(ON, 0, 0)][..]; 20])], 100), (true, 40));
     // A refused glyph, and one that ends too early, which is not drawn but does no harm.
-    assert_eq!(after(&[triangle(), points(16385)], 100_000), (None, 83_610));
+    assert_eq!(after(&[triangle(), points(16385)], 100_000), (false, 83_610));
     let mut cut = points(50);
     cut.truncate(80);
-    assert_eq!(after(&[triangle(), cut], 100), (Some(3), 45));
+    assert_eq!(after(&[triangle(), cut], 100), (true, 45));
     // 32 times into itself, with one component each.
-    assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (Some(0), 68));
-    assert_eq!(face(&[vec![]]).check(&mut 0), Some(Extent { points: 0, area: 0.0 }));
+    assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (true, 68));
+    assert_eq!(face(&[vec![]]).check(&mut 0), Some(vec![[0.0; 4]]));
 }
 
 #[test]

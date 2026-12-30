@@ -22,6 +22,10 @@ pub(crate) const OVER_TEXT: [TextDecorationLine; 1] = [TextDecorationLine::LINE_
 // the others, as up to 32 of them around each word would fill the memory; raise it if a page needs it.
 const MAX_RECTS: usize = 1 << 21;
 
+/// How many segments of the glyphs of the page's own faces are looked at for the gaps in lines: 2 seconds. The lines go on
+/// below the letters after that. A letter of a real font that reaches a line has some 40.
+const MAX_SEGMENTS: usize = 40_000_000;
+
 pub(crate) struct Decorations<'a> {
     tree: &'a BoxTree,
     fonts: &'a FontDb,
@@ -33,6 +37,7 @@ pub(crate) struct Decorations<'a> {
     shapes: BTreeMap<Key, Option<Shape>>,
     /// How many rects the page may still have before only the innermost elements draw.
     rects_left: usize,
+    segments_left: usize,
 }
 
 /// The face, whether it is italic, and the glyph.
@@ -67,7 +72,7 @@ impl<'a> Decorations<'a> {
                 }
             }
         }
-        Decorations { tree, fonts, canvas, goes_on, shapes: BTreeMap::new(), rects_left: MAX_RECTS }
+        Decorations { tree, fonts, canvas, goes_on, shapes: BTreeMap::new(), rects_left: MAX_RECTS, segments_left: MAX_SEGMENTS }
     }
 
     /// Draws `lines` of every element that decorates the word `id`, the outermost first. `opacity` is
@@ -153,7 +158,8 @@ impl<'a> Decorations<'a> {
             if g.x + shape.area[2] * size + by <= 0.0 || g.x + shape.area[0] * size - by >= self.canvas.0 {
                 continue;
             }
-            if let Some((left, right)) = shape.crossing(size, bottom - g.up, top - g.up) {
+            let left = if matches!(g.key.0, FaceId::Page(_)) { &mut self.segments_left } else { &mut { usize::MAX } };
+            if let Some((left, right)) = shape.crossing(size, bottom - g.up, top - g.up, left) {
                 out.push((g.x + left - by, g.x + right + by));
             }
         }
@@ -194,11 +200,13 @@ impl Shape {
         Some(Shape { segments, scale, area: fonts.glyph_box(face, italic, glyph, 1.0)? })
     }
 
-    /// From where to where the outline is between the heights `bottom` and `top`, all in px.
-    fn crossing(&self, size: f32, bottom: f32, top: f32) -> Option<(f32, f32)> {
+    /// From where to where the outline is between the heights `bottom` and `top`, all in px. `None` without so many
+    /// segments `left`.
+    fn crossing(&self, size: f32, bottom: f32, top: f32, left: &mut usize) -> Option<(f32, f32)> {
         if self.area[3] * size <= bottom || self.area[1] * size >= top {
             return None;
         }
+        *left = left.checked_sub(self.segments.len())?;
         let scale = size * self.scale;
         let mut reach: Option<(f32, f32)> = None;
         let mut line = |a: (f32, f32), b: (f32, f32)| {
@@ -466,6 +474,16 @@ mod tests {
     }
 
     #[test]
+    fn letters_of_the_system_have_gaps_in_any_case() {
+        let fonts = fonts();
+        let (_, _, tree) = page("<p><u>g</u>", CSS, 800.0, &fonts);
+        let mut decorations = Decorations::new(&tree, &fonts, (800.0, 600.0));
+        decorations.segments_left = 0;
+        let glyphs = place(&fonts, "g", &crate::tests::plain(16.0), 0.0);
+        assert_eq!(decorations.ink(&glyphs, 16.0, (-3.0, -2.0), 1.0).len(), 1);
+    }
+
+    #[test]
     fn gaps_go_by_where_the_text_is_between_pixels() {
         // The line is on a whole pixel, and the "g" reaches further below it or less.
         let at = |top: f32| drawn(&format!("<p style='margin-top:{top}px;font-size:10px'><u>aga</u>"));
@@ -485,10 +503,13 @@ mod tests {
             PathSeg::Close,
         ];
         let shape = Shape { segments, scale: 1.0, area: [10.0, 0.0, 30.0, 20.0] };
-        assert_eq!(shape.crossing(1.0, 4.0, 8.0), Some((10.0, 18.0)));
-        assert_eq!(shape.crossing(1.0, 21.0, 25.0), None);
-        assert_eq!(shape.crossing(2.0, 8.0, 16.0), Some((20.0, 36.0)));
-        let (l, r) = shape.crossing(1.0, 12.0, 18.0).unwrap();
+        let mut left = 15;
+        assert_eq!(shape.crossing(1.0, 4.0, 8.0, &mut left), Some((10.0, 18.0)));
+        assert_eq!(shape.crossing(1.0, 21.0, 25.0, &mut left), None);
+        assert_eq!(shape.crossing(2.0, 8.0, 16.0, &mut left), Some((20.0, 36.0)));
+        let (l, r) = shape.crossing(1.0, 12.0, 18.0, &mut left).unwrap();
         assert!(l == 10.0 && (23.0..26.0).contains(&r), "{l} {r}");
+        // Each of the three that reach the line took its five segments.
+        assert_eq!((left, shape.crossing(1.0, 4.0, 8.0, &mut 4)), (0, None));
     }
 }

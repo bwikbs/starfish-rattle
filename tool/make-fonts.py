@@ -39,8 +39,8 @@ def cmap(codes):
     return be(0, 1, 3, 1, 0, 12, 4, 6 + len(body), 0) + body
 
 
-def font(width, codes=ASCII, ascent=800, descent=-200, gap=0, typo=None, flags=0, height=700):
-    """A TrueType file of boxes, with nothing in the space. `typo` is what `OS/2` says if it is not as `hhea`."""
+def font(width, codes=ASCII, ascent=800, descent=-200, gap=0, typo=None, flags=0, height=700, more={}):
+    """A TrueType file of boxes, with nothing in the space. `typo` is what `OS/2` says if it is not as `hhea`. `more` are other tables."""
     codes, right = sorted(codes), width - 50
     box = be(1, 50, 0, right, height, 3, 0) + bytes([1] * 4) + be(50, 0, right - 50, 0) + be(0, height, 0, -height)
     glyphs = [b"" if code == 0x20 else padded(box) for code in [None, *codes]]
@@ -58,8 +58,18 @@ def font(width, codes=ASCII, ascent=800, descent=-200, gap=0, typo=None, flags=0
         b"maxp": be(1, 0, len(glyphs), 4, 1, 0, 0, 1, *[0] * 8),
         b"name": be(0, 7, 90, *[n for i in (0, 1, 2, 3, 4, 5, 6) for n in (3, 1, 0x409, i, len(text), 0)]) + text,
         b"post": struct.pack(">IIhhIIIII", 0x30000, 0, -100, 50, 0, 0, 0, 0, 0),
+        **more,
     }
     return sfnt(tables)
+
+
+def ligature(others):
+    """A `GSUB` that makes glyph 1 of two of glyph 2, after so many ligatures with a glyph that is not there."""
+    tries = [be(1, 2, 999)] * others + [be(1, 2, 2)]
+    names = be(1) + b"latn" + be(8, 4, 0, 0, 0xFFFF, 1, 0) + be(1) + b"liga" + be(8, 0, 1, 0)
+    first = 2 + 2 * len(tries)
+    found = be(1, 8, 1, 14, 1, 1, 2, len(tries), *[first + 6 * i for i in range(len(tries))]) + b"".join(tries)
+    return be(1, 0, 10, 30, 44) + names + be(1, 4, 4, 0, 1, 8) + found
 
 
 def checksum(data):
@@ -99,6 +109,8 @@ FONTS = {
     # Its lines are as high as `OS/2` says, by the flag and as `hhea` has nothing.
     "typo.ttf": font(500, typo=(1000, -400, 100), flags=0x80),
     "zero.ttf": font(500, ascent=0, descent=0, typo=(1000, -400, 100)),
+    # Slow to shape, so that a long text does without its ligature.
+    "many.ttf": font(500, b"wx", more={b"GSUB": ligature(400)}),
     # For icons.
     "icon.woff": woff(font(1000, [0xE001, 0xF015])),
 }

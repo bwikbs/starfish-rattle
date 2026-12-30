@@ -73,9 +73,9 @@ fn format_run(face: &Face, glyphs: &[GlyphInfo], positions: &[GlyphPosition], si
 
 fn shape(face: &Face, text: &str, size: f32) -> String {
     let mut glyphs = unshaped(face, text);
-    substitute(&face.gsub, &mut glyphs);
+    substitute(&face.gsub, &mut glyphs, false);
     let mut positions = natural(face, &glyphs);
-    position(&face.gpos, &glyphs, &mut positions);
+    position(&face.gpos, &glyphs, &mut positions, false);
     format_run(face, &glyphs, &positions, size)
 }
 

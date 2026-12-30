@@ -13,8 +13,8 @@ pub const MAX_PAGE_FACES: usize = 255;
 /// How many names of a `font-family` can be those of the page's faces.
 pub(crate) const MAX_PAGE_FAMILIES: usize = 8;
 
-/// The file of an `@font-face`.
-pub enum PageFace { Waiting, Ready(Face), Failed }
+/// The file of an `@font-face`. With the font is what `Face::check` says of it.
+pub enum PageFace { Waiting, Ready(Face, Vec<[f32; 4]>), Failed }
 
 /// The rules of the page for the same family, weights and style. Of two, the later one is asked first.
 struct Group {
@@ -36,7 +36,14 @@ pub(crate) struct PageFaces {
     groups: Vec<Group>,
     /// What `find` said of each character that a group of many rules was asked for.
     found: BTreeMap<(u8, char), Option<(u8, u16)>>,
+    /// By rule, how many letters of the text its face draws, and whether that is more than there are steps for.
+    letters: Vec<usize>,
+    is_long: Vec<bool>,
 }
+
+/// How many letters of a page can have all the steps of shaping that an icon font with thousands of names takes. With the
+/// slowest tables 500,000 letters take 5 seconds.
+const MANY_LETTERS: usize = 100_000;
 
 /// From how many rules on `found` takes less time than to go through them.
 const MANY_RULES: usize = 5;
@@ -55,7 +62,8 @@ impl PageFaces {
         }
         groups.sort_by(|a, b| a.family.cmp(&b.family));
         let files = rules.iter().map(|_| PageFace::Waiting).collect();
-        PageFaces { rules, files, groups, found: BTreeMap::new() }
+        let (letters, is_long) = (vec![0; rules.len()], vec![false; rules.len()]);
+        PageFaces { rules, files, groups, found: BTreeMap::new(), letters, is_long }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -74,9 +82,19 @@ impl PageFaces {
 
     pub fn face(&self, rule: u8) -> Option<&Face> {
         match self.files.get(rule as usize) {
-            Some(PageFace::Ready(face)) => Some(face),
+            Some(PageFace::Ready(face, _)) => Some(face),
             _ => None,
         }
+    }
+
+    /// In font units. `None` for one without an outline.
+    pub fn glyph_box(&self, rule: u8, glyph: u16) -> Option<[f32; 4]> {
+        let Some(PageFace::Ready(_, boxes)) = self.files.get(rule as usize) else { return None };
+        boxes.get(glyph as usize).copied().filter(|b| b[0] < b[2] || b[1] < b[3])
+    }
+
+    pub fn is_long(&self, rule: u8) -> bool {
+        self.is_long[rule as usize]
     }
 
     /// Whether the letters of the face lean without our help.
@@ -126,7 +144,7 @@ impl PageFaces {
         }
         let first = self.rules_for(c.unwrap_or(' '), group).find(|&r| match &self.files[r as usize] {
             PageFace::Waiting => true,
-            PageFace::Ready(face) => c.is_none_or(|c| face.glyph_index(c).is_some()),
+            PageFace::Ready(face, _) => c.is_none_or(|c| face.glyph_index(c).is_some()),
             PageFace::Failed => false,
         });
         if let Some(rule) = first && matches!(self.files[rule as usize], PageFace::Waiting) {
@@ -137,6 +155,16 @@ impl PageFaces {
             self.found.insert((group, c), found);
         }
         None
+    }
+
+    /// Whether `find` or `line` has an answer, when nothing is `wanted` for it. Counts the letter.
+    fn is_drawn(&mut self, c: Option<char>, group: u8) -> bool {
+        let Some(c) = c else { return self.line(group).is_some() };
+        let found = self.find(c, group);
+        if let Some((rule, _)) = found {
+            self.letters[rule as usize] += 1;
+        }
+        found.is_some()
     }
 }
 
@@ -191,13 +219,12 @@ impl Families {
         for name in list {
             let found = crate::system_family(name);
             // No face of a page has these names, but it can have that of any font.
-            let group = if faces.is_empty() || is_generic(name) { None } else { faces.group(name, weight, italic) };
+            let is_page = !faces.is_empty() && (out.count as usize) < MAX_PAGE_FAMILIES && !is_generic(name);
+            let group = if is_page { faces.group(name, weight, italic) } else { None };
             if let Some(group) = group {
-                if (out.count as usize) < MAX_PAGE_FAMILIES {
-                    out.page[out.count as usize] = group;
-                    out.count += 1;
-                    out.first += system.is_none() as u8;
-                }
+                out.page[out.count as usize] = group;
+                out.count += 1;
+                out.first += system.is_none() as u8;
             } else if system.is_none() {
                 system = found;
                 if system.is_some() && faces.is_empty() {
@@ -234,6 +261,18 @@ impl crate::FontDb {
         self.page.put(at, file);
     }
 
+    /// Call it when nothing in the text is `wanted`. The faces with the fewest letters, which are those of icons, can have
+    /// the most steps of shaping for each word.
+    pub fn end_page_text(&mut self) {
+        let mut order: Vec<usize> = (0..self.page.letters.len()).collect();
+        order.sort_by_key(|&rule| self.page.letters[rule]);
+        let mut sum = 0;
+        for rule in order {
+            sum += self.page.letters[rule];
+            self.page.is_long[rule] = sum > MANY_LETTERS;
+        }
+    }
+
     /// The `@font-face` whose file has to be read before it is known what draws `c`, or without a character how high the
     /// lines of the font are. Ask again after each `put_page_face`, until there is none.
     pub fn wanted(&mut self, c: Option<char>, font: &FontSpec) -> Option<usize> {
@@ -245,11 +284,7 @@ impl crate::FontDb {
             if let Some(rule) = self.page.wanted(c, group) {
                 return Some(rule as usize);
             }
-            let is_found = match c {
-                Some(c) => self.page.find(c, group).is_some(),
-                None => self.page.line(group).is_some(),
-            };
-            if is_found {
+            if self.page.is_drawn(c, group) {
                 return None;
             }
         }
@@ -262,7 +297,7 @@ impl crate::FontDb {
             if let Some(rule) = self.page.wanted(Some(c), group) {
                 return Some(rule as usize);
             }
-            if self.page.find(c, group).is_some() {
+            if self.page.is_drawn(Some(c), group) {
                 return None;
             }
         }
@@ -308,7 +343,8 @@ mod tests {
                 read.push(i);
                 let file = std::fs::read(format!("{FONTS}{}", fonts.page.rules[i].sources[0])).ok();
                 let face = file.and_then(|data| Face::parse(data).ok());
-                fonts.put_page_face(i, face.map_or(PageFace::Failed, PageFace::Ready));
+                let ready = |face: Face| face.check(&mut { usize::MAX }).map(|boxes| PageFace::Ready(face, boxes));
+                fonts.put_page_face(i, face.and_then(ready).unwrap_or(PageFace::Failed));
             }
         }
         read
@@ -535,6 +571,39 @@ mod tests {
             assert_eq!(fonts.shape(&text, &font).len(), 100_000);
             assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn ranges_are_joined() {
+        assert_eq!(joined(vec![(5, 6), (1, 9), (2, 3), (10, 11), (13, 14)]), [(1, 11), (13, 14)]);
+    }
+
+    /// `many.ttf` has a ligature for `xx` after 400 others that start with `x`.
+    #[test]
+    fn shaping_has_those_steps() {
+        let mut fonts = faces(&["many F"]);
+        let widths = [2, 100_001].map(|letters| {
+            let font = spec(&fonts, "F", 400, false);
+            load(&mut fonts, &"x".repeat(letters), &font);
+            fonts.end_page_text();
+            fonts.advance_width("xx", &font)
+        });
+        assert_eq!(widths, [500.0, 1000.0]);
+    }
+
+    #[test]
+    fn long_texts_have_fewer_steps() {
+        let is_long = |icons: usize, letters: usize| {
+            let mut fonts = faces(&["300 Text unicode-range:U+61", "500 Icons unicode-range:U+62"]);
+            let font = spec(&fonts, "Text,Icons", 400, false);
+            load(&mut fonts, &("a".repeat(letters) + &"b".repeat(icons)), &font);
+            fonts.end_page_text();
+            fonts.page.is_long
+        };
+        assert_eq!(is_long(1000, 99_000), [false, false]);
+        assert_eq!(is_long(1000, 99_001), [true, false]);
+        assert_eq!(is_long(99_001, 1000), [false, true]);
+        assert_eq!(is_long(100_001, 100_001), [true, true]);
     }
 
     #[test]

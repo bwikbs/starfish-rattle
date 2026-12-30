@@ -43,20 +43,22 @@ pub(crate) fn load_page_fonts(
         };
         for c in std::iter::once(None).chain(text.chars().map(|c| Some(seen(c)))) {
             while let Some(i) = fonts.wanted(c, &font) {
-                let face = read(&faces[i], loader, &mut left);
-                fonts.put_page_face(i, face.map_or(PageFace::Failed, PageFace::Ready));
+                fonts.put_page_face(i, read(&faces[i], loader, &mut left).unwrap_or(PageFace::Failed));
             }
         }
     });
+    fonts.end_page_text();
 }
 
 /// The first file of the `src` that is a sound font.
-fn read(font: &PageFont, loader: &mut Loader, left: &mut Left) -> Option<Face> {
+fn read(font: &PageFont, loader: &mut Loader, left: &mut Left) -> Option<PageFace> {
     font.sources.iter().find_map(|url| {
         let file = loader.get(url, Kind::Font, font.rights).ok()?;
         let face = Face::parse(starfish_woff::to_sfnt(file.bytes, &mut left.unpacked)?).ok()?;
-        face.check(&mut left.points)?;
-        Some(face)
+        // What is kept of an empty glyph is as much as of a point.
+        left.points = left.points.checked_sub(face.number_of_glyphs().into())?;
+        let boxes = face.check(&mut left.points)?;
+        Some(PageFace::Ready(face, boxes))
     })
 }
 
@@ -107,6 +109,26 @@ mod tests {
         assert_eq!(asked(css, "<div>x</div>"), 1);
     }
 
+    /// The first font of the text has no space, and that of the second is for nothing else.
+    #[test]
+    fn a_tab_is_as_wide_as_spaces() {
+        let css = "@font-face{font-family:F;src:url(a.ttf)}@font-face{font-family:G;src:url(300.ttf);unicode-range:U+20}b{font-family:F,G;white-space:pre}";
+        assert_eq!(["a", "a a", "a\ta"].map(|text| asked(css, &format!("<b>{text}</b>"))), [1, 2, 2]);
+    }
+
+    /// `many.ttf` has a ligature for `xx` that is slow to find.
+    #[test]
+    fn a_long_text_has_fewer_steps() {
+        let widths = [50_000, 50_001].map(|words| {
+            let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+            let html = format!("<style>@font-face{{font-family:F;src:url(many.ttf)}}p{{font-family:F}}</style><p>{}", "xx ".repeat(words));
+            dump(DumpStage::Layout, &html, None, 800.0, Some(&mut loader()), &mut fonts);
+            let families = fonts.families(&["F".to_string()], 400, false);
+            fonts.advance_width("xx", &starfish_font::FontSpec { families, weight: 400, italic: false, size: 10.0, letter_spacing: 0.0 }).round()
+        });
+        assert_eq!(widths, [5.0, 10.0]);
+    }
+
     #[test]
     fn a_page_without_a_loader_has_none() {
         let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
@@ -133,11 +155,12 @@ mod tests {
 
     #[test]
     fn all_fonts_of_a_page_have_limits() {
-        // 852 bytes, which are 4472, with 95 glyphs of 4 points in 6 segments and an empty one.
+        // 852 bytes, which are 4472, with 96 glyphs, of 6 segments but for the space.
         let all = || Left { unpacked: MAX_PAGE_UNPACKED, points: MAX_PAGE_POINTS };
         let (found, loader_after, left) = count(3, loader(), all());
         assert_eq!((found, MAX_PAGE_FONTS - loader_after.fonts), (3, 3 * 852));
-        let points = (MAX_PAGE_POINTS - left.points) / 3;
+        let points = 96 + 95 * 6;
+        assert_eq!(MAX_PAGE_POINTS - left.points, 3 * points);
         assert_eq!(MAX_PAGE_UNPACKED - left.unpacked, 3 * 4472);
         for (less, want) in [(0, 2), (1, 1)] {
             let mut first = loader();

@@ -230,6 +230,7 @@ impl FontDb {
             return;
         }
         let face = self.face(id);
+        let is_long = matches!(id, FaceId::Page(rule) if self.page.is_long(rule));
         let spacing = (font.letter_spacing * 65536.0).trunc() / 65536.0;
         let gsub = if spacing == 0.0 { face.table(*b"GSUB").unwrap_or_default() } else { &[] };
         let mut glyphs: Vec<GlyphInfo> = Vec::new();
@@ -240,14 +241,14 @@ impl FontDb {
             if is_hidden(c, glyph_id) {
                 ignorables.push(at);
                 if splits_ligatures(c) && !part.is_empty() {
-                    starfish_otl::substitute(gsub, &mut part);
+                    starfish_otl::substitute(gsub, &mut part, is_long);
                     glyphs.append(&mut part);
                 }
             } else {
                 part.push(GlyphInfo { glyph_id, cluster: at });
             }
         }
-        starfish_otl::substitute(gsub, &mut part);
+        starfish_otl::substitute(gsub, &mut part, is_long);
         glyphs.append(&mut part);
         let mut positions: Vec<GlyphPosition> = glyphs
             .iter()
@@ -258,7 +259,7 @@ impl FontDb {
             })
             .collect();
         if let Some(gpos) = face.table(*b"GPOS") {
-            starfish_otl::position(gpos, &glyphs, &mut positions);
+            starfish_otl::position(gpos, &glyphs, &mut positions, is_long);
         }
         let scale = advance_scale(sane_size(font.size), face.units_per_em());
         let space_after = |glyph_id: u16| {
@@ -340,6 +341,13 @@ impl FontDb {
     /// The left, bottom, right and top of a box around the outline, in px from the pen with y up.
     /// The control points of curves are in it too. `None` for a glyph without an outline.
     pub fn glyph_box(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
+        if let FaceId::Page(rule) = face {
+            // The outline of such a glyph can take long to read, and the text can have it a million times.
+            let [left, bottom, right, top] = self.page.glyph_box(rule, glyph_id)?;
+            let lean = if italic && !self.page.is_italic(rule) { 0.25 } else { 0.0 };
+            let scale = sane_size(size) / self.face(face).units_per_em() as f32;
+            return Some([left + bottom * lean, bottom, right + top * lean, top].map(|v| v * scale));
+        }
         let (outline, scale) = self.glyph_outline(face, italic, glyph_id, size)?;
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let mut add = |x: f32, y: f32| {

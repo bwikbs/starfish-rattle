@@ -68,15 +68,6 @@ fn line_heights(hhea: [i16; 3], os2: &[u8]) -> [i16; 3] {
     [ascender.max(0), -descender.saturating_abs(), line_gap.max(0)]
 }
 
-/// What the glyphs of a sound face take at most.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Extent {
-    /// With the components of a composite glyph.
-    pub points: usize,
-    /// In em², of the box around an outline that may be slanted by a quarter.
-    pub area: f32,
-}
-
 /// A table's place in the file.
 #[derive(Clone, Copy)]
 struct Span {
@@ -145,11 +136,12 @@ impl Face {
         Ok(face)
     }
 
-    /// Reads every glyph once. `None` if one of them, or all of them, are more than any real font has.
+    /// Reads every glyph once: the left, bottom, right and top of a box around each, in font units, which is 0 without an
+    /// outline. `None` if one of them, or all of them, are more than any real font has.
     /// `points_left` is what all faces of a page may still have, and goes down also for a refused one.
-    pub fn check(&self, points_left: &mut usize) -> Option<Extent> {
+    pub fn check(&self, points_left: &mut usize) -> Option<Vec<[f32; 4]>> {
         let em = f32::from(self.units_per_em);
-        let mut extent = Extent { points: 0, area: 0.0 };
+        let mut boxes = vec![[0.0; 4]; usize::from(self.number_of_glyphs)];
         for id in 0..self.number_of_glyphs {
             let mut points = 0;
             let outline = glyf::outline(&self.glyphs(), id, &mut points);
@@ -167,9 +159,9 @@ impl Face {
             if length > MAX_LENGTH * em || area > MAX_AREA {
                 return None;
             }
-            extent = Extent { points: extent.points.max(points), area: extent.area.max(area) };
+            boxes[usize::from(id)] = [left, bottom, right, top];
         }
-        Some(extent)
+        Some(boxes)
     }
 
     pub fn units_per_em(&self) -> u16 {

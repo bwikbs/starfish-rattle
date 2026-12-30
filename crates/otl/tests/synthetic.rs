@@ -76,14 +76,14 @@ fn glyphs(ids: &[u16]) -> Vec<GlyphInfo> {
 
 fn substituted(gsub: &[u8], ids: &[u16]) -> Vec<(u16, u32)> {
     let mut run = glyphs(ids);
-    substitute(gsub, &mut run);
+    substitute(gsub, &mut run, false);
     run.iter().map(|glyph| (glyph.glyph_id, glyph.cluster)).collect()
 }
 
 /// The positions as (advance, x offset, y offset), from an advance of 100 for every glyph.
 fn positioned(gpos: &[u8], ids: &[u16]) -> Vec<(i32, i32, i32)> {
     let mut positions = vec![GlyphPosition { x_advance: 100, x_offset: 0, y_offset: 0 }; ids.len()];
-    position(gpos, &glyphs(ids), &mut positions);
+    position(gpos, &glyphs(ids), &mut positions, false);
     positions.iter().map(|p| (p.x_advance, p.x_offset, p.y_offset)).collect()
 }
 
@@ -118,6 +118,27 @@ fn lookups_apply_once_each_in_index_order() {
     assert_eq!(substituted(&gsub, &[5, 6, 7, 7]), [(91, 0), (7, 30)]);
     let gpos = table(b"latn", b"kern", &[0, 0], &[(PAIR, vec![pairs(5, (4, 0), &[(6, &[-30])])])]);
     assert_eq!(advances(&gpos, &[5, 6]), [70, 100]);
+}
+
+/// In a long text there are the steps that text fonts take, but not those of an icon font with thousands of names.
+#[test]
+fn a_long_text_has_fewer_steps() {
+    let ligates = |others: usize, is_long: bool| {
+        let mut list: Vec<(u16, &[u16])> = vec![(1, &[7]); others];
+        list.push((90, &[6]));
+        let mut run = glyphs(&[5, 6]);
+        substitute(&table(b"latn", b"liga", &[0], &[(LIGATURE, vec![ligatures(5, &list)])]), &mut run, is_long);
+        run.len() == 1
+    };
+    assert_eq!([(300, true), (400, true), (400, false), (3000, false)].map(|(n, is_long)| ligates(n, is_long)), [true, false, true, true]);
+    let kerns = |others: usize, is_long: bool| {
+        let mut tables = vec![pairs(5, (4, 0), &[(7, &[-30])]); others];
+        tables.push(pairs(5, (4, 0), &[(6, &[-30])]));
+        let mut positions = vec![GlyphPosition { x_advance: 100, x_offset: 0, y_offset: 0 }; 2];
+        position(&table(b"latn", b"kern", &[0], &[(PAIR, tables)]), &glyphs(&[5, 6]), &mut positions, is_long);
+        positions[0].x_advance == 70
+    };
+    assert_eq!([(40, true), (54, true), (54, false)].map(|(n, is_long)| kerns(n, is_long)), [true, false, true]);
 }
 
 #[test]
@@ -179,7 +200,7 @@ fn only_a_found_pair_hides_the_later_subtables() {
 fn positions_of_another_length_are_left_alone() {
     let gpos = table(b"latn", b"kern", &[0], &[(PAIR, vec![pairs(5, (4, 0), &[(6, &[-30])])])]);
     let mut positions = [GlyphPosition::default(); 3];
-    position(&gpos, &glyphs(&[5, 6]), &mut positions);
+    position(&gpos, &glyphs(&[5, 6]), &mut positions, false);
     assert_eq!(positions, [GlyphPosition::default(); 3]);
 }
 
@@ -187,7 +208,7 @@ fn positions_of_another_length_are_left_alone() {
 fn extreme_advances_saturate() {
     let gpos = table(b"latn", b"kern", &[0], &[(PAIR, vec![pairs(5, (4, 0), &[(6, &[-30])])])]);
     let mut positions = [GlyphPosition { x_advance: i32::MIN, x_offset: 0, y_offset: 0 }; 2];
-    position(&gpos, &glyphs(&[5, 6]), &mut positions);
+    position(&gpos, &glyphs(&[5, 6]), &mut positions, false);
     assert_eq!(positions[0].x_advance, i32::MIN);
 }
 

@@ -3,7 +3,9 @@
 // The shadows and the places of gradient stops are from raster.rs and gradient.rs @ 8866dd1.
 //! Draws a display list onto a white page.
 
-use starfish_font::{FontDb, FontSpec, ShapedGlyph};
+use std::collections::BTreeMap;
+
+use starfish_font::{FaceId, FontDb, FontSpec, GlyphBitmap, ShapedGlyph};
 use starfish_glyph::{Coverage, MAX_COVER, cover};
 use starfish_layout::Rect;
 use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
@@ -35,6 +37,21 @@ const MASK_LINE_COST: usize = 100;
 const PATH_LINE_COST: usize = 20;
 const PATH_STEP_COST: usize = 12;
 
+/// The most time in ns for the letters of the page's own faces: 4 seconds. Those after it are left out. A page of
+/// 800 x 20,000 px that is full of text of 16 px takes some 2% of it.
+const LETTERS: usize = 4_000_000_000;
+/// The time for each segment of an outline of the odd fonts that take longest, and for each pixel that is made of it.
+const SEGMENT_COST: usize = 400;
+const MASK_COST: usize = 5;
+/// That of a letter whose mask is there, and of each pixel of it.
+const LETTER_COST: usize = 100;
+const INK_COST: usize = 3;
+/// The largest letter of these faces in pixels, which take 5 bytes each while it is made. One of 4096 px has 17 million,
+/// but in a font it can be 64 times as large.
+const MAX_LETTER: usize = 1 << 25;
+/// How many bytes of masks are kept.
+const MAX_MASKS: usize = 32 * 1024 * 1024;
+
 /// From how many pixels on `fill_large` takes less time than what it stands for.
 const LARGE: i64 = 1 << 11;
 
@@ -58,6 +75,7 @@ fn rasterize_within(
     let mut layers: Vec<Pixmap> = Vec::new();
     let mut open: Vec<Option<f32>> = Vec::new();
     let mut left = Left { bytes: limits.open, work: limits.work, spare: LIMITS.work };
+    let mut letters = Letters { masks: BTreeMap::new(), bytes: 0, left: LETTERS };
     let mut clip = Clip::new(None, &[], bounds);
     let mut i = 0;
     while let Some(cmd) = cmds.get(i) {
@@ -121,11 +139,11 @@ fn rasterize_within(
                         _ => None,
                     };
                     clip.set(pixmap, own, &mut left);
-                    draw(cmd, pixmap, fonts, images);
+                    draw(cmd, pixmap, fonts, images, &mut letters);
                     continue;
                 }
                 clip.set(pixmap, None, &mut left);
-                paint_cheap(cmd, pixmap, &clip, &mut left, fonts, images);
+                paint_cheap(cmd, pixmap, &clip, &mut left, fonts, images, &mut letters);
             }
         }
     }
@@ -140,13 +158,49 @@ fn rasterize_within(
 /// Paints the `cheap` form of `cmd`, as long as there is time for that.
 // shortcut: at some point even opaque rects are left out, the last ones of the page; leave out those that are
 // under others instead if a page needs it.
-fn paint_cheap(cmd: &PaintCmd, pixmap: &mut Pixmap, clip: &Clip, left: &mut Left, fonts: &FontDb, images: &ImageStore) {
+fn paint_cheap(cmd: &PaintCmd, pixmap: &mut Pixmap, clip: &Clip, left: &mut Left, fonts: &FontDb, images: &ImageStore, letters: &mut Letters) {
     for cmd in cheap(cmd) {
         let cost = cost(&cmd, clip.area, &clip.corners, fonts, images);
         if cost <= left.spare {
             left.spare -= cost;
-            draw(&cmd, pixmap, fonts, images);
+            draw(&cmd, pixmap, fonts, images, letters);
         }
+    }
+}
+
+/// The letters of the page's own faces. The outlines can take a thousand times as long as those of real fonts, so each is
+/// made once.
+struct Letters {
+    /// By the face, whether it is italic, the glyph and the bits of the size. `None` for one that takes too much.
+    masks: BTreeMap<(u8, bool, u16, u32), Option<GlyphBitmap>>,
+    /// Of `masks`.
+    bytes: usize,
+    /// The time that is left, in ns.
+    left: usize,
+}
+
+impl Letters {
+    /// The letter of the face `rule`, whose `FontDb::glyph_box` is `around`.
+    fn get(&mut self, rule: u8, font: &FontSpec, glyph: u16, around: [f32; 4], fonts: &FontDb) -> Option<&GlyphBitmap> {
+        let key = (rule, font.italic, glyph, font.size.to_bits());
+        let pixels = (around[2] - around[0] + 2.0) as usize * (around[3] - around[1] + 2.0) as usize;
+        if !self.masks.contains_key(&key) {
+            let face = FaceId::Page(rule);
+            if self.bytes > MAX_MASKS {
+                (self.masks, self.bytes) = (BTreeMap::new(), 0);
+            }
+            let mut mask = None;
+            if pixels <= MAX_LETTER && self.left > 0 {
+                let segments = fonts.glyph_outline(face, font.italic, glyph, font.size).map_or(0, |(outline, _)| outline.len());
+                self.left = self.left.saturating_sub(segments * SEGMENT_COST + pixels * MASK_COST);
+                mask = Some(fonts.rasterize_indexed_glyph(face, font.italic, glyph, font.size));
+                self.bytes += pixels;
+            }
+            self.masks.insert(key, mask);
+        }
+        let mask = self.masks.get(&key)?.as_ref()?;
+        self.left = self.left.checked_sub(LETTER_COST + pixels * INK_COST)?;
+        Some(mask)
     }
 }
 
@@ -487,7 +541,7 @@ fn fill_large(pixmap: &mut Pixmap, rect: &Rect, color: Rgba, opacity: Option<f32
 }
 
 /// Any command but those of layers and clips. The round corners of an image are those of the pixmap's clip.
-fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, fonts: &FontDb, images: &ImageStore) {
+fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, fonts: &FontDb, images: &ImageStore, letters: &mut Letters) {
     let [left, top, right, bottom] = pixmap.clip();
     let (width, height) = (right.abs_diff(left), bottom.abs_diff(top));
     match cmd {
@@ -500,11 +554,18 @@ fn draw(cmd: &PaintCmd, pixmap: &mut Pixmap, fonts: &FontDb, images: &ImageStore
         PaintCmd::GlyphRun { origin, font, .. } if (origin.1 - bottom as f32) > 40.0 * font.size => {}
         PaintCmd::GlyphRun { origin, text, font, color, ascent } => {
             place_glyphs(*origin, text, font, *ascent, fonts, |g, at| {
-                let seen = fonts
+                let around = fonts
                     .glyph_box(g.face, font.italic, g.glyph_id, font.size)
-                    .is_some_and(|b| !is_off_page(b, (at.0 - left as f32, at.1 - top as f32), width, height));
-                if seen {
-                    let bmp = fonts.rasterize_indexed_glyph(g.face, font.italic, g.glyph_id, font.size);
+                    .filter(|b| !is_off_page(*b, (at.0 - left as f32, at.1 - top as f32), width, height));
+                if let Some(around) = around {
+                    let own;
+                    let bmp = if let FaceId::Page(rule) = g.face {
+                        let Some(mask) = letters.get(rule, font, g.glyph_id, around, fonts) else { return };
+                        mask
+                    } else {
+                        own = fonts.rasterize_indexed_glyph(g.face, font.italic, g.glyph_id, font.size);
+                        &own
+                    };
                     let gx = round_half_up(at.0 + bmp.left as f32) as i32;
                     let gy = round_half_up(at.1 - bmp.top as f32) as i32;
                     pixmap.blit_coverage(&bmp.coverage, bmp.width, bmp.height, gx, gy, rgba8(*color));
@@ -734,8 +795,76 @@ fn rgba8(c: Rgba) -> [u8; 4] {
 mod tests {
     use super::*;
     use crate::tests::{fonts, plain};
+    use starfish_css::parse_stylesheet;
+    use starfish_font::{Families, PageFace};
 
     const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
+
+    fn letters_within(left: usize) -> Letters {
+        Letters { masks: BTreeMap::new(), bytes: 0, left }
+    }
+
+    /// The fonts with one of the page, and its name in a `font-family`. Every letter is a box.
+    fn with_page_face() -> (FontDb, FontSpec) {
+        let mut fonts = fonts();
+        fonts.set_page_faces(parse_stylesheet("@font-face{font-family:F;src:url(f)}").font_faces);
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/m5/fonts/400.ttf")).unwrap();
+        let face = starfish_ttf::Face::parse(file).unwrap();
+        let boxes = face.check(&mut 100_000).unwrap();
+        fonts.put_page_face(0, PageFace::Ready(face, boxes));
+        let families = fonts.families(&["F".to_string()], 400, false);
+        (fonts, FontSpec { families, ..plain(20.0) })
+    }
+
+    #[test]
+    fn letters_of_the_page_take_time() {
+        let (fonts, font) = with_page_face();
+        let glyph = fonts.shape("x", &font)[0].glyph_id;
+        // As if it were a box of 8 x 8 px, with 2 more each way.
+        let (made, drawn) = (6 * SEGMENT_COST + 100 * MASK_COST, LETTER_COST + 100 * INK_COST);
+        let draws = |left: usize| {
+            let mut letters = letters_within(left);
+            let is_drawn = [(); 3].map(|_| letters.get(0, &font, glyph, [0.0, 0.0, 8.0, 8.0], &fonts).is_some());
+            (is_drawn, letters.left, letters.bytes)
+        };
+        assert_eq!(draws(made + 3 * drawn), ([true; 3], 0, 100));
+        assert_eq!(draws(made + 3 * drawn - 1), ([true, true, false], drawn - 1, 100));
+        assert_eq!(draws(0), ([false; 3], 0, 0));
+    }
+
+    #[test]
+    fn a_letter_of_the_page_has_a_largest_size() {
+        let (fonts, font) = with_page_face();
+        let glyph = fonts.shape("x", &font)[0].glyph_id;
+        let is_drawn = |width: f32| letters_within(LETTERS).get(0, &font, glyph, [0.0, 0.0, width - 2.0, 8190.0], &fonts).is_some();
+        assert_eq!([is_drawn(4096.0), is_drawn(4097.0)], [true, false]);
+    }
+
+    /// The masks go when there are too many bytes, and are made again.
+    #[test]
+    fn few_letters_of_the_page_are_kept() {
+        let (fonts, font) = with_page_face();
+        let glyph = fonts.shape("x", &font)[0].glyph_id;
+        let mut letters = letters_within(LETTERS);
+        let mut kept = |size: f32| {
+            letters.get(0, &FontSpec { size, ..font }, glyph, [0.0, 0.0, 4094.0, 4094.0], &fonts);
+            letters.masks.len()
+        };
+        assert_eq!([20.0, 20.0, 21.0, 22.0, 23.0].map(&mut kept), [1, 1, 2, 3, 1]);
+    }
+
+    /// The letters of the fonts of the system are there without any time.
+    #[test]
+    fn only_letters_of_the_page_are_left_out() {
+        let (fonts, font) = with_page_face();
+        let ink = |families: Families, left: usize| {
+            let mut pm = Pixmap::new(40, 40).unwrap();
+            let run = PaintCmd::GlyphRun { origin: (5.0, 5.0), text: "x".to_string(), font: FontSpec { families, ..font }, color: RED, ascent: 20.0 };
+            draw(&run, &mut pm, &fonts, &ImageStore::new(), &mut letters_within(left));
+            (0..1600).filter(|i| pm.pixel(i % 40, i / 40).unwrap()[3] > 0).count() > 0
+        };
+        assert_eq!([ink(font.families, LETTERS), ink(font.families, 0), ink(Families::SANS, 0)], [true, false, true]);
+    }
     const WHITE: Option<[u8; 4]> = Some([255; 4]);
 
     fn run(text: &str, x: f32) -> PaintCmd {
@@ -1433,7 +1562,7 @@ mod tests {
         let left = |spare: usize| {
             let mut left = Left { bytes: 0, work: 0, spare };
             let mut pm = Pixmap::new(40, 40).unwrap();
-            paint_cheap(&fill(rect(0.0, 0.0, 40.0, 40.0), RED), &mut pm, &Clip::new(None, &[], [0, 0, 40, 40]), &mut left, &fonts(), &ImageStore::new());
+            paint_cheap(&fill(rect(0.0, 0.0, 40.0, 40.0), RED), &mut pm, &Clip::new(None, &[], [0, 0, 40, 40]), &mut left, &fonts(), &ImageStore::new(), &mut letters_within(0));
             (pm.pixel(9, 9).unwrap()[3], left.spare)
         };
         assert_eq!([left(3600), left(3599)], [(255, 0), (0, 3599)]);
