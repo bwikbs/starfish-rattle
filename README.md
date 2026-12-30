@@ -20,7 +20,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
 - **Encodings:** UTF-8, windows-1252 (ISO-8859-1) and UTF-16, by the byte order mark, `Content-Type`, `<meta charset>` or `@charset`.
-- **Images:** PNG, JPEG, and the filled shapes and paths of an inline `<svg>`.
+- **Images:** PNG, JPEG, and the shapes and paths of an inline `<svg>` with their fills and strokes.
 - **Addresses:** pages, style sheets and images from files and over plain `http:`, and sheets and images from `data:` URLs, too.
   They start from the page or its `<base href>`, and redirects are followed. **`https:` is not supported**, so most sites cannot
   be drawn.
@@ -30,7 +30,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
 
 Not yet: grid, `transform`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
 background images, web fonts and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
-`<iframe>`, `<video>` or `<canvas>`, strokes, gradients, text and `<use>` in an `<svg>`, JavaScript, `https:`, and compressed responses.
+`<iframe>`, `<video>` or `<canvas>`, dashes, gradients, text and `<use>` in an `<svg>`, JavaScript, `https:`, and compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
 [docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, and [docs/PLAN-M4.md](docs/PLAN-M4.md), 9 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
 comes next.
