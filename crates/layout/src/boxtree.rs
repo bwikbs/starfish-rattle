@@ -253,8 +253,9 @@ pub struct BoxTree {
     pub(crate) page_height: f32,
     /// `content_widths` is at work on what is in a `Memo::sizes_table`.
     pub(crate) in_sized: bool,
-    /// How many tracks the grids have had so far, each time that one was laid out.
-    pub(crate) tracks: usize,
+    /// How many tracks the grids have had so far, and how many rows were gone through to place their items, each time
+    /// that one was laid out.
+    pub(crate) grid_work: usize,
     /// How many `InlineBox`es layout made.
     pub(crate) fragments: usize,
     /// The `<body>`, if its `overflow` is that of the viewport, as the root has none (CSS Overflow 3
@@ -274,7 +275,7 @@ impl BoxTree {
             memo: Vec::new(),
             page_height: 0.0,
             in_sized: false,
-            tracks: 0,
+            grid_work: 0,
             fragments: 0,
             body: None,
             held: BTreeMap::new(),

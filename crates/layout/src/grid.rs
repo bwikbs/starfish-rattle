@@ -23,10 +23,13 @@ use tracks::{AUTO, Need, Room, Track, size_tracks, units};
 const X: usize = 0;
 const Y: usize = 1;
 
-/// The most tracks that the grids of a page have in all, each time that one is laid out, before their numbers go no
-/// further than `FEW`. A few bytes make a grid of `MAX_LINE` tracks each way.
-// shortcut: the lines of the grids after that are cut; raise it if a page needs more.
-const MAX_TRACKS: usize = 20_000_000;
+/// The most tracks that the grids of a page have in all, with the rows that are gone through to place their items, each
+/// time that one is laid out, before their numbers go no further than `FEW`. A few bytes make a grid of `MAX_LINE`
+/// tracks each way, or items that are in the way of each other in as many rows. 10,000 items of one cell in
+/// three columns are 30,000 of it.
+// shortcut: the lines of the grids after that are cut, and an item for which the first place is not free goes below or
+// after all others; raise it if a page needs more.
+const MAX_WORK: usize = 20_000_000;
 const FEW: u32 = 100;
 
 /// Lay out the content of the grid `id`, whose content x, y and width are set. `limits` is its content height, as for
@@ -113,7 +116,7 @@ impl Grid {
     // Apart from what nests: a style takes a lot of stack.
     #[inline(never)]
     fn new<M: TextMeasurer>(tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) -> Grid {
-        let limit = if tree.tracks > MAX_TRACKS { FEW } else { MAX_LINE };
+        let limit = if tree.grid_work > MAX_WORK { FEW } else { MAX_LINE };
         let b = tree.get(id);
         let style = style_of(cx.styled, b.style);
         let gaps = [style.column_gap, style.row_gap];
@@ -132,11 +135,11 @@ impl Grid {
             wants.push(Want { at: [column.0, row.0], len: [column.1, row.1] });
             items.push(Item { id, first: [0; 2], len: [1; 2], range: [[0; 2]; 2], at: [0.0; 2], area: [0.0; 2] });
         }
-        let places = place(&mut wants, explicit);
+        let places = place(&mut wants, explicit, &mut tree.grid_work);
         for (item, (at, want)) in items.iter_mut().zip(places.at.iter().zip(&wants)) {
             (item.first, item.len) = (*at, want.len);
         }
-        tree.tracks += places.count[X] as usize + places.count[Y] as usize;
+        tree.grid_work += places.count[X] as usize + places.count[Y] as usize;
         let columns = sets(&style.columns, &style.auto_columns, X, explicit, &places, &mut items);
         let rows = sets(&style.rows, &style.auto_rows, Y, explicit, &places, &mut items);
         Grid { gaps, sets: [columns, rows], items }

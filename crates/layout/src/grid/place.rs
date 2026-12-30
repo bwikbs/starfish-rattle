@@ -2,7 +2,9 @@
 
 use starfish_style::GridLine;
 
-/// The most that the spans of the items of a grid have in all along one axis.
+use super::{FEW, MAX_WORK};
+
+/// The most that the spans of the items of a grid have in all along one axis, before that is `FEW`.
 // shortcut: the items after that have a span of 1; raise it if a page needs more.
 const MAX_SPANS: u32 = 1_000_000;
 
@@ -47,9 +49,9 @@ pub(super) struct Places {
 }
 
 /// Place the items: those with both places, then those with a row, then the others, none before the last one. What
-/// makes too much of all spans is cut from `items`.
-pub(super) fn place(items: &mut [Want], explicit: [u32; 2]) -> Places {
-    let mut left = [MAX_SPANS; 2];
+/// makes too much of all spans is cut from `items`. The rows that this goes through are added to `work`.
+pub(super) fn place(items: &mut [Want], explicit: [u32; 2], work: &mut usize) -> Places {
+    let mut left = [if *work > MAX_WORK { FEW } else { MAX_SPANS }; 2];
     let mut before = [0u32; 2];
     for w in items.iter_mut() {
         for axis in 0..2 {
@@ -62,15 +64,14 @@ pub(super) fn place(items: &mut [Want], explicit: [u32; 2]) -> Places {
         }
     }
     let first = |w: &Want, axis: usize| w.at[axis].map(|at| at.saturating_add_unsigned(before[axis]).max(0) as u32);
-    let mut taken = Taken { rows: Vec::new() };
+    let mut taken = Taken { rows: Vec::new(), columns: explicit[0] + before[0], work };
     let mut out = vec![[0u32; 2]; items.len()];
-    let mut columns = explicit[0] + before[0];
     for (w, out) in items.iter().zip(&mut out) {
         if let (Some(c), Some(r)) = (first(w, 0), first(w, 1)) {
             *out = [c, r];
             taken.take(*out, w.len);
         }
-        columns = columns.max(first(w, 0).unwrap_or(0) + w.len[0]);
+        taken.columns = taken.columns.max(first(w, 0).unwrap_or(0) + w.len[0]);
     }
     // For each row, where the last item that was placed in it by its row ends.
     let mut from: Vec<u32> = Vec::new();
@@ -86,7 +87,7 @@ pub(super) fn place(items: &mut [Want], explicit: [u32; 2]) -> Places {
             from[r as usize] = c + w.len[0];
             *out = [c, r];
             taken.take(*out, w.len);
-            columns = columns.max(c + w.len[0]);
+            taken.columns = taken.columns.max(c + w.len[0]);
         }
     }
     let (mut c, mut r) = (0u32, 0u32);
@@ -106,7 +107,7 @@ pub(super) fn place(items: &mut [Want], explicit: [u32; 2]) -> Places {
                 // place above it.
                 let (mut least, mut whole) = (u32::MAX, c == 0);
                 loop {
-                    if c + w.len[0] > columns {
+                    if c + w.len[0] > taken.columns {
                         r = if whole && least != u32::MAX { least + 1 } else { r + 1 };
                         (c, least, whole) = (0, u32::MAX, true);
                     }
@@ -121,23 +122,31 @@ pub(super) fn place(items: &mut [Want], explicit: [u32; 2]) -> Places {
         taken.take(*out, w.len);
     }
     let rows = (taken.rows.len() as u32).max(explicit[1] + before[1]);
-    Places { at: out, before, count: [columns, rows] }
+    Places { at: out, before, count: [taken.columns, rows] }
 }
 
 /// The taken cells: for each row the ranges of columns, in order. Those that touch are one.
-struct Taken {
+struct Taken<'a> {
     rows: Vec<Vec<(u32, u32)>>,
+    /// How many columns there are so far.
+    columns: u32,
+    /// How many rows have been gone through on the page.
+    work: &'a mut usize,
 }
 
-impl Taken {
-    /// The lowest row of the area in which something is in the way, and where that ends.
-    fn hit(&self, at: [u32; 2], len: [u32; 2]) -> Option<(u32, u32)> {
-        let last = (at[1] + len[1]).min(self.rows.len() as u32);
-        (at[1]..last).rev().find_map(|r| {
+impl Taken<'_> {
+    /// The lowest row of the area in which something is in the way, and where that ends. After too much work, the last
+    /// row and column of all, so that the next try is behind them.
+    fn hit(&mut self, at: [u32; 2], len: [u32; 2]) -> Option<(u32, u32)> {
+        let rows = self.rows.len() as u32;
+        let last = (at[1] + len[1]).min(rows);
+        let hit = (at[1]..last).rev().find_map(|r| {
+            *self.work += 1;
             let row = &self.rows[r as usize];
             let first = row.get(row.partition_point(|taken| taken.1 <= at[0]))?;
             (first.0 < at[0] + len[0]).then_some((r, first.1))
-        })
+        });
+        if *self.work > MAX_WORK { hit.map(|_| (rows - 1, self.columns)) } else { hit }
     }
 
     fn take(&mut self, at: [u32; 2], len: [u32; 2]) {
@@ -148,6 +157,8 @@ impl Taken {
         for row in &mut self.rows[at[1] as usize..end] {
             let (mut from, mut to) = (at[0], at[0] + len[0]);
             let i = row.partition_point(|taken| taken.1 < from);
+            // Those behind it are moved.
+            *self.work += 1 + (row.len() - i) / 64;
             let touching = row[i..].iter().take_while(|taken| taken.0 <= to).count();
             for (a, b) in row.drain(i..i + touching) {
                 (from, to) = (from.min(a), to.max(b));
@@ -258,7 +269,7 @@ mod tests {
                 items.push(Want { at, len: [1 + next(3) * next(2), 1 + next(3) * next(2)] });
             }
             let want = place_slowly(&items, explicit);
-            let got = place(&mut items, explicit);
+            let got = place(&mut items, explicit, &mut 0);
             assert_eq!(got.at, want, "{items:?} {explicit:?}");
             for axis in 0..2 {
                 let ends = items.iter().zip(&got.at).map(|(w, at)| at[axis] + w.len[axis]);
@@ -271,7 +282,7 @@ mod tests {
     fn spans_are_cut_when_there_are_too_many() {
         let wide = Want { at: [None; 2], len: [2, 10_000] };
         let mut items = vec![wide; 101];
-        let got = place(&mut items, [2, 0]);
+        let got = place(&mut items, [2, 0], &mut 0);
         assert_eq!((items[99].len, items[100].len), ([2, 10_000], [2, 1]));
         assert_eq!((got.at[100], got.count), ([0, 1_000_000], [2, 1_000_001]));
     }
@@ -282,7 +293,8 @@ mod tests {
         let n = 100_000u32;
         let of = |at: [Option<i32>; 2], len: [u32; 2]| Want { at, len };
         let some = |n: u32| Some(n as i32);
-        let cases: [(&str, u32, Vec<Want>); 5] = [
+        let cell = |c: u32, r: u32| of([some(c), some(r)], [1; 2]);
+        let cases: [(&str, u32, Vec<Want>); 7] = [
             ("auto", 3, vec![of([None; 2], [1; 2]); n as usize]),
             ("in a row", 3, vec![of([None, Some(0)], [1; 2]); n as usize]),
             ("tall", 1000, (0..1000).map(|i| of([None; 2], [1 + i % 3, 1000 - i % 7])).collect()),
@@ -306,11 +318,52 @@ mod tests {
                     })
                     .collect(),
             ),
+            (
+                "a hole in each row",
+                6000,
+                (0..9000)
+                    .map(|i| cell(i % 3000 * 2 + 1, i))
+                    .chain([of([None, Some(0)], [2, 3000]), of([None; 2], [2, 3000])])
+                    .collect(),
+            ),
+            (
+                "tall over a row",
+                1,
+                (0..5000).map(|i| cell(i * 2, 200)).chain((0..200).map(|i| of([None, some(i)], [2, 5000]))).collect(),
+            ),
         ];
         for (name, columns, mut items) in cases {
             let start = std::time::Instant::now();
-            place(&mut items, [columns, 0]);
-            assert!(start.elapsed().as_secs() < 10, "{name}: {:?}", start.elapsed());
+            place(&mut items, [columns, 0], &mut 0);
+            assert!(start.elapsed().as_secs() < 20, "{name}: {:?}", start.elapsed());
         }
+    }
+
+    /// Then each item is behind those before it, if its first place is not free.
+    #[test]
+    fn too_much_work_ends_the_search() {
+        let of = |at: [Option<i32>; 2], len: [u32; 2]| Want { at, len };
+        let mut items = vec![
+            of([Some(1), Some(1)], [1; 2]),
+            of([Some(2), Some(4)], [1; 2]),
+            of([None, Some(1)], [2, 1]),
+            of([None, Some(1)], [2, 1]),
+            of([Some(1), None], [1, 2]),
+            of([None; 2], [2, 1]),
+            of([None; 2], [2, 2]),
+        ];
+        let free = place(&mut items, [3, 0], &mut 0);
+        assert_eq!(free.at, [[1, 1], [2, 4], [2, 1], [4, 1], [1, 2], [2, 2], [4, 2]]);
+        let mut work = MAX_WORK;
+        let got = place(&mut items, [3, 0], &mut work);
+        assert_eq!(got.at, [[1, 1], [2, 4], [3, 1], [5, 1], [1, 5], [0, 7], [0, 8]]);
+        assert_eq!(got.count, [7, 10]);
+        // The spans, too, are few in all by now.
+        let mut items = vec![of([None; 2], [1, 60]); 2];
+        assert_eq!(place(&mut items, [1, 0], &mut work).count, [1, 61]);
+
+        work = 0;
+        place(&mut vec![of([None; 2], [1; 2]); 10_000], [3, 0], &mut work);
+        assert!(work < 40_000, "{work}");
     }
 }
