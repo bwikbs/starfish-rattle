@@ -7,9 +7,12 @@ use dictionary::{ASCII_CONTEXTS, TRANSFORMS, WORDS};
 use prefix::{Code, Codes};
 
 /// The most entries in tables of codes and in context maps that a stream may make, with a quarter of the symbols that
-/// its codes go through. Else blocks that give next to nothing could take very long. For 16 MB, node's encoder needs up
-/// to 14.4 million, at quality 0 and a window of 10 bits.
+/// its codes go through: `MIN_ENTRIES` and `ENTRIES_PER_BYTE` for each byte that it may give, up to `MAX_ENTRIES`. Else
+/// blocks that give next to nothing could take very long, also in many small streams. Node's encoder needs up to 14.4
+/// million for 16 MB, at quality 0 and a window of 10 bits, 9,530 for up to 10 KB, and less than one a byte above that.
 const MAX_ENTRIES: usize = 1 << 25;
+const MIN_ENTRIES: usize = 1 << 17;
+const ENTRIES_PER_BYTE: usize = 3;
 
 /// Where the block count symbols start and how many extra bits they have (section 6).
 const BLOCK_COUNTS: [(u16, u8); 26] = [
@@ -33,11 +36,11 @@ const CELLS: [(usize, usize); 11] =
     [(0, 0), (0, 8), (0, 0), (0, 8), (8, 0), (8, 8), (0, 16), (16, 0), (8, 16), (16, 8), (16, 16)];
 
 /// Decompresses a whole stream. It is `None` if the stream breaks the RFC, goes on after its end, would make more than
-/// `limit` bytes, or needs more than `MAX_ENTRIES`. Memory is allocated only as bytes are made.
+/// `limit` bytes, or needs more tables than one that gives `limit` bytes may (`MAX_ENTRIES`). Memory is allocated only as bytes are made.
 pub fn decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut bits = Bits { input, at: 0, buffer: 0, count: 0 };
     let window = read_window(&mut bits)?;
-    let mut codes = Codes::new(MAX_ENTRIES);
+    let mut codes = Codes::new(limit.saturating_mul(ENTRIES_PER_BYTE).saturating_add(MIN_ENTRIES).min(MAX_ENTRIES));
     // A context is made of what the last byte gives and what the one before it gives.
     let mut contexts = [[0; 512]; 4];
     for (mode, row) in contexts.iter_mut().enumerate() {
