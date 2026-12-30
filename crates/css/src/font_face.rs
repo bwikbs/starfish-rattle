@@ -9,7 +9,7 @@ use crate::tokenizer::Token;
 /// How many of the addresses in a `src` are looked at.
 const MAX_SOURCES: usize = 8;
 /// The longest name of a family, in bytes. It is looked for with each word of a page.
-const MAX_NAME: usize = 128;
+pub const MAX_NAME: usize = 128;
 
 /// `None` without a valid `font-family` and `src`. An invalid descriptor is as if it were not there, so that one before it
 /// counts.

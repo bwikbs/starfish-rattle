@@ -4,6 +4,9 @@
 
 mod page;
 
+use std::borrow::Cow;
+
+use starfish_css::MAX_NAME;
 use starfish_glyph::Outline;
 use starfish_otl::{GlyphInfo, GlyphPosition};
 use starfish_ttf::Face;
@@ -39,9 +42,13 @@ pub struct FontSpec {
     pub letter_spacing: f32,
 }
 
-/// The names of a `font-family` that are looked at.
-fn known_part(list: &[String]) -> &[String] {
-    &list[..list.len().min(MAX_FAMILIES)]
+/// The names of a `font-family` that are looked at, without those that are too long for any font.
+fn known_part(list: &[String]) -> Cow<'_, [String]> {
+    let list = &list[..list.len().min(MAX_FAMILIES)];
+    if list.iter().all(|name| name.len() <= MAX_NAME) {
+        return Cow::Borrowed(list);
+    }
+    Cow::Owned(list.iter().filter(|name| name.len() <= MAX_NAME).cloned().collect())
 }
 
 /// Whether the name is one of a font that is here, and if so whether that is a monospace one.
@@ -114,7 +121,7 @@ impl FontDb {
 
     /// What a `font-family` is in a `FontSpec` of this weight and style.
     pub fn families(&self, list: &[String], weight: u16, italic: bool) -> Families {
-        Families::new(&self.page, known_part(list), weight, italic)
+        Families::new(&self.page, &known_part(list), weight, italic)
     }
 
     /// The face that gives the lines their height.

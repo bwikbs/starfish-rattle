@@ -10,6 +10,7 @@ pub mod selector;
 pub mod tokenizer;
 
 pub use color::parse_color;
+pub use font_face::MAX_NAME;
 pub use media::{Media, media_matches};
 pub use model::{Component, Declaration, FontFace, Rgba, Rule, Stylesheet, Value};
 pub use selector::{

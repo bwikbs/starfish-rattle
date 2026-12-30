@@ -33,8 +33,8 @@ pub(crate) struct PageFaces {
     files: Vec<PageFace>,
     /// By family.
     groups: Vec<Group>,
-    /// What `Families::new` said of each list in the text, by weight and style.
-    known: BTreeMap<(u16, bool), BTreeMap<Vec<String>, Families>>,
+    /// What `Families::new` said of each list in the text, by weight and style. A list can have 4 KB.
+    known: BTreeMap<Vec<String>, BTreeMap<(u16, bool), Families>>,
     /// What `find` said of each character that groups with many rules were asked for.
     found: BTreeMap<(u64, usize, char), Option<(u8, u16)>>,
     /// By rule, how many letters of the text its face draws, and whether that is more than there are steps for.
@@ -48,6 +48,10 @@ const MANY_LETTERS: usize = 100_000;
 
 /// From how many rules of the groups on `found` takes less time than to go through them.
 const MANY_RULES: usize = 5;
+/// The same for a group alone, whose answers are for all lists that it is in.
+const MANY_RULES_OF_ONE: usize = 16;
+/// The most entries of `found` for lists of groups, each of about 50 bytes.
+const MAX_FOUND: usize = 1 << 20;
 
 impl PageFaces {
     pub fn new(mut rules: Vec<FontFace>) -> PageFaces {
@@ -134,11 +138,15 @@ impl PageFaces {
         if self.has_many_rules(groups) && let Some(found) = self.found.get(&key(groups, c)) {
             return *found;
         }
+        if groups.len() > 1 {
+            return groups.chunks(1).find_map(|group| self.find(c, group));
+        }
         groups.iter().flat_map(|&g| self.rules_for(c, g)).find_map(|r| Some((r, self.face(r)?.glyph_index(c)?)))
     }
 
     fn has_many_rules(&self, groups: &[u8]) -> bool {
-        groups.iter().map(|&g| self.groups[g as usize].rules.len()).sum::<usize>() >= MANY_RULES
+        let many = if groups.len() == 1 { MANY_RULES_OF_ONE } else { MANY_RULES };
+        groups.iter().map(|&g| self.groups[g as usize].rules.len()).sum::<usize>() >= many
     }
 
     /// The first rule of the groups whose file has to be read before `find` knows the answer. Without a character it is
@@ -148,15 +156,30 @@ impl PageFaces {
         if let Some(c) = c && is_many && self.found.contains_key(&key(groups, c)) {
             return None;
         }
-        let first = groups.iter().flat_map(|&g| self.rules_for(c.unwrap_or(' '), g)).find(|&r| match &self.files[r as usize] {
-            PageFace::Waiting => true,
-            PageFace::Ready(face, _) => c.is_none_or(|c| face.glyph_index(c).is_some()),
-            PageFace::Failed => false,
-        });
-        if let Some(rule) = first && matches!(self.files[rule as usize], PageFace::Waiting) {
-            return first;
+        let is_large = |g: &u8| self.groups[*g as usize].rules.len() >= MANY_RULES_OF_ONE;
+        if let Some(c) = c && groups.len() > 1 && groups.iter().any(is_large) {
+            for group in groups.chunks(1) {
+                let first = self.wanted(Some(c), group);
+                if first.is_some() {
+                    return first;
+                }
+                if self.find(c, group).is_some() {
+                    break;
+                }
+            }
+        } else {
+            let first = groups.iter().flat_map(|&g| self.rules_for(c.unwrap_or(' '), g)).find(|&r| match &self.files[r as usize] {
+                PageFace::Waiting => true,
+                PageFace::Ready(face, _) => c.is_none_or(|c| face.glyph_index(c).is_some()),
+                PageFace::Failed => false,
+            });
+            if let Some(rule) = first && matches!(self.files[rule as usize], PageFace::Waiting) {
+                return first;
+            }
         }
-        if let Some(c) = c && is_many {
+        // Groups alone have room of their own, so that they are fast for any number of lists.
+        let limit = if groups.len() == 1 { 2 * MAX_FOUND } else { MAX_FOUND };
+        if let Some(c) = c && is_many && self.found.len() < limit {
             let found = self.find(c, groups);
             self.found.insert(key(groups, c), found);
         }
@@ -225,7 +248,7 @@ impl Families {
     pub const MONO: Families = Families { mono: true, ..Families::SANS };
 
     pub(crate) fn new(faces: &PageFaces, list: &[String], weight: u16, italic: bool) -> Families {
-        if let Some(known) = faces.known.get(&(weight, italic)).and_then(|lists| lists.get(list)) {
+        if let Some(known) = faces.known.get(list).and_then(|of_list| of_list.get(&(weight, italic))) {
             return *known;
         }
         let mut out = Families::SANS;
@@ -278,10 +301,11 @@ impl crate::FontDb {
     /// Makes `families` fast for a list that is in the text, as each word asks for it.
     pub fn know_families(&mut self, list: &[String], weight: u16, italic: bool) {
         let list = crate::known_part(list);
-        let families = Families::new(&self.page, list, weight, italic);
-        let lists = self.page.known.entry((weight, italic)).or_default();
-        if !lists.contains_key(list) {
-            lists.insert(list.to_vec(), families);
+        let families = Families::new(&self.page, &list, weight, italic);
+        if let Some(of_list) = self.page.known.get_mut(&*list) {
+            of_list.insert((weight, italic), families);
+        } else {
+            self.page.known.insert(list.into_owned(), BTreeMap::from([((weight, italic), families)]));
         }
     }
 
@@ -604,6 +628,41 @@ mod tests {
         for (list, weight, italic) in [(&list[..], 400, false), (&list, 700, true), (&list[..1], 700, false)] {
             assert_eq!(fonts.families(list, weight, italic).count, 0);
         }
+    }
+
+    /// Each list is kept once, and no name that is too long for a font.
+    #[test]
+    fn lists_are_kept_once() {
+        let mut fonts = faces(&["300 F", "400 G"]);
+        let list = ["n".repeat(129), "F".to_string(), "o".repeat(128)];
+        for weight in 1..=1000 {
+            fonts.know_families(&list, weight, weight % 2 == 0);
+        }
+        assert_eq!(fonts.page.known.keys().map(Vec::as_slice).collect::<Vec<_>>(), [&list[1..]]);
+        assert_eq!(fonts.page.known.values().map(BTreeMap::len).collect::<Vec<_>>(), [1000]);
+        assert_eq!(fonts.families(&list, 9, false).groups(), (&[0][..], &[][..]));
+        assert_eq!([128, 129].map(|n| spec(&faces(&[&format!("300 {}", "n".repeat(n))]), &"n".repeat(n), 400, false).families.count), [1, 0]);
+    }
+
+    /// The rules of a large group are not gone through again for another list.
+    #[test]
+    fn a_large_group_is_found_once() {
+        let rules: Vec<String> = (0..20).map(|_| "a F".to_string()).chain(["300 G".to_string(), "400 H".to_string()]).collect();
+        let mut fonts = faces(&rules.iter().map(String::as_str).collect::<Vec<_>>());
+        for list in ["F,G,H", "F,H,G"] {
+            let font = spec(&fonts, list, 400, false);
+            load(&mut fonts, "xyx", &font);
+        }
+        let alone = fonts.page.found.keys().filter(|k| k.1 == 1).count();
+        assert_eq!((alone, fonts.page.found.len()), (2, 6));
+        // As if it had the letter, to see that a third list asks no rule.
+        let (font, other) = (spec(&fonts, "F,G", 400, false), spec(&fonts, "G,F", 400, false));
+        let group = font.families.groups().0[0];
+        fonts.page.found.insert(key(&[group], 'x'), Some((0, 1)));
+        load(&mut fonts, "x", &font);
+        assert_eq!(fonts.shape("x", &font)[0].face, FaceId::Page(0));
+        load(&mut fonts, "x", &other);
+        assert_eq!(fonts.shape("x", &other)[0].face, FaceId::Page(20));
     }
 
     /// One entry for each character, and none for few rules.
