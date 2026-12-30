@@ -60,7 +60,7 @@ def draw(starfish, page, width, out):
 
 def main(names):
     starfish = os.environ.get("STARFISH") or pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release/starfish"
-    lists = [ROOT / "tool" / name for name in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt", "m4-pages.txt")]
+    lists = [ROOT / "tool" / name for name in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt", "m4-pages.txt", "m5-pages.txt")]
     lines = [line.split() for path in lists for line in path.read_text().splitlines() if line and line[0] != "#"]
     pages = {line[0]: line[1:3] for line in lines}
     if any(name not in pages for name in names):

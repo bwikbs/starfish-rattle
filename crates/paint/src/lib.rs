@@ -14,7 +14,7 @@ mod svg_path;
 
 use starfish_dom::Document;
 use starfish_layout::{BoxTree, FontQuery, LineMetrics, TextMeasurer};
-use starfish_font::{FontSpec, is_mono};
+use starfish_font::FontSpec;
 use starfish_style::{ComputedStyle, StyledTree};
 
 pub use display::{Corners, PaintCmd, build_display_list};
@@ -29,24 +29,24 @@ pub struct FontMeasurer<'a>(pub &'a FontDb);
 
 impl TextMeasurer for FontMeasurer<'_> {
     fn measure(&self, text: &str, font: &FontQuery) -> f32 {
-        self.0.advance_width(text, &measured(font))
+        self.0.advance_width(text, &measured(font, self.0))
     }
 
     fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
-        let font = spec(font);
+        let font = spec(font, self.0);
         let m = self.0.line_metrics(&font);
         LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: self.0.x_height(&font) }
     }
 
     /// Its `x_height` is 0, as only that of the element's own font counts.
     fn fallback_metrics(&self, text: &str, font: &FontQuery) -> Option<LineMetrics> {
-        let m = self.0.fallback_metrics(text, &spec(font))?;
+        let m = self.0.fallback_metrics(text, &spec(font, self.0))?;
         Some(LineMetrics { ascent: m.ascent, descent: m.descent, line_gap: m.line_gap, x_height: 0.0 })
     }
 
     /// Of a syllable made of jamo, too, all is at its first char.
     fn char_widths(&self, text: &str, font: &FontQuery) -> Vec<f32> {
-        let mut glyphs = self.0.shape(text, &measured(font)).into_iter().peekable();
+        let mut glyphs = self.0.shape(text, &measured(font, self.0)).into_iter().peekable();
         let mut widths = Vec::with_capacity(text.len());
         for (at, c) in text.char_indices() {
             let mut width = 0.0;
@@ -61,15 +61,15 @@ impl TextMeasurer for FontMeasurer<'_> {
 
 /// The font at the size that Chrome takes widths at: in whole 1/64 px. A heading of 18.72 px is 1/4 px
 /// narrower by that in 150 px, which can save a line.
-fn measured(font: &FontQuery) -> FontSpec {
+fn measured(font: &FontQuery, fonts: &FontDb) -> FontSpec {
     let whole = font.size < 10_000.0;
     let size = if whole { (font.size * 64.0).trunc() / 64.0 } else { font.size };
-    FontSpec { size, ..spec(font) }
+    FontSpec { size, ..spec(font, fonts) }
 }
 
-fn spec(font: &FontQuery) -> FontSpec {
+fn spec(font: &FontQuery, fonts: &FontDb) -> FontSpec {
     FontSpec {
-        mono: is_mono(font.family),
+        families: fonts.families(font.family, font.weight.0, font.italic),
         weight: font.weight.0,
         italic: font.italic,
         size: font.size,
@@ -78,8 +78,8 @@ fn spec(font: &FontQuery) -> FontSpec {
 }
 
 /// The font that the text of `style` is drawn in. Its size is not cut.
-pub(crate) fn font_of(style: &ComputedStyle) -> FontSpec {
-    FontSpec { size: style.font_size, ..spec(&FontQuery::of(style)) }
+pub fn font_of(style: &ComputedStyle, fonts: &FontDb) -> FontSpec {
+    FontSpec { size: style.font_size, ..spec(&FontQuery::of(style), fonts) }
 }
 
 /// `build_display_list`, then `rasterize`.
@@ -99,6 +99,7 @@ pub fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use starfish_font::Families;
     use starfish_layout::{ImageSizes, Viewport, layout};
 
     /// The regular face only, as every PC with the default font has it.
@@ -109,7 +110,7 @@ mod tests {
 
     /// The upright regular face.
     pub(crate) fn plain(size: f32) -> FontSpec {
-        FontSpec { mono: false, weight: 400, italic: false, size, letter_spacing: 0.0 }
+        FontSpec { families: Families::SANS, weight: 400, italic: false, size, letter_spacing: 0.0 }
     }
 
     pub(crate) fn page(html: &str, css: &str, width: f32, fonts: &FontDb) -> (Document, StyledTree, BoxTree) {
@@ -216,7 +217,7 @@ mod tests {
             let width = FontMeasurer(&fonts).measure(text, &FontQuery::of(style));
             assert_eq!((width * 64.0).ceil(), want, "{css}: {text}");
             // The pen goes as far, but for the size that is cut.
-            assert!((fonts.advance_width(text, &font_of(style)) - width).abs() < 0.06, "{css}: {text}");
+            assert!((fonts.advance_width(text, &font_of(style, &fonts)) - width).abs() < 0.06, "{css}: {text}");
         }
     }
 

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- Which file is read. 6 px wide letters are of the right one, and wider ones of a wrong one. -->
+<link rel="stylesheet" href="css/away.css">
+<style>
+@font-face{font-family:B;src:url(fonts/900.ttf) format("nope"),url(fonts/300.ttf) format("truetype")}
+@font-face{font-family:C;src:url(fonts/none.ttf),url(fonts/bad.ttf),url(fonts/cut.woff) format("woff"),url(fonts/300.ttf)}
+@font-face{font-family:D;src:url(fonts/300.ttf),url(fonts/900.ttf)}
+@font-face{font-family:E;src:url(fonts/900.ttf) format("truetype","woff"),url(fonts/300.ttf) format(TrueType)}
+@font-face{font-family:F;src:url(fonts/300.ttf);src:url(fonts/900.ttf) format("nope");src:900}
+@font-face{font-family:G;src:url(fonts/900.ttf);src:local("There is no such font"),url("fonts/300.ttf")}
+@font-face{font-family:H;src:url(fonts/300.ttf) format("woff")}
+@font-face{font-family:I;src:url(fonts/300.ttf)}
+@font-face{font-family:I;src:url(fonts/bad.ttf)}
+@font-face{font-family:J;src:url(fonts/bad.ttf)}
+@font-face{src:url(fonts/900.ttf)}
+@font-face{font-family:K}
+@font-face{font-family:K,L;src:url(fonts/900.ttf)}
+@font-face K{font-family:K;src:url(fonts/900.ttf)}
+@font-face;
+@font-face{font-family:M;src:url(fonts/300.ttf);src:url(fonts/900.ttf) x;font-display:none}
+@font-face{font-family:W;src:url(fonts/400.woff) format("woff")}
+@font-face{font-family:Icons;src:url(fonts/icon.woff) format("woff")}
+body{margin:8px;font-size:20px;color:#246;background:#fff}
+p{margin:0 0 4px}
+span{background:#cde}
+i{font-style:normal;font-family:Icons;color:#c30}
+i::before{content:"\e001 "}
+</style>
+<p style="font-family:Away"><span>from a sheet of another folder</span>
+<p style="font-family:B"><span>a format that is not known</span>
+<p style="font-family:C"><span>the first files are of no use</span>
+<p style="font-family:D"><span>the first one that is</span>
+<p style="font-family:E"><span>two formats in one</span>
+<p style="font-family:F"><span>a later src that is not valid</span>
+<p style="font-family:G"><span>a later src that is</span>
+<p style="font-family:H"><span>what it is tells the file</span>
+<p style="font-family:I"><span>two rules, one without a file</span>
+<p style="font-family:J,D"><span>the next family</span>
+<p style="font-family:K,D"><span>rules that are none</span>
+<p style="font-family:M"><span>an odd src</span>
+<p style="font-family:W"><span>WOFF is 8 px wide</span>
+<p style="font-family:D"><i></i><span> icon </span><i>&#xF015;</i>
+<p style="font-family:D,Icons"><span>&#xF015; in the list &#xE001;&#xE001;</span>

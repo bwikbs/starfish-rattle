@@ -88,7 +88,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         // `load_fonts` does without a bold face, which is wrong for one that was asked for.
         std::fs::read(path).map_err(|e| format!("reading font {path}: {e}"))?;
     }
-    let fonts = load_fonts(&FontPaths {
+    let mut fonts = load_fonts(&FontPaths {
         regular: &font,
         bold: Some(font_bold.as_deref().unwrap_or(DEFAULT_BOLD_PATH)),
         mono: Some(DEFAULT_MONO_PATH),
@@ -97,10 +97,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     })?;
 
     if let Some(stage) = stage {
-        return print(&dump(stage, &html, None, width as f32, Some(&mut loader), &fonts));
+        return print(&dump(stage, &html, None, width as f32, Some(&mut loader), &mut fonts));
     }
     let output = output.unwrap_or_default();
-    let pixmap = render(&html, None, width as f32, Some(&mut loader), &fonts);
+    let pixmap = render(&html, None, width as f32, Some(&mut loader), &mut fonts);
     std::fs::write(&output, encode_png(&pixmap)).map_err(|e| format!("writing {output}: {e}"))?;
     print(&format!("wrote {output} ({}x{})\n", pixmap.width(), pixmap.height()))
 }

@@ -1,6 +1,6 @@
 // Compares with what starfish-rs shapes, measures and draws (tests/vectors, format in PLAN appendix D).
 
-use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_REGULAR_PATH, FaceId, FontDb, FontSpec};
+use starfish_font::{DEFAULT_BOLD_PATH, DEFAULT_REGULAR_PATH, FaceId, Families, FontDb, FontSpec};
 
 const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/vectors/");
 
@@ -19,7 +19,7 @@ fn check(name: &str, records: usize, ours: impl Fn(&FontDb, &[&str]) -> String) 
 }
 
 fn font(weight: u16, size: f32) -> FontSpec {
-    FontSpec { mono: false, weight, italic: false, size, letter_spacing: 0.0 }
+    FontSpec { families: Families::SANS, weight, italic: false, size, letter_spacing: 0.0 }
 }
 
 fn float(field: &str) -> f32 {

@@ -31,7 +31,7 @@ def letters(font):
 
 pages = sys.argv[1:]
 if not pages:
-    lines = [line.split() for name in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt", "m4-pages.txt")
+    lines = [line.split() for name in ("m2-pages.txt", "m2b-pages.txt", "m3-pages.txt", "m4-pages.txt", "m5-pages.txt")
              for line in (ROOT / "tool" / name).read_text().splitlines() if line and line[0] != "#"]
     pages = [ROOT / line[1] for line in lines]
 known, failed = letters(FONT), False
@@ -39,8 +39,8 @@ for page in pages:
     # Those that are not UTF-8 have such letters only in attributes and selectors.
     text = html.unescape(pathlib.Path(page).read_text(encoding="utf-8", errors="replace"))
     text = re.sub(r"\\([0-9a-fA-F]{1,6})", lambda m: chr(int(m[1], 16)), text)
-    # Line breaks and tabs are no letters.
-    missing = {c for c in text if ord(c) >= 32 and ord(c) not in known}
+    # Line breaks and tabs are no letters, and those for private use are in a font of the page.
+    missing = {c for c in text if ord(c) >= 32 and ord(c) not in known and not 0xE000 <= ord(c) <= 0xF8FF}
     if missing:
         print(f"FAIL {page}: DejaVu Sans has no {' '.join(f'U+{ord(c):04X}' for c in sorted(missing))}")
         failed = True

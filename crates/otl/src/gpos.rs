@@ -15,17 +15,17 @@ struct Adjustment {
     second: Option<GlyphPosition>,
 }
 
-/// The steps for a word. Text fonts try up to 24 subtables for each glyph, few of which have it.
-fn work_budget(glyph_count: usize) -> usize {
-    glyph_count.saturating_mul(96).saturating_add(256)
+/// The steps for a word. Text fonts try up to 24 subtables for each glyph, few of which have it, and take 19 steps for it.
+fn work_budget(glyph_count: usize, is_long: bool) -> usize {
+    glyph_count.saturating_mul(if is_long { 32 } else { 96 }).saturating_add(256)
 }
 
-pub(crate) fn position(gpos: &[u8], glyphs: &[GlyphInfo], positions: &mut [GlyphPosition]) {
+pub(crate) fn position(gpos: &[u8], glyphs: &[GlyphInfo], positions: &mut [GlyphPosition], is_long: bool) {
     // Most calls are for one letter, which has nothing to be kerned with.
     if positions.len() != glyphs.len() || glyphs.len() < 2 {
         return;
     }
-    let mut budget = work_budget(glyphs.len());
+    let mut budget = work_budget(glyphs.len(), is_long);
     let Some(lookups) = feature_lookups(gpos, b"kern", &mut budget) else { return };
     for lookup in lookups {
         let Some(tables) = subtables(gpos, lookup, PAIR, EXTENSION, &mut budget) else { continue };

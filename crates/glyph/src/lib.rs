@@ -104,6 +104,11 @@ impl Outline {
         }
     }
 
+    /// How many lines there are, and how many pixels they cross at `px` pixels per em.
+    pub fn work(&self, px: f32) -> (usize, usize) {
+        (self.lines.len(), (self.length * px / self.units_per_em) as usize)
+    }
+
     fn has_too_many_lines(&self) -> bool {
         self.lines.len() > MAX_LINES
     }
@@ -329,6 +334,16 @@ pub fn rasterize(mut outline: Outline, px: f32, advance_units: u16) -> GlyphBitm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_are_more_work_in_large_letters() {
+        let mut outline = Outline::new(1000);
+        outline.line_to(4000.0, 1.0);
+        outline.line_to(0.0, 2.0);
+        // Level ones are left out.
+        outline.line_to(9.0, 2.0);
+        assert_eq!([10.0, 1000.0].map(|px| outline.work(px)), [(2, 80), (2, 8002)]);
+    }
 
     fn polygon(units_per_em: u16, points: &[(f32, f32)]) -> Outline {
         let mut o = Outline::new(units_per_em);

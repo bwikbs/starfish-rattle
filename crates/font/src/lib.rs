@@ -2,11 +2,20 @@
 //! The faces of a document: shaping, line metrics and glyph masks. Layout measures and paint
 //! draws with the same shaped runs, so that both agree.
 
+mod page;
+
+use std::borrow::Cow;
+
+use starfish_css::MAX_NAME;
 use starfish_glyph::Outline;
 use starfish_otl::{GlyphInfo, GlyphPosition};
 use starfish_ttf::Face;
 
+use page::PageFaces;
+
 pub use starfish_glyph::GlyphBitmap;
+pub use page::{Families, MAX_PAGE_FACES, PageFace};
+pub use starfish_css::FontFace;
 pub use starfish_ttf::{FaceError, PathSeg};
 
 /// The default regular face, the file that starfish-rs embeds (md5 `6d5eb3d5b2ed190cab2be8a39e8877a5`).
@@ -25,7 +34,7 @@ const MAX_FAMILIES: usize = 32;
 /// What picks a face, its size and how it is written.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontSpec {
-    pub mono: bool,
+    pub families: Families,
     pub weight: u16,
     pub italic: bool,
     pub size: f32,
@@ -33,28 +42,37 @@ pub struct FontSpec {
     pub letter_spacing: f32,
 }
 
-/// Whether the first name in a `font-family` that is known is of a monospace font.
-pub fn is_mono(family: &[String]) -> bool {
+/// The names of a `font-family` that are looked at, without those that are too long for any font.
+fn known_part(list: &[String]) -> Cow<'_, [String]> {
+    let list = &list[..list.len().min(MAX_FAMILIES)];
+    if list.iter().all(|name| name.len() <= MAX_NAME) {
+        return Cow::Borrowed(list);
+    }
+    Cow::Owned(list.iter().filter(|name| name.len() <= MAX_NAME).cloned().collect())
+}
+
+/// Whether the name is one of a font that is here, and if so whether that is a monospace one.
+fn system_family(name: &str) -> Option<bool> {
     const MONO: [&str; 8] =
         ["monospace", "ui-monospace", "Courier", "Courier New", "Consolas", "Menlo", "Monaco", "DejaVu Sans Mono"];
     const OTHER: [&str; 13] = [
         "sans-serif", "serif", "system-ui", "ui-sans-serif", "ui-serif", "cursive", "fantasy", "DejaVu Sans",
         "DejaVu Serif", "Arial", "Helvetica", "Times", "Times New Roman",
     ];
-    for name in family.iter().take(MAX_FAMILIES) {
-        let is_in = |known: &[&str]| known.iter().any(|k| k.eq_ignore_ascii_case(name));
-        if is_in(&MONO) {
-            return true;
-        }
-        if is_in(&OTHER) {
-            return false;
-        }
-    }
-    false
+    let is_in = |known: &[&str]| known.iter().any(|k| k.eq_ignore_ascii_case(name));
+    if is_in(&MONO) { Some(true) } else { is_in(&OTHER).then_some(false) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FaceId { Regular, Bold, Mono, MonoBold, Fallback }
+pub enum FaceId {
+    Regular,
+    Bold,
+    Mono,
+    MonoBold,
+    Fallback,
+    /// By its place among the `@font-face`s of the page.
+    Page(u8),
+}
 
 /// In px. Kerning is part of `x_advance`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +97,7 @@ pub struct FontDb {
     mono: Option<Face>,
     mono_bold: Option<Face>,
     fallback: Option<Face>,
+    page: PageFaces,
 }
 
 /// A character, where it is in the text, and its glyph, which is 0 if no face has it.
@@ -88,7 +107,7 @@ impl FontDb {
     /// The caller reads the files.
     pub fn from_bytes(regular: Vec<u8>, bold: Option<Vec<u8>>) -> Result<FontDb, FaceError> {
         let regular = Face::parse(regular)?;
-        Ok(FontDb { regular, bold: parse(bold)?, mono: None, mono_bold: None, fallback: None })
+        Ok(FontDb { regular, bold: parse(bold)?, mono: None, mono_bold: None, fallback: None, page: PageFaces::default() })
     }
 
     pub fn with_mono(self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> Result<FontDb, FaceError> {
@@ -100,11 +119,22 @@ impl FontDb {
         Ok(FontDb { fallback: Some(Face::parse(data)?), ..self })
     }
 
-    /// The bold face from weight 600 on. Without a monospace face it is as if `mono` were not set, and
-    /// without a bold one as if the weight were less.
+    /// What a `font-family` is in a `FontSpec` of this weight and style.
+    pub fn families(&self, list: &[String], weight: u16, italic: bool) -> Families {
+        Families::new(&self.page, &known_part(list), weight, italic)
+    }
+
+    /// The face that gives the lines their height.
     pub fn face_for(&self, font: &FontSpec) -> FaceId {
+        let mut groups = font.families.groups().0.iter();
+        groups.find_map(|&group| self.page.line(group)).map_or_else(|| self.system_face(font), FaceId::Page)
+    }
+
+    /// The bold face from weight 600 on. Without a monospace face it is as if it were not named, and
+    /// without a bold one as if the weight were less.
+    fn system_face(&self, font: &FontSpec) -> FaceId {
         let is_bold = font.weight >= 600;
-        match (font.mono && self.mono.is_some(), is_bold) {
+        match (font.families.mono && self.mono.is_some(), is_bold) {
             (true, true) if self.mono_bold.is_some() => FaceId::MonoBold,
             (true, _) => FaceId::Mono,
             (false, true) if self.bold.is_some() => FaceId::Bold,
@@ -119,20 +149,23 @@ impl FontDb {
             FaceId::Mono => self.mono.as_ref(),
             FaceId::MonoBold => self.mono_bold.as_ref(),
             FaceId::Fallback => self.fallback.as_ref(),
+            FaceId::Page(rule) => self.page.face(rule),
         };
         face.unwrap_or(&self.regular)
     }
 
-    /// The first face that has the character, and its glyph: that of `font`, the same for text that is not
-    /// monospace, the regular one, and the fallback. Without any, glyph 0 of that of `font`.
+    /// The first face that has the character, and its glyph: that of `font`, with the faces of the page before and after it,
+    /// the same for text that is not monospace, the regular one, and the fallback. Without any, glyph 0 of that of the line.
     fn find(&self, c: char, font: &FontSpec) -> (FaceId, u16) {
-        let own = self.face_for(font);
-        for id in [own, self.face_for(&FontSpec { mono: false, ..*font }), FaceId::Regular, FaceId::Fallback] {
-            if let Some(glyph) = self.face(id).glyph_index(c) {
-                return (id, glyph);
-            }
-        }
-        (own, 0)
+        let (before, after) = font.families.groups();
+        let of_page = |groups: &[u8]| self.page.find(c, groups).map(|(rule, glyph)| (FaceId::Page(rule), glyph));
+        let of_system = |id: FaceId| self.face(id).glyph_index(c).map(|glyph| (id, glyph));
+        let others = || {
+            let sans = self.system_face(&FontSpec { families: Families::SANS, ..*font });
+            [sans, FaceId::Regular, FaceId::Fallback].into_iter().find_map(of_system)
+        };
+        let found = of_page(before).or_else(|| of_system(self.system_face(font))).or_else(|| of_page(after)).or_else(others);
+        found.unwrap_or_else(|| (self.face_for(font), 0))
     }
 
     /// Shape `text` from left to right, each part whose characters have the same face for itself. A
@@ -209,6 +242,7 @@ impl FontDb {
             return;
         }
         let face = self.face(id);
+        let is_long = matches!(id, FaceId::Page(rule) if self.page.is_long(rule));
         let spacing = (font.letter_spacing * 65536.0).trunc() / 65536.0;
         let gsub = if spacing == 0.0 { face.table(*b"GSUB").unwrap_or_default() } else { &[] };
         let mut glyphs: Vec<GlyphInfo> = Vec::new();
@@ -219,14 +253,14 @@ impl FontDb {
             if is_hidden(c, glyph_id) {
                 ignorables.push(at);
                 if splits_ligatures(c) && !part.is_empty() {
-                    starfish_otl::substitute(gsub, &mut part);
+                    starfish_otl::substitute(gsub, &mut part, is_long);
                     glyphs.append(&mut part);
                 }
             } else {
                 part.push(GlyphInfo { glyph_id, cluster: at });
             }
         }
-        starfish_otl::substitute(gsub, &mut part);
+        starfish_otl::substitute(gsub, &mut part, is_long);
         glyphs.append(&mut part);
         let mut positions: Vec<GlyphPosition> = glyphs
             .iter()
@@ -237,7 +271,7 @@ impl FontDb {
             })
             .collect();
         if let Some(gpos) = face.table(*b"GPOS") {
-            starfish_otl::position(gpos, &glyphs, &mut positions);
+            starfish_otl::position(gpos, &glyphs, &mut positions, is_long);
         }
         let scale = advance_scale(sane_size(font.size), face.units_per_em());
         let space_after = |glyph_id: u16| {
@@ -278,12 +312,26 @@ impl FontDb {
         self.metrics_of(self.face_for(font), font.size)
     }
 
-    /// The metrics of the fallback face, if it draws any character of `text`.
+    /// How high the fallback face and those of the page are that draw any character of `text`, without that of the line. For
+    /// lines of a face of the page also those of the system. The gap is in the others, half of it on each side.
     pub fn fallback_metrics(&self, text: &str, font: &FontSpec) -> Option<FontMetrics> {
-        self.fallback.as_ref()?;
-        let mut is_used = false;
-        self.for_letters(text, font, |id, _| is_used |= id == FaceId::Fallback);
-        if is_used { Some(self.metrics_of(FaceId::Fallback, font.size)) } else { None }
+        if self.fallback.is_none() && self.page.is_empty() {
+            return None;
+        }
+        let own = self.face_for(font);
+        let (mut last, mut all) = (own, None);
+        self.for_letters(text, font, |id, _| {
+            let counts = id == FaceId::Fallback || matches!(own, FaceId::Page(_)) || matches!(id, FaceId::Page(_));
+            if id != last && id != own && counts {
+                let m = self.metrics_of(id, font.size);
+                let above = (m.line_gap / 2.0).floor();
+                let m = FontMetrics { ascent: m.ascent + above, descent: m.descent + m.line_gap - above, line_gap: 0.0 };
+                let max = |o: FontMetrics| FontMetrics { ascent: o.ascent.max(m.ascent), descent: o.descent.max(m.descent), ..m };
+                all = Some(all.map_or(m, max));
+            }
+            last = id;
+        });
+        all
     }
 
     fn metrics_of(&self, id: FaceId, size: f32) -> FontMetrics {
@@ -292,7 +340,7 @@ impl FontDb {
         FontMetrics {
             ascent: (face.ascender() as f32 * scale).round(),
             descent: (-(face.descender() as f32) * scale).round(),
-            line_gap: (face.line_gap() as f32 * scale).round().max(0.0),
+            line_gap: (face.line_gap() as f32 * scale).round(),
         }
     }
 
@@ -305,6 +353,13 @@ impl FontDb {
     /// The left, bottom, right and top of a box around the outline, in px from the pen with y up.
     /// The control points of curves are in it too. `None` for a glyph without an outline.
     pub fn glyph_box(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
+        if let FaceId::Page(rule) = face {
+            // The outline of such a glyph can take long to read, and the text can have it a million times.
+            let [left, bottom, right, top] = self.page.extent(rule, glyph_id)?.area;
+            let lean = if italic && !self.page.is_italic(rule) { 0.25 } else { 0.0 };
+            let scale = sane_size(size) / self.face(face).units_per_em() as f32;
+            return Some([left + bottom * lean, bottom, right + top * lean, top].map(|v| v * scale));
+        }
         let (outline, scale) = self.glyph_outline(face, italic, glyph_id, size)?;
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let mut add = |x: f32, y: f32| {
@@ -325,7 +380,7 @@ impl FontDb {
     }
 
     /// The outline in font units with y up, and the px per unit. `None` for a glyph without an outline.
-    /// `italic` slants it, as browsers do for a font without an italic face.
+    /// `italic` slants it, as browsers do for a font without an italic face, but not a face that is italic itself.
     pub fn glyph_outline(
         &self,
         face: FaceId,
@@ -333,9 +388,10 @@ impl FontDb {
         glyph_id: u16,
         size: f32,
     ) -> Option<(Vec<PathSeg>, f32)> {
+        let is_slanted = italic && !matches!(face, FaceId::Page(rule) if self.page.is_italic(rule));
         let face = self.face(face);
         let mut outline = face.outline_glyph(glyph_id)?;
-        if italic {
+        if is_slanted {
             for segment in &mut outline {
                 match segment {
                     PathSeg::MoveTo { x, y } | PathSeg::LineTo { x, y } => *x += *y / 4.0,
@@ -351,6 +407,16 @@ impl FontDb {
     }
 
     pub fn rasterize_indexed_glyph(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> GlyphBitmap {
+        self.rasterize_and_count(face, italic, glyph_id, size).0
+    }
+
+    /// Also what that took: how many points were read, which only a face of the page knows, how many lines were made of
+    /// them, and how many pixels these cross.
+    pub fn rasterize_and_count(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> (GlyphBitmap, [usize; 3]) {
+        let points = match face {
+            FaceId::Page(rule) => self.page.extent(rule, glyph_id).map_or(0, |e| e.points as usize),
+            _ => 0,
+        };
         let segments = self.glyph_outline(face, italic, glyph_id, size).map(|(segments, _)| segments);
         let face = self.face(face);
         let mut outline = Outline::new(face.units_per_em());
@@ -362,7 +428,9 @@ impl FontDb {
                 PathSeg::Close => outline.close(),
             }
         }
-        starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0))
+        let (lines, crossed) = outline.work(sane_size(size));
+        let mask = starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0));
+        (mask, [points, lines, crossed])
     }
 }
 
@@ -445,11 +513,11 @@ mod tests {
     }
 
     fn mono(weight: u16) -> FontSpec {
-        FontSpec { mono: true, ..font(weight, 16.0) }
+        FontSpec { families: Families::MONO, ..font(weight, 16.0) }
     }
 
     fn font(weight: u16, size: f32) -> FontSpec {
-        FontSpec { mono: false, weight, italic: false, size, letter_spacing: 0.0 }
+        FontSpec { families: Families::SANS, weight, italic: false, size, letter_spacing: 0.0 }
     }
 
     fn glyph(f: &FontDb, c: char) -> u16 {
@@ -520,9 +588,11 @@ mod tests {
     /// Layout asks for each inline box, and the `x` of a page's font can have many points.
     #[test]
     fn x_height_does_not_read_the_outline_each_time() {
-        let (f, start) = (db(), std::time::Instant::now());
-        for i in 0..2_000_000 {
-            assert_eq!(f.x_height(&font(400, 16.0 * (1 + i % 2) as f32)), 8.75 * (1 + i % 2) as f32);
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/m5/fonts/points.ttf");
+        let f = FontDb::from_bytes(std::fs::read(file).unwrap(), None).unwrap();
+        let start = std::time::Instant::now();
+        for i in 0..100_000 {
+            assert_eq!(f.x_height(&font(400, 10.0 * (1 + i % 2) as f32)), 7.0 * (1 + i % 2) as f32);
         }
         assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
@@ -539,7 +609,8 @@ mod tests {
 
     #[test]
     fn the_first_known_family_counts() {
-        let is_mono = |names: &str| is_mono(&names.split(',').map(str::to_string).collect::<Vec<_>>());
+        let f = db();
+        let is_mono = |names: &str| f.families(&names.split(',').map(str::to_string).collect::<Vec<_>>(), 400, false).mono;
         for names in ["monospace", "MonoSpace", "Foo,Consolas,sans-serif", "SFMono-Regular,Menlo", "Courier New"] {
             assert!(is_mono(names), "{names}");
         }

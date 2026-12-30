@@ -11,13 +11,16 @@ const EXTENSION: u16 = 7;
 const MAX_COMPONENTS: usize = 64;
 
 /// The steps for a word. In an icon font thousands of names can start with the same letters, and each has to
-/// be tried for a word of a few glyphs. Text fonts need up to 113, and 50 for each glyph.
-fn work_budget(glyph_count: usize) -> usize {
+/// be tried for a word of a few glyphs. Text fonts need up to 113, and 50 for each glyph, which has to do in a long text.
+fn work_budget(glyph_count: usize, is_long: bool) -> usize {
+    if is_long {
+        return 256 + glyph_count.saturating_mul(64);
+    }
     1024 + 1024 * glyph_count.min(20) + glyph_count.saturating_mul(64)
 }
 
-pub(crate) fn substitute(gsub: &[u8], glyphs: &mut Vec<GlyphInfo>) {
-    let mut budget = work_budget(glyphs.len());
+pub(crate) fn substitute(gsub: &[u8], glyphs: &mut Vec<GlyphInfo>, is_long: bool) {
+    let mut budget = work_budget(glyphs.len(), is_long);
     let Some(lookups) = feature_lookups(gsub, b"liga", &mut budget) else { return };
     for lookup in lookups {
         let Some(tables) = subtables(gsub, lookup, LIGATURE, EXTENSION, &mut budget) else { continue };

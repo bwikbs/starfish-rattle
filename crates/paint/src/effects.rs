@@ -340,7 +340,7 @@ fn emit_sides(outer: &Rect, sides: &[Side; 4], out: &mut Vec<PaintCmd>) {
 /// A marker that is a shape. `false` for one that is text. No inline element is around a marker, as its
 /// item has a box, so there is no opacity to take from one.
 pub(crate) fn emit_marker(b: &LayoutBox, style: &ComputedStyle, fonts: &FontDb, out: &mut Vec<PaintCmd>) -> bool {
-    let ascent = fonts.line_metrics(&font_of(style)).ascent;
+    let ascent = fonts.line_metrics(&font_of(style, fonts)).ascent;
     let Some((offset, size)) = marker_symbol(style.list_style_type, ascent) else { return false };
     let content = b.dimensions.content;
     let top = (3.0 * (ascent.round() - offset) / 2.0).floor();

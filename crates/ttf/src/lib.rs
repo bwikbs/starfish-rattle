@@ -59,13 +59,22 @@ pub struct Face {
     x_height: f32,
 }
 
-/// What the glyphs of a sound face take at most.
+/// Those of `hhea`, or the typographic ones of `OS/2` if it says so or `hhea` has none. As in Chrome, no line is above
+/// or below itself.
+fn line_heights(hhea: [i16; 3], os2: &[u8]) -> [i16; 3] {
+    let is_typo = u16_at(os2, 62).is_some_and(|flags| flags & 0x80 != 0) || hhea[..2] == [0, 0];
+    let typo = || Some([i16_at(os2, 68)?, i16_at(os2, 70)?, i16_at(os2, 72)?]);
+    let [ascender, descender, line_gap] = if is_typo { typo().unwrap_or(hhea) } else { hhea };
+    [ascender.max(0), -descender.saturating_abs(), line_gap.max(0)]
+}
+
+/// What `Face::check` knows of a glyph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
-    /// With the components of a composite glyph.
-    pub points: usize,
-    /// In em², of the box around an outline that may be slanted by a quarter.
-    pub area: f32,
+    /// The left, bottom, right and top of a box around the outline, in font units. 0 without one.
+    pub area: [f32; 4],
+    /// How many points and components are read for it.
+    pub points: u32,
 }
 
 /// A table's place in the file.
@@ -99,8 +108,10 @@ impl Face {
 
         let (units_per_em, long_loca) =
             read_head(bytes(&data, head)).ok_or(FaceError::BadTable(*b"head"))?;
-        let ([ascender, descender, line_gap], number_of_h_metrics) =
+        let (heights, number_of_h_metrics) =
             read_hhea(bytes(&data, hhea)).ok_or(FaceError::BadTable(*b"hhea"))?;
+        let os2 = find_table(&data, *b"OS/2").map_or(&[][..], |os2| bytes(&data, os2));
+        let [ascender, descender, line_gap] = line_heights(heights, os2);
         let number_of_glyphs = u16_at(bytes(&data, maxp), 4)
             .filter(|&count| count > 0)
             .ok_or(FaceError::BadTable(*b"maxp"))?;
@@ -136,9 +147,9 @@ impl Face {
 
     /// Reads every glyph once. `None` if one of them, or all of them, are more than any real font has.
     /// `points_left` is what all faces of a page may still have, and goes down also for a refused one.
-    pub fn check(&self, points_left: &mut usize) -> Option<Extent> {
+    pub fn check(&self, points_left: &mut usize) -> Option<Vec<Extent>> {
         let em = f32::from(self.units_per_em);
-        let mut extent = Extent { points: 0, area: 0.0 };
+        let mut extents = vec![Extent { area: [0.0; 4], points: 0 }; usize::from(self.number_of_glyphs)];
         for id in 0..self.number_of_glyphs {
             let mut points = 0;
             let outline = glyf::outline(&self.glyphs(), id, &mut points);
@@ -156,16 +167,16 @@ impl Face {
             if length > MAX_LENGTH * em || area > MAX_AREA {
                 return None;
             }
-            extent = Extent { points: extent.points.max(points), area: extent.area.max(area) };
+            extents[usize::from(id)] = Extent { area: [left, bottom, right, top], points: points as u32 };
         }
-        Some(extent)
+        Some(extents)
     }
 
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em
     }
 
-    /// `hhea`의 값(글꼴 단위). `descender`는 음수.
+    /// Above the baseline, in font units. As `line_gap` it is not negative, and `descender` is not positive.
     pub fn ascender(&self) -> i16 {
         self.ascender
     }

@@ -2,8 +2,9 @@
 //! Tokens to [`Stylesheet`]. It recovers from malformed input as CSS error handling asks.
 
 use crate::color;
+use crate::font_face::font_face;
 use crate::media::{Media, tokens_match};
-use crate::model::{Component, Declaration, Rule, Stylesheet, Value};
+use crate::model::{Component, Declaration, FontFace, Rule, Stylesheet, Value};
 use crate::selector::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorBuilder, Specificity,
 };
@@ -21,13 +22,13 @@ pub(crate) struct Spanned {
 pub(crate) fn parse(css: &str, media: &Media, left: &mut usize) -> Stylesheet {
     // Not even the tokens are needed.
     if *left == 0 {
-        return Stylesheet { rules: Vec::new(), imports: Vec::new() };
+        return Stylesheet { rules: Vec::new(), imports: Vec::new(), font_faces: Vec::new() };
     }
     let mut parser = Parser::new(css, true);
     parser.left = *left;
     let rules = parser.parse_rule_list(media);
     *left = parser.left;
-    Stylesheet { rules, imports: parser.imports }
+    Stylesheet { rules, imports: parser.imports, font_faces: parser.font_faces }
 }
 
 pub(crate) fn parse_declarations(css: &str) -> Vec<Declaration> {
@@ -68,6 +69,7 @@ struct Parser<'a> {
     /// How many `@media` blocks the cursor is in.
     open: usize,
     imports: Vec<String>,
+    font_faces: Vec<FontFace>,
     /// How many compound selectors and declarations there may still be.
     left: usize,
     /// Where the cursor is in the order that at-rules have to keep.
@@ -94,7 +96,7 @@ const BLOCKS: &[&str] = &[
 
 impl<'a> Parser<'a> {
     fn new(css: &'a str, in_block: bool) -> Parser<'a> {
-        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0, imports: Vec::new(), left: usize::MAX, order: Order::Start }
+        Parser { css, toks: tokenize(css), pos: 0, in_block, open: 0, imports: Vec::new(), font_faces: Vec::new(), left: usize::MAX, order: Order::Start }
     }
 
     fn peek(&self) -> &Token {
@@ -144,7 +146,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Enters the block of an `@media` that is true, and skips any other at-rule with its `;` or block. Keeps the
-    /// address of an `@import`.
+    /// address of an `@import`, and an `@font-face`.
     fn at_rule(&mut self, media: &Media) {
         let name = match self.peek() {
             Token::AtKeyword(name) => name.to_ascii_lowercase(),
@@ -166,6 +168,19 @@ impl<'a> Parser<'a> {
             if name == "media" && tokens_match(&self.toks[start..self.pos], media) {
                 self.open += 1;
                 return self.bump();
+            }
+            if name == "font-face" && trim_whitespace(&self.toks[start..self.pos]).is_empty() {
+                self.bump();
+                let declarations = self.parse_declaration_list();
+                let face = font_face(&declarations);
+                let parts = declarations.len() + face.as_ref().map_or(0, |f| f.ranges.len());
+                if parts > self.left {
+                    self.left = 0;
+                } else if let Some(face) = face {
+                    self.left -= parts;
+                    self.font_faces.push(face);
+                }
+                return;
             }
             return self.skip_component();
         }
@@ -391,13 +406,16 @@ fn import_address(toks: &[Spanned]) -> Option<(String, usize)> {
     let before = toks.iter().take_while(|t| t.tok == Token::Whitespace).count();
     match &rest.first()?.tok {
         Token::Str(address) => Some((address.clone(), before + 1)),
-        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
-            let (len, closed) = component_len(rest);
-            let [Spanned { tok: Token::Str(address), .. }] = trim_whitespace(&rest[1..if closed { len - 1 } else { len }]) else {
-                return None;
-            };
-            Some((address.clone(), before + len))
-        }
+        _ => url_address(rest).map(|(address, len)| (address, before + len)),
+    }
+}
+
+/// The address in the `url()` that `toks` start with, and how many tokens that is.
+pub(crate) fn url_address(toks: &[Spanned]) -> Option<(String, usize)> {
+    let Token::Function(name) = &toks.first()?.tok else { return None };
+    let (len, closed) = component_len(toks);
+    match trim_whitespace(&toks[1..if closed { len - 1 } else { len }]) {
+        [Spanned { tok: Token::Str(address), .. }] if name.eq_ignore_ascii_case("url") => Some((address.clone(), len)),
         _ => None,
     }
 }

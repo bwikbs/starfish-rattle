@@ -16,3 +16,4 @@ starfish_raster = { path = "../raster" }
 
 [dev-dependencies]
 starfish_html = { path = "../html" }
+starfish_ttf = { path = "../ttf" }
