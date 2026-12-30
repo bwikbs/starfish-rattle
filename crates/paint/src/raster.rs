@@ -33,7 +33,7 @@ const CLIP_COST: usize = 4;
 const MASK_LINE_COST: usize = 100;
 /// That of a line of a path, in each band that it is looked at in, and of each pixel that it goes through.
 const PATH_LINE_COST: usize = 20;
-const PATH_STEP_COST: usize = 6;
+const PATH_STEP_COST: usize = 12;
 
 /// From how many pixels on `fill_large` takes less time than what it stands for.
 const LARGE: i64 = 1 << 11;

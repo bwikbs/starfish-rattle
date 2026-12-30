@@ -1,13 +1,7 @@
 //! The coverage of a filled path of any size, by the same signed areas as a glyph's.
 
-use crate::{Accumulator, Line, Point};
-
 /// The most pixels that `cover` takes at once, which need some 21 MB. A larger shape is drawn in bands.
 pub const MAX_COVER: usize = 1 << 22;
-
-/// The longest part of a line, across or down, that is added at once: `Accumulator::line` sums up its steps in `f32`,
-/// and is a hundredth of a pixel off after a thousand of them.
-const MAX_PART: f64 = 128.0;
 
 /// The covered part of each pixel of `area` (left, top, right, bottom), times 255, row by row.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,12 +40,12 @@ pub fn cover(lines: &[[f32; 4]], clip: [i32; 4], even_odd: bool) -> Option<Cover
     let (width, height) = size(area)?;
     // A line at the right edge also writes to the next cell, and one there to the one after that.
     let stride = width + 2;
-    let mut acc = Accumulator { width: stride as f32, cells: vec![0.0; stride * height] };
+    let mut cells = vec![0.0f32; stride * height];
     for line in lines {
-        add_cut(&mut acc, *line, area);
+        add_cut(&mut cells, *line, area);
     }
     let mut data = vec![0; width * height];
-    for (row, covered) in acc.cells.chunks_exact(stride).zip(data.chunks_exact_mut(width)) {
+    for (row, covered) in cells.chunks_exact(stride).zip(data.chunks_exact_mut(width)) {
         let mut sum = 0.0f32;
         for (cell, covered) in row.iter().zip(covered) {
             sum += cell;
@@ -65,7 +59,7 @@ pub fn cover(lines: &[[f32; 4]], clip: [i32; 4], even_odd: bool) -> Option<Cover
 
 /// Adds what of a line counts in `area`: nothing above, below and to the right of it. What is to the left
 /// covers all of its rows, so that goes along the edge.
-fn add_cut(acc: &mut Accumulator, line: [f32; 4], [left, top, right, bottom]: [i32; 4]) {
+fn add_cut(cells: &mut [f32], line: [f32; 4], [left, top, right, bottom]: [i32; 4]) {
     // From the corner of the area, and in `f64`: 1e9 less a pixel is no `f32`.
     let [x0, y0, x1, y1] = line.map(f64::from);
     let (x0, x1) = (x0 - left as f64, x1 - left as f64);
@@ -79,17 +73,7 @@ fn add_cut(acc: &mut Accumulator, line: [f32; 4], [left, top, right, bottom]: [i
     let cut = |x: f64, y: f64| if (0.0..=height).contains(&y) { (x, y) } else { (x_at(y.clamp(0.0, height)), y.clamp(0.0, height)) };
     let (from, to) = (cut(x0, y0), cut(x1, y1));
     let mut add = |(x0, y0): (f64, f64), (x1, y1): (f64, f64)| {
-        let (x0, x1) = (x0.clamp(0.0, width), x1.clamp(0.0, width));
-        let parts = ((x1 - x0).abs().max((y1 - y0).abs()) / MAX_PART).ceil().max(1.0);
-        let mut from = Point { x: x0 as f32, y: y0 as f32 };
-        for i in 1..=parts as u32 {
-            let t = i as f64 / parts;
-            let to = Point { x: (x0 + (x1 - x0) * t) as f32, y: (y0 + (y1 - y0) * t) as f32 };
-            if from.y != to.y {
-                acc.line(&Line::new(from, to, from.x == to.x), 1.0, 0.0, 0.0);
-            }
-            from = to;
-        }
+        add_line(cells, width as usize + 2, (x0.clamp(0.0, width), y0), (x1.clamp(0.0, width), y1));
     };
     // The part within the edges, and those before and after it.
     let mut at = from;
@@ -102,6 +86,45 @@ fn add_cut(acc: &mut Accumulator, line: [f32; 4], [left, top, right, bottom]: [i
         }
     }
     add(at, to);
+}
+
+/// Adds a line that is inside of the area, row by row. `Accumulator::line` does not do for it: it sums up its steps in
+/// `f32`, and where the middle of one rounds to the next pixel, as on a side that is almost upright, it is a pixel off.
+fn add_line(cells: &mut [f32], stride: usize, from: (f64, f64), to: (f64, f64)) {
+    if from.1 == to.1 {
+        return;
+    }
+    let (way, top, bottom) = if from.1 < to.1 { (1.0, from, to) } else { (-1.0, to, from) };
+    let slope = (bottom.0 - top.0) / (bottom.1 - top.1);
+    let (least, most) = (top.0.min(bottom.0), top.0.max(bottom.0));
+    let (mut x, mut y) = top;
+    let rows = cells.chunks_exact_mut(stride).enumerate().take(bottom.1.ceil() as usize).skip(top.1 as usize);
+    for (row, cells) in rows {
+        let next_y = bottom.1.min(row as f64 + 1.0);
+        let next_x = (top.0 + (next_y - top.1) * slope).clamp(least, most);
+        let (mut left, right) = (x.min(next_x), x.max(next_x));
+        let height = way * (next_y - y);
+        let mut add = |cell: usize, height: f64, twice_middle: f64| {
+            let after = height * (twice_middle * 0.5 - cell as f64);
+            if let Some([a, b]) = cells.get_mut(cell..).and_then(|c| c.first_chunk_mut::<2>()) {
+                *a += (height - after) as f32;
+                *b += after as f32;
+            }
+        };
+        let mut cell = left as usize;
+        if right > cell as f64 + 1.0 {
+            let slant = height / (right - left);
+            while left < right {
+                let end = right.min(cell as f64 + 1.0);
+                add(cell, slant * (end - left), left + end);
+                (left, cell) = (end, cell + 1);
+            }
+        } else {
+            // Most rows of a long line.
+            add(cell, height, left + right);
+        }
+        (x, y) = (next_x, next_y);
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +261,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sides_that_are_nearly_upright() {
+        // Four relative sides that come back to 2.9999998, and `z` that goes on to 3.
+        let (x, right) = (3.0f32, 3.0f32 + 5.73);
+        let back = right - 5.73;
+        assert!(back < x);
+        let lines = polygon(&[(x, 2.87), (right, 2.87), (right, 12.37), (back, 12.37), (back, 2.87)]);
+        assert_eq!([2, 3].map(|x| page(&lines, false)[5 * 40 + x]), [0, 255]);
+
+        // The right side of a shape from 0, off by some float steps or a little more, to, from and over the edge of a pixel.
+        let mut wrong = Vec::new();
+        for x in [1.0f32, 3.0, 64.0, 1000.0, 4095.0] {
+            let step = f32::from_bits(x.to_bits() + 1) - x;
+            for off in [step, 2.0 * step, 3.0 * step, 1.0 / 600.0, 1.0 / 500.0, 1.0 / 300.0, 1.0 / 60.0, 1.0 / 9.0] {
+                for (above, below) in [(x - off, x), (x, x - off), (x + off, x), (x, x + off), (x - off, x + off)] {
+                    for (top, bottom) in [(0.0, 1.0), (0.25, 9.5), (-7.0, 131.0), (-900.0, 310.5)] {
+                        let lines = polygon(&[(0.0, top as f32), (above, top as f32), (below, bottom as f32), (0.0, bottom as f32)]);
+                        // From the start, where the numbers are large, and from just before the side.
+                        for left in [0, x as i32 - 1] {
+                            let c = cover(&lines, [left, 0, x as i32 + 2, 140], false).unwrap();
+                            let width = (c.area[2] - c.area[0]) as usize;
+                            for (row, covered) in c.data.chunks_exact(width).enumerate() {
+                                for pixel in x as i32 - 1..c.area[2] {
+                                    let share = |i: i32| {
+                                        let y = (row as f64) + (i as f64 + 0.5) / 32.0;
+                                        let side = above as f64 + (y - top) * (below as f64 - above as f64) / (bottom - top);
+                                        if y > top && y < bottom { (side - pixel as f64).clamp(0.0, 1.0) } else { 0.0 }
+                                    };
+                                    let want = (0..32).map(share).sum::<f64>() / 32.0 * 255.0;
+                                    let got = covered[(pixel - c.area[0]) as usize] as f64;
+                                    if (got - want).abs() > 9.0 {
+                                        wrong.push((x, off, above, below, top, bottom, left, row, pixel, got, want));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong, such as {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
     }
 
     #[test]
