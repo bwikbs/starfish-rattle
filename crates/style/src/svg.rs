@@ -8,7 +8,7 @@ use crate::computed::{ComputedStyle, Length};
 use crate::effects::angle_of;
 use crate::hints::MAX_SVG_VALUE;
 use crate::properties::{color_or_current, in_range, is_word, one_of, opacity_of, set, single};
-use crate::values::{Units, length, number};
+use crate::values::{Units, length, number, positive_length, positive_number};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SvgPaint {
@@ -16,6 +16,20 @@ pub enum SvgPaint {
     /// The `color` of the shape, not of the element that says so.
     CurrentColor,
     Color(Rgba),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
 }
 
 /// `a b c d e f` of `matrix()`.
@@ -28,6 +42,13 @@ pub struct SvgStyle {
     pub fill_opacity: Option<f32>,
     /// `fill-rule`.
     pub even_odd: Option<bool>,
+    pub stroke: Option<SvgPaint>,
+    pub stroke_opacity: Option<f32>,
+    /// In user units.
+    pub stroke_width: Option<f32>,
+    pub cap: Option<LineCap>,
+    pub join: Option<LineJoin>,
+    pub miter_limit: Option<f32>,
     /// Not inherited.
     pub transform: Option<Matrix>,
 }
@@ -39,10 +60,29 @@ impl SvgStyle {
             fill: Some(SvgPaint::Color(black)),
             fill_opacity: Some(1.0),
             even_odd: Some(false),
+            stroke: Some(SvgPaint::None),
+            stroke_opacity: Some(1.0),
+            stroke_width: Some(1.0),
+            cap: Some(LineCap::Butt),
+            join: Some(LineJoin::Miter),
+            miter_limit: Some(4.0),
             transform: None,
         }
     }
 }
+
+/// Those that are inherited.
+pub(crate) const INHERITED: [&str; 9] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+];
 
 /// Applies one of these properties. Returns whether it took the value.
 pub(crate) fn apply(style: &mut ComputedStyle, name: &str, value: &Value, units: &Units) -> bool {
@@ -52,6 +92,18 @@ pub(crate) fn apply(style: &mut ComputedStyle, name: &str, value: &Value, units:
         "fill" => set(&mut own.fill, paint_of(comps).map(Some)),
         "fill-opacity" => set(&mut own.fill_opacity, single(comps, |c| opacity_of(c, units)).map(Some)),
         "fill-rule" => set(&mut own.even_odd, one_of(comps, &[("nonzero", false), ("evenodd", true)]).map(Some)),
+        "stroke" => set(&mut own.stroke, paint_of(comps).map(Some)),
+        "stroke-opacity" => set(&mut own.stroke_opacity, single(comps, |c| opacity_of(c, units)).map(Some)),
+        "stroke-width" => set(&mut own.stroke_width, single(comps, |c| width_of(c, units)).map(Some)),
+        "stroke-linecap" => {
+            let words = [("butt", LineCap::Butt), ("round", LineCap::Round), ("square", LineCap::Square)];
+            set(&mut own.cap, one_of(comps, &words).map(Some))
+        }
+        "stroke-linejoin" => {
+            let words = [("miter", LineJoin::Miter), ("round", LineJoin::Round), ("bevel", LineJoin::Bevel)];
+            set(&mut own.join, one_of(comps, &words).map(Some))
+        }
+        "stroke-miterlimit" => set(&mut own.miter_limit, single(comps, positive_number).map(Some)),
         "transform" => set(&mut own.transform, transform_of(value, units)),
         _ => false,
     };
@@ -73,12 +125,27 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, 
         "fill" => own.fill = from.fill,
         "fill-opacity" => own.fill_opacity = from.fill_opacity,
         "fill-rule" => own.even_odd = from.even_odd,
+        "stroke" => own.stroke = from.stroke,
+        "stroke-opacity" => own.stroke_opacity = from.stroke_opacity,
+        "stroke-width" => own.stroke_width = from.stroke_width,
+        "stroke-linecap" => own.cap = from.cap,
+        "stroke-linejoin" => own.join = from.join,
+        "stroke-miterlimit" => own.miter_limit = from.miter_limit,
         _ => own.transform = from.transform,
     }
     style.svg = (own != SvgStyle::default()).then(|| Rc::new(own));
 }
 
-/// Those of `fill`.
+/// `stroke-width`, for which a number is in user units, as a px is.
+// shortcut: a percentage is invalid, as only who draws knows the `viewBox`; carry a `Length` when a page needs it.
+fn width_of(c: &Component, units: &Units) -> Option<f32> {
+    positive_number(c).or_else(|| match positive_length(c, units)? {
+        Length::Px(px) => Some(px),
+        _ => None,
+    })
+}
+
+/// Those of `fill` and `stroke`.
 fn paint_of(comps: &[Component]) -> Option<SvgPaint> {
     let plain = |c: &Component| match color_or_current(c) {
         Some(color) => Some(color.map_or(SvgPaint::CurrentColor, SvgPaint::Color)),
@@ -341,6 +408,79 @@ mod tests {
         assert_eq!(of("fill-opacity=x").fill_opacity, None);
         let rule = |value: &str| of(&format!("fill-rule='{value}'")).even_odd;
         assert_eq!([rule("EvenOdd"), rule("nonzero"), rule("x")], [Some(true), Some(false), None]);
+    }
+
+    /// By an attribute and by a sheet, on a <line> in a <g> that has others. All as in Chrome.
+    #[test]
+    fn strokes() {
+        type Of = fn(&SvgStyle) -> String;
+        let rows: [(&str, Of, &str, &[(&str, &str)]); 6] = [
+            ("stroke", |s| format!("{:?}", s.stroke), "red", &[
+                ("lime", "Some(Color(Rgba { r: 0, g: 255, b: 0, a: 255 }))"),
+                ("currentColor", "Some(CurrentColor)"),
+                ("url(#x)", "Some(None)"),
+                ("context-stroke", "Some(None)"),
+                ("initial", "Some(None)"),
+                ("bogus", "None"),
+            ]),
+            ("stroke-opacity", |s| format!("{:?}", s.stroke_opacity), ".5", &[
+                ("25%", "Some(0.25)"),
+                ("2", "Some(1.0)"),
+                ("initial", "Some(1.0)"),
+                ("x", "None"),
+            ]),
+            ("stroke-width", |s| format!("{:?}", s.stroke_width), "9", &[
+                ("2", "Some(2.0)"),
+                ("2.5px", "Some(2.5)"),
+                ("0", "Some(0.0)"),
+                (".5em", "Some(8.0)"),
+                ("calc(2 + 4)", "Some(6.0)"),
+                ("calc(2px + 4px)", "Some(6.0)"),
+                ("calc(2px - 4px)", "Some(0.0)"),
+                ("var(--w)", "Some(7.0)"),
+                ("initial", "Some(1.0)"),
+                ("-1", "None"),
+                ("-1px", "None"),
+                ("thin", "None"),
+                ("2 2", "None"),
+                ("", "None"),
+                // Unlike in Chrome.
+                ("15%", "None"),
+            ]),
+            ("stroke-linecap", |s| format!("{:?}", s.cap), "square", &[
+                ("butt", "Some(Butt)"),
+                ("ROUND", "Some(Round)"),
+                ("square", "Some(Square)"),
+                ("initial", "Some(Butt)"),
+                ("x", "None"),
+            ]),
+            ("stroke-linejoin", |s| format!("{:?}", s.join), "bevel", &[
+                ("Miter", "Some(Miter)"),
+                ("round", "Some(Round)"),
+                ("bevel", "Some(Bevel)"),
+                ("initial", "Some(Miter)"),
+                ("miter-clip", "None"),
+                ("arcs", "None"),
+            ]),
+            ("stroke-miterlimit", |s| format!("{:?}", s.miter_limit), "9", &[
+                ("2", "Some(2.0)"),
+                ("0", "Some(0.0)"),
+                ("calc(2 * 2)", "Some(4.0)"),
+                ("initial", "Some(4.0)"),
+                ("-1", "None"),
+                ("4px", "None"),
+                ("400%", "None"),
+            ]),
+        ];
+        for (name, of, around, cases) in rows {
+            for (value, want) in cases.iter().chain([&("inherit", "None"), &("unset", "None"), &("var(--no)", "None")]) {
+                let css = "* { --w: 7 }";
+                let by_attribute = own(&format!("<svg><g {name}={around}><line {name}='{value}'>"), css);
+                let by_sheet = own(&format!("<svg><g {name}={around}><line>"), &format!("{css} line {{ {name}: {value} }}"));
+                assert_eq!([of(&by_attribute), of(&by_sheet)], [*want; 2], "{name}: {value}");
+            }
+        }
+        assert_eq!(own("<svg stroke=red>", "").stroke, Some(RED));
     }
 
     /// Those that are also there for HTML.
