@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Strokes with straight edges</title>
+<style>
+body { margin: 4px; font: 16px "DejaVu Sans", sans-serif; background: white }
+.row { display: flex; gap: 8px; margin-bottom: 8px }
+.row svg { flex: none; fill: none; stroke: currentColor }
+.icons svg { stroke-linecap: round; stroke-linejoin: round }
+.blue { color: #36c }
+.red { color: #c33 }
+</style>
+<!-- Caps and joins. -->
+<div class="row">
+  <svg width="40" height="40" stroke-width="5" stroke-linejoin="miter" stroke-linecap="butt"><path d="M5 33L13.3 7.6 21.7 30.2 35 11"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-linejoin="bevel" stroke-linecap="square"><path d="M5 33L13.3 7.6 21.7 30.2 35 11"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-linejoin="bevel" stroke-linecap="butt"><path d="M5 33L13.3 7.6 21.7 30.2 35 11"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-linejoin="miter" stroke-linecap="square"><path d="M5 33L13.3 7.6 21.7 30.2 35 11"/></svg>
+  <svg width="40" height="40" stroke-width="6"><path d="M8 32V8H32V32H8V8"/></svg>
+  <svg width="40" height="40" stroke-width="5"><path d="M20 6L35 33H5z"/></svg>
+</div>
+<!-- Miters by their limit. -->
+<div class="row">
+  <svg width="40" height="40" stroke-width="5" stroke-miterlimit="1"><path d="M8 34L20 10 32 34"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-miterlimit="2.2"><path d="M8 34L20 10 32 34"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-miterlimit="2.3"><path d="M8 34L20 10 32 34"/></svg>
+  <svg width="40" height="40" stroke-width="5" stroke-miterlimit="10"><path d="M8 34L20 10 32 34"/></svg>
+  <svg width="40" height="40" stroke-width="3" stroke-miterlimit="4"><path d="M17 36L20 16 23 36"/></svg>
+  <svg width="40" height="40" stroke-width="3" stroke-miterlimit="8"><path d="M17 36L20 16 23 36"/></svg>
+  <svg width="40" height="40" stroke-width="5"><polyline points="4 12 34 12 4 22.5"/></svg>
+  <svg width="40" height="40" stroke-width="3"><polygon points="4 8 36 8 36 18 4 18"/></svg>
+</div>
+<!-- Lines that cross, meet or lie on each other. -->
+<div class="row">
+  <svg width="40" height="40" stroke-width="5"><path d="M8 8L32 32M32 8L8 32"/></svg>
+  <svg width="40" height="40" stroke-width="7"><path d="M6 20H34H14"/></svg>
+  <svg width="40" height="40" stroke-width="5"><path d="M6 14.5H34M6 18H34M10 20H30"/></svg>
+  <svg width="40" height="40" stroke-width="4"><path d="M5 20H36M22 6L36 20 22 34"/></svg>
+  <svg width="40" height="40" stroke-width="1"><rect x="6.5" y="9.5" width="27" height="21"/></svg>
+  <svg width="40" height="40" stroke-width="1"><rect x="6" y="9" width="27" height="21"/></svg>
+</div>
+<!-- Thin ones, turned and stretched ones. -->
+<div class="row">
+  <svg width="40" height="40" stroke-width="1"><path d="M4 6H36M4 12.5H36M4 20.2H36M8 24V38M14.5 24V38M20.2 24V38"/></svg>
+  <svg width="40" height="40" stroke-width="4"><rect x="10" y="10" width="20" height="20" transform="matrix(.9563 .2924 -.2924 .9563 6.722 -4.973)"/></svg>
+  <svg width="60" height="30" viewBox="0 0 24 24" stroke-width="3" preserveAspectRatio="none"><path d="M4 20L12 4 20 20"/></svg>
+  <svg width="40" height="40" stroke-width="6"><path d="M4 4h3l2 2v3l2 1-1 3 4 1v3l5 1 1 4 3-1 2 5h3l2 6"/></svg>
+</div>
