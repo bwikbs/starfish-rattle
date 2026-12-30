@@ -10,6 +10,8 @@ mod boxtree;
 mod dimensions;
 mod flex;
 mod float;
+#[cfg(test)]
+mod grid;
 pub mod inline;
 mod intrinsic;
 mod linebreak;
