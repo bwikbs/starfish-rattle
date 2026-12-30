@@ -22,17 +22,22 @@ const SHORTEST: f64 = 1.0 / 4096.0;
 const MAX_ARC_LINES: u32 = 64;
 
 /// Follows a path with its two sides. A corner adds what is missing on its outer side, and goes through the point itself
-/// on the inner one. So each piece turns the same way, and nothing has a hole, however short its lines are.
+/// on the inner one. A curve covers what a line of the width sweeps that goes along it upright to it, in pieces from one of
+/// its points to the next. Each piece turns the same way, also where that line turns faster than it goes on.
 struct Pen<'a> {
     stroke: &'a Stroke,
     half: f64,
     shortest: f64,
     /// The cosine and the sine of a step of an arc.
     step: Point,
+    /// The cosine of the most that a curve turns at one of its points without an arc on its inner side.
+    gentle: f64,
     /// To the right and to the left of the path where y is down.
     sides: [Vec<Point>; 2],
     start: Point,
     at: Point,
+    /// Where the line to `at` starts, and `at` itself after a corner: then nothing crosses.
+    before: Point,
     /// The directions that the contour starts with and has now. `None` before its first line that has one.
     first: Option<Point>,
     now: Option<Point>,
@@ -53,9 +58,12 @@ pub(crate) fn outline(path: &[Seg], stroke: &Stroke, scale: f64, left: &mut Budg
         half,
         shortest: SHORTEST / scale,
         step,
+        // Two steps, for which the chord is 4 times as far from its arc.
+        gentle: (2.0 * step.0 * step.0 - 1.0).max(0.0),
         sides: [Vec::new(), Vec::new()],
         start: (0.0, 0.0),
         at: (0.0, 0.0),
+        before: (0.0, 0.0),
         first: None,
         now: None,
         is_open: false,
@@ -72,7 +80,7 @@ pub(crate) fn outline(path: &[Seg], stroke: &Stroke, scale: f64, left: &mut Budg
                 (start, from) = (p, p);
             }
             Seg::Line(p) => {
-                pen.line(wide(p), stroke.join);
+                pen.line(wide(p));
                 from = p;
             }
             Seg::Cubic(a, b, end) => {
@@ -129,11 +137,15 @@ impl Pen<'_> {
         self.sides[side].push((x, y));
     }
 
-    fn line(&mut self, to: Point, join: LineJoin) {
+    fn line(&mut self, to: Point) {
         self.is_open = true;
         let Some(direction) = self.direction(self.at, to) else { return };
-        self.turn(direction, join);
-        self.at = to;
+        self.turn(direction);
+        self.go(to, direction);
+    }
+
+    fn go(&mut self, to: Point, direction: Point) {
+        self.before = std::mem::replace(&mut self.at, to);
         self.push_both(self.out(direction));
     }
 
@@ -144,13 +156,69 @@ impl Pen<'_> {
         let arrives = [b, a, start].iter().find_map(|p| self.direction(wide(*p), last));
         let (Some(leaves), Some(arrives)) = (leaves, arrives) else { return };
         // Its corners and caps go by the curve, and not by its first and its last chord.
-        self.turn(leaves, self.stroke.join);
-        let count = curve_lines(start, a, b, end, scale);
-        for i in 1..count as u32 {
-            self.line(wide(curve_point([start, a, b, end], i as f32 / count)), LineJoin::Round);
+        self.turn(leaves);
+        // Its sides turn as much as it does, but where it is rounder than the stroke is wide they are the longer ones. So
+        // about its radius, and as if it was as much larger.
+        let far = |p: (f32, f32), q: (f32, f32)| ((q.0 - p.0) * (q.0 - p.0) + (q.1 - p.1) * (q.1 - p.1)).sqrt();
+        let bend = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| far((p.0 + r.0, p.1 + r.1), (2.0 * q.0, 2.0 * q.1));
+        let leg = (far(start, a) + far(a, b) + far(b, end)) / 3.0;
+        let radius = 1.5 * leg * leg / bend(start, a, b).max(bend(a, b, end));
+        let larger = if radius < self.half as f32 { 1.0 + self.half as f32 / radius } else { 1.0 };
+        let count = curve_lines(start, a, b, end, scale * larger);
+        let mut middle = Some(leaves);
+        for i in 1..=count as u32 {
+            let to = if i == count as u32 { last } else { wide(curve_point([start, a, b, end], i as f32 / count)) };
+            let Some(direction) = self.direction(self.at, to) else { continue };
+            let now = self.now.unwrap_or(direction);
+            let between = self.direction((0.0, 0.0), (now.0 + direction.0, now.1 + direction.1)).unwrap_or(direction);
+            self.bend(direction, middle.take().unwrap_or(between));
+            self.go(to, direction);
         }
-        self.line(last, LineJoin::Round);
-        self.turn(arrives, LineJoin::Round);
+        self.bend(arrives, arrives);
+    }
+
+    /// Goes on in another direction inside of a curve, whose own one is `middle` there.
+    fn bend(&mut self, to: Point, middle: Point) {
+        let Some(from) = self.now.replace(to).filter(|from| *from != to) else { return };
+        let way = cross(from, to);
+        let (outer, sign) = if way > 0.0 { (1, -1.0) } else { (0, 1.0) };
+        let half = self.half;
+        let of = |direction: Point, sign: f64| (-direction.1 * half * sign, direction.0 * half * sign);
+        let (old, new) = (of(from, sign), of(to, sign));
+        self.settle(outer, old);
+        self.arc(outer, old, new, -sign);
+        self.push(outer, new);
+        let (inner, old, new) = (1 - outer, of(from, -sign), of(to, -sign));
+        if from.0 * to.0 + from.1 * to.1 >= self.gentle {
+            self.settle(inner, of(middle, -sign));
+        } else {
+            // The lines on both sides can be too short to cover what is between them. So that part of a circle comes, too.
+            self.settle(inner, old);
+            self.push(inner, (0.0, 0.0));
+            self.push(inner, new);
+            self.arc(inner, new, old, sign);
+            self.push(inner, old);
+            self.push(inner, (0.0, 0.0));
+            self.push(inner, new);
+        }
+        self.before = self.at;
+    }
+
+    /// Moves the last point of a side, which is the end of a line of a curve, to where the next one starts.
+    fn settle(&mut self, side: usize, (x, y): Point) {
+        self.sides[side].pop();
+        let (at, end) = (self.at, (self.at.0 + x, self.at.1 + y));
+        if let Some(start) = self.sides[side].last().copied() {
+            let (u, v, w) = ((start.0 - self.before.0, start.1 - self.before.1), (x, y), (at.0 - self.before.0, at.1 - self.before.1));
+            let (s, t) = (cross(w, v) / cross(u, v), cross(w, u) / cross(u, v));
+            if 0.0 < s && s < 1.0 && 0.0 < t && t < 1.0 {
+                // Its two ends cross where the curve is rounder than the stroke is wide. What is past there is a triangle
+                // that turns the other way, so it goes around it once more than back.
+                let crossing = (self.before.0 + u.0 * s, self.before.1 + u.1 * s);
+                self.sides[side].extend([crossing, end, start, crossing]);
+            }
+        }
+        self.sides[side].push(end);
     }
 
     fn push_both(&mut self, (x, y): Point) {
@@ -159,7 +227,8 @@ impl Pen<'_> {
     }
 
     /// Goes on in another direction from where it is.
-    fn turn(&mut self, to: Point, join: LineJoin) {
+    fn turn(&mut self, to: Point) {
+        self.before = self.at;
         let new = self.out(to);
         let Some(from) = self.now.replace(to) else {
             self.first = Some(to);
@@ -174,7 +243,7 @@ impl Pen<'_> {
         // The first side is the outer one if it turns away from it, and then the arc goes against the numbers.
         let (outer, sign) = if way > 0.0 { (1, -1.0) } else { (0, 1.0) };
         let dot = from.0 * to.0 + from.1 * to.1;
-        match join {
+        match self.stroke.join {
             LineJoin::Round => self.arc(outer, (sign * old.0, sign * old.1), (sign * new.0, sign * new.1), -sign),
             // The length of the miter by the width, squared, is 2 / (1 + dot).
             LineJoin::Miter if 2.0 <= (self.stroke.miter_limit as f64) * (self.stroke.miter_limit as f64) * (1.0 + dot) => {
@@ -217,13 +286,13 @@ impl Pen<'_> {
     /// Ends a contour, and goes back to its start.
     fn end(&mut self, is_closed: bool) {
         if is_closed {
-            self.line(self.start, self.stroke.join);
+            self.line(self.start);
         }
         if self.is_open && self.now.is_none() && self.stroke.cap != LineCap::Butt {
             // A line without a length has caps, but no corners.
-            self.turn((1.0, 0.0), LineJoin::Bevel);
+            self.turn((1.0, 0.0));
         } else if let Some(first) = self.first.filter(|_| is_closed) {
-            self.turn(first, self.stroke.join);
+            self.turn(first);
             for side in [0, 1] {
                 self.close(side);
             }
@@ -325,13 +394,7 @@ pub(crate) fn merged(lines: &[[f64; 4]], rows: (f32, f32), left: &mut Budget) ->
             stays
         });
         let new = edges[started..].partition_point(|e| e.y0 <= top);
-        for i in started..started + new {
-            let edge = &edges[i];
-            // The others are in order at the bottom of the rows above, which is here. Each `insert` moves half of them,
-            // so more lines than a few are left to the sort below.
-            let at = if new <= 8 { active.partition_point(|(_, x, _)| *x <= edge.x0) } else { active.len() };
-            active.insert(at, (edge.x0, edge.x0, i));
-        }
+        active.extend((started..started + new).map(|i| (0.0, 0.0, i)));
         started += new;
         for (x0, x1, i) in &mut active {
             (*x0, *x1) = (edges[*i].x(top), edges[*i].x(bottom));
@@ -582,6 +645,68 @@ mod tests {
         assert!(!turns("M10 30C10 20 10 20 10 10C20 10 20 10 30 10", Butt, Bevel, (7.5, 7.5)));
     }
 
+    /// Against what the definition covers: a line of the width that goes along the curve, upright to it.
+    #[test]
+    fn a_curve_covers_what_its_normal_sweeps() {
+        let arc = |r: f32, end: &str| format!("M20 20a{r} {r} 0 {end}");
+        let mut cases: Vec<(String, f32)> = Vec::new();
+        for (r, width) in [(1.0, 24.0), (2.0, 30.0), (3.2, 9.0), (4.0, 14.0), (5.0, 11.0), (7.0, 14.0), (8.0, 14.0), (12.0, 10.0)] {
+            for way in [0, 1] {
+                let there = if way == 1 { r } else { -r };
+                cases.push((arc(r, &format!("0 {way} {r} {there}")), width));
+                cases.push((arc(r, &format!("1 {way} {} 0", 2.0 * r)), width));
+                cases.push((arc(r, &format!("1 {way} {r} {}", -there)), width));
+                cases.push((format!("{}a{r} {r} 0 0 {way} {} 0", arc(r, &format!("0 {way} {} 0", 2.0 * r)), -2.0 * r), width));
+            }
+        }
+        // Tight ones, with a loop, a cusp and a bend the other way.
+        for d in ["M12 28C12 8 28 8 28 28", "M12 26C36 8 4 8 28 26", "M10 26C32 10 8 10 30 26", "M14 26C22 6 18 34 26 14", "M20 20C20 24 24 24 24 20", "M18 28C18 14 22 14 22 28"] {
+            cases.extend([3.0, 8.0, 16.0, 34.0].map(|width| (d.to_string(), width)));
+        }
+        for (d, width) in cases {
+            let half = width as f64 / 2.0;
+            let mut points: Vec<(Point, Point)> = Vec::new();
+            let mut from = (0.0, 0.0);
+            for seg in parse_path(&d) {
+                let Seg::Cubic(a, b, end) = seg else {
+                    let Seg::Move(p) = seg else { panic!("{d}") };
+                    from = p;
+                    continue;
+                };
+                for i in 0..=600 {
+                    let (t, p) = (i as f64 / 600.0, [wide(from), wide(a), wide(b), wide(end)]);
+                    let s = 1.0 - t;
+                    let of = |by: [f64; 4]| (0..4).fold((0.0, 0.0), |sum, i| (sum.0 + p[i].0 * by[i], sum.1 + p[i].1 * by[i]));
+                    let along = [-s * s, s * s - 2.0 * s * t, 2.0 * s * t - t * t, t * t];
+                    points.push((of([s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t]), of(along)));
+                }
+                from = end;
+                // The rest of a half circle is an arc without a length.
+                points.retain(|(_, along)| along.0.abs() + along.1.abs() > 1e-4);
+            }
+            let covers = |x: f64, y: f64| {
+                let mut before = f64::NAN;
+                points.iter().any(|((px, py), along)| {
+                    let (dx, dy) = (x - px, y - py);
+                    let ahead = dx * along.0 + dy * along.1;
+                    let passes = ahead * before <= 0.0 && dx * dx + dy * dy <= half * half;
+                    before = ahead;
+                    passes
+                })
+            };
+            let lines = stroke_of(&d, width, Butt, Miter);
+            for i in 0..40 * 40 {
+                let (x, y) = ((i % 40) as f64 + 0.13, (i / 40) as f64 + 0.17);
+                let turns = turns_at(&lines, (x, y));
+                assert!(turns >= 0, "{d} {width}: {turns} at {x}, {y}");
+                // Only where an edge is next to it may it differ.
+                let want = covers(x, y);
+                assert!((turns > 0) == want || [(0.12, 0.0), (-0.12, 0.0), (0.0, 0.12), (0.0, -0.12)].iter().any(|(a, b)| covers(x + a, y + b) != want),
+                    "{d} {width}: {turns} at {x}, {y}");
+            }
+        }
+    }
+
     #[test]
     fn the_ends_of_a_wide_curve_go_by_its_direction() {
         // It starts or ends upright, but the line next to there does not.
@@ -710,9 +835,9 @@ mod tests {
             enough
         };
         let needle = |from: Point, to: Point| polygon(&[from, (from.0 + 1e-4, from.1), (to.0 + 1e-4, to.1), to]);
-        // 50 that start one after the other: the 200 lines are looked at from each of 50 rows on.
+        // 50 that start one after the other: the 200 lines are looked at and sorted from each of 50 rows on.
         let side_by_side = steps_of((0..50).flat_map(|i| needle((i as f64 / 2.0, i as f64 / 5.0), (i as f64 / 2.0, 30.0))).collect());
-        assert!((5_000..15_000).contains(&side_by_side), "{side_by_side}");
+        assert!((36_000..40_000).contains(&side_by_side), "{side_by_side}");
         // 50 through one point: half of 200 by 200 crossings.
         let through_a_point = steps_of((0..50).flat_map(|i| needle((i as f64 / 2.0, 0.0), (25.0 - i as f64 / 2.0, 30.0))).collect());
         assert!((20_000..40_000).contains(&through_a_point), "{through_a_point}");
