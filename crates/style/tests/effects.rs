@@ -91,8 +91,8 @@ fn border_radius_shorthand_forms() {
 #[test]
 fn box_shadow_forms() {
     assert_eq!(
-        div("box-shadow: 2px 3px 4px 1px #000").box_shadow,
-        Some(BoxShadow { offset_x: 2.0, offset_y: 3.0, blur: 4.0, spread: 1.0, color: BLACK })
+        div("box-shadow: 2px 3px 4px 1px #000").box_shadow.as_deref(),
+        Some(&BoxShadow { offset_x: 2.0, offset_y: 3.0, blur: 4.0, spread: 1.0, color: BLACK })
     );
     let s = div("box-shadow: 2px 2px red").box_shadow.unwrap();
     assert_eq!((s.blur, s.spread), (0.0, 0.0));
@@ -336,7 +336,7 @@ fn box_shadow_values() {
     };
     let text = rgba(1, 2, 3, 255);
     let with = |v: &str| {
-        div(&format!("font-size: 10px; box-shadow: 77px 77px lime; box-shadow: {v}; color: rgb(1, 2, 3)")).box_shadow
+        div(&format!("font-size: 10px; box-shadow: 77px 77px lime; box-shadow: {v}; color: rgb(1, 2, 3)")).box_shadow.as_deref().copied()
     };
     for (value, lengths, color) in [
         ("1px 2px", [1.0, 2.0, 0.0, 0.0], text), ("1px 2px 3px", [1.0, 2.0, 3.0, 0.0], text),

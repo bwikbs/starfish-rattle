@@ -224,7 +224,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "background-image" => style.background_image = from.background_image.clone(),
         "border-radius" => style.border_radius = from.border_radius,
         "box-shadow" => {
-            style.box_shadow = from.box_shadow;
+            style.box_shadow = from.box_shadow.clone();
             pending.shadow_is_current_color = false;
         }
         "opacity" => style.opacity = from.opacity,

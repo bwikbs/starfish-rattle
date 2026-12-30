@@ -64,7 +64,7 @@ fn style_fields(s: &ComputedStyle) -> String {
         VerticalAlign::Length(l) => length(l),
         word => format!("{word:?}"),
     };
-    let shadow = s.box_shadow.map(|b| {
+    let shadow = s.box_shadow.as_deref().map(|b| {
         let sizes = [b.offset_x, b.offset_y, b.blur, b.spread].map(bits).join(",");
         format!("{sizes},{}", color(b.color))
     });

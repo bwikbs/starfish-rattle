@@ -424,7 +424,7 @@ pub struct ComputedStyle {
     // effects
     /// TL, TR, BR, BL.
     pub border_radius: [Length; 4],
-    pub box_shadow: Option<BoxShadow>,
+    pub box_shadow: Option<Rc<BoxShadow>>,
     pub opacity: f32,
 
     // text / font
@@ -771,7 +771,7 @@ mod tests {
         let stops = vec![GradientStop { color: BLACK, pos: None }; 2];
         parent.background_image = Some(Rc::new(LinearGradient { line: GradientLine::Angle(0.0), stops }));
         parent.border_radius = [Length::Px(1.0); 4];
-        parent.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 1.0, spread: 1.0, color: BLACK });
+        parent.box_shadow = Some(Rc::new(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 1.0, spread: 1.0, color: BLACK }));
         assert_eq!(parent.inherit_from(), ComputedStyle::initial());
     }
 }

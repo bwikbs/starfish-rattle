@@ -233,7 +233,7 @@ fn is_painted(s: &ComputedStyle) -> bool {
     let mut borders = borders.iter().zip(&s.border_color);
     s.background_color.a > 0
         || s.background_image.is_some()
-        || s.box_shadow.is_some_and(|shadow| shadow.color.a > 0)
+        || s.box_shadow.as_ref().is_some_and(|shadow| shadow.color.a > 0)
         || borders.any(|(width, color)| *width > 0.0 && color.a > 0)
 }
 
