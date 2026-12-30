@@ -846,7 +846,7 @@ mod tests {
         assert!(apart > 20_000, "{apart}");
     }
 
-    fn with_steps(steps: usize) -> Budget {
+    fn with_steps(steps: usize) -> Budget<'static> {
         let mut left = Budget::new();
         assert!(left.take_steps(MAX_STEPS - steps));
         left

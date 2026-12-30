@@ -2,7 +2,9 @@
 // Properties are those of the cascade, not read from the attributes, and every shape is a path.
 //! Draws the shapes of an inline `<svg>`.
 
-use starfish_dom::{Document, NodeId};
+use std::collections::BTreeMap;
+
+use starfish_dom::{Document, NodeId, NodeKind};
 use starfish_layout::{LayoutBox, Rect, ViewBox, view_box};
 use starfish_style::{
     ComputedStyle, Display, Length, LineCap, LineJoin, Matrix, Overflow, Rgba, StyledTree, SvgPaint, SvgStyle, multiply,
@@ -24,16 +26,29 @@ const ELEMENT_BYTES: usize = 64;
 /// The most steps of `merged` for all strokes of a page: a line that it looks at between two ends, or a crossing.
 pub(crate) const MAX_STEPS: usize = 20_000_000;
 
+/// The most `<svg>`, `<g>`, `<use>` and what these show in each other. A chain of `<use>` can be longer than the DOM is deep.
+const MAX_OPEN: usize = 512;
+
 /// What may still be drawn on this page. When one of them is used up, there is nothing left for what follows either.
-pub(crate) struct Budget {
+pub(crate) struct Budget<'a> {
     bytes: usize,
     lines: usize,
     steps: usize,
+    /// The elements around the one that is drawn, with each `<use>` and what it shows.
+    open: Vec<NodeId>,
+    /// The first element of each id, once a `<use>` asks.
+    ids: Option<BTreeMap<&'a str, NodeId>>,
 }
 
-impl Budget {
-    pub(crate) fn new() -> Budget {
-        Budget { bytes: MAX_BYTES, lines: MAX_LINES, steps: MAX_STEPS }
+impl<'a> Budget<'a> {
+    pub(crate) fn new() -> Budget<'a> {
+        Budget { bytes: MAX_BYTES, lines: MAX_LINES, steps: MAX_STEPS, open: Vec::new(), ids: None }
+    }
+
+    /// An attribute that is drawn by.
+    fn read(&mut self, doc: &'a Document, node: NodeId, name: &str) -> Option<&'a str> {
+        let value = doc.get_attribute(node, name)?;
+        self.take_bytes(value.len()).then_some(value)
     }
 
     fn take_bytes(&mut self, count: usize) -> bool {
@@ -55,9 +70,30 @@ fn take(left: &mut usize, count: usize) -> bool {
     rest.is_some()
 }
 
-/// What an element has from those around it.
+/// The first element of each id.
+fn ids_of(doc: &Document) -> BTreeMap<&str, NodeId> {
+    let mut ids = BTreeMap::new();
+    let mut next = Some(doc.root());
+    while let Some(node) = next {
+        if let Some(id) = doc.get_attribute(node, "id") {
+            ids.entry(id).or_insert(node);
+        }
+        // What is in a `<template>` is not of the page.
+        let mut at = Some(node);
+        next = doc.first_child(node).filter(|_| doc.tag_name(node) != Some("template"));
+        while let (None, Some(n)) = (next, at) {
+            next = doc.next_sibling(n);
+            at = doc.parent(n);
+        }
+    }
+    ids
+}
+
+/// What an element has from those around it, which for the copy that a `<use>` shows is that.
 #[derive(Clone, Copy)]
 struct Around {
+    color: Rgba,
+    visible: bool,
     fill: SvgPaint,
     fill_opacity: f32,
     even_odd: bool,
@@ -67,6 +103,10 @@ struct Around {
     cap: LineCap,
     join: LineJoin,
     miter_limit: f32,
+    /// What percentages are of.
+    size: (f32, f32),
+    /// On whole pixels.
+    clip: Rect,
     /// From its units to px of the page. In `f64`, so that a corner on a whole pixel stays there.
     matrix: [f64; 6],
 }
@@ -111,21 +151,20 @@ impl Around {
 struct Picture<'a> {
     doc: &'a Document,
     styled: &'a StyledTree,
-    clip: Rect,
-    /// What percentages are of.
-    size: (f32, f32),
     rem: f32,
 }
 
 /// Draws what is in the `<svg>` whose box is `b`.
-pub(crate) fn emit_svg(b: &LayoutBox, doc: &Document, styled: &StyledTree, left: &mut Budget, out: &mut Vec<PaintCmd>) {
+pub(crate) fn emit_svg<'a>(
+    b: &LayoutBox,
+    doc: &'a Document,
+    styled: &'a StyledTree,
+    left: &mut Budget<'a>,
+    out: &mut Vec<PaintCmd>,
+) {
     let svg = b.style.node();
     let Some(style) = styled.get(svg) else { return };
     let (content, border) = (b.dimensions.content, b.dimensions.border_box());
-    let view = doc.get_attribute(svg, "viewbox").and_then(view_box);
-    if view.is_some_and(|v| v.width == 0.0 || v.height == 0.0) {
-        return;
-    }
     // As in Chrome: the border box moves to whole pixels, and the picture with it. Its size keeps its fraction.
     let at = |content: f32, border: f32| round_half_up(border) as f64 + (content as f64 - border as f64);
     let at = (at(content.x, border.x), at(content.y, border.y));
@@ -141,7 +180,26 @@ pub(crate) fn emit_svg(b: &LayoutBox, doc: &Document, styled: &StyledTree, left:
         root = node;
         next = doc.parent(node);
     }
+    // shortcut: with `border-radius` Chrome cuts the corners, too; add a `Clip` when a page needs it.
+    let mut clip = if style.overflow == Overflow::Visible {
+        Rect { x: -1e9, y: -1e9, width: 2e9, height: 2e9 }
+    } else {
+        let edge = |start: f32, size: f32| (round_half_up(start), round_half_up(start + size) - round_half_up(start));
+        let ((x, width), (y, height)) = (edge(content.x, content.width), edge(content.y, content.height));
+        Rect { x, y, width, height }
+    };
+    let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    if let Some(m) = style.svg.as_deref().and_then(|s| s.transform) {
+        // Around the middle of the border box, and only the picture.
+        let x = round_half_up(border.x) as f64 + border.width as f64 / 2.0;
+        let y = round_half_up(border.y) as f64 + border.height as f64 / 2.0;
+        matrix = multiply(multiply([1.0, 0.0, 0.0, 1.0, x, y], m.map(f64::from)), [1.0, 0.0, 0.0, 1.0, -x, -y]);
+        let (at, size) = ((clip.x as f64, clip.y as f64), (clip.width, clip.height));
+        clip = cut(matrix, at, size, Rect { x: -1e9, y: -1e9, width: 2e9, height: 2e9 });
+    }
     let initial = Around {
+        color: style.color,
+        visible: style.visible,
         fill: SvgPaint::Color(Rgba { r: 0, g: 0, b: 0, a: 255 }),
         fill_opacity: 1.0,
         even_odd: false,
@@ -151,20 +209,35 @@ pub(crate) fn emit_svg(b: &LayoutBox, doc: &Document, styled: &StyledTree, left:
         cap: LineCap::Butt,
         join: LineJoin::Miter,
         miter_limit: 4.0,
-        matrix: fit(at, (content.width, content.height), view, doc.get_attribute(svg, "preserveaspectratio").unwrap_or("")),
+        size: (content.width, content.height),
+        clip,
+        matrix,
     };
     let around = around.iter().rev().fold(initial, |all, own| all.inherit(Some(own)));
-    // shortcut: with `border-radius` Chrome cuts the corners, too; add a `Clip` when a page needs it.
-    let clip = if style.overflow == Overflow::Visible {
-        Rect { x: -1e9, y: -1e9, width: 2e9, height: 2e9 }
-    } else {
-        let edge = |start: f32, size: f32| (round_half_up(start), round_half_up(start + size) - round_half_up(start));
-        let ((x, width), (y, height)) = (edge(content.x, content.width), edge(content.y, content.height));
-        Rect { x, y, width, height }
-    };
-    let size = view.map_or((content.width, content.height), |v| (v.width, v.height));
     let rem = styled.get(root).map_or(16.0, |s| s.font_size);
-    Picture { doc, styled, clip, size, rem }.children(svg, around, left, out);
+    let picture = Picture { doc, styled, rem };
+    if let Some(around) = picture.view(svg, at, around, left) {
+        left.open.push(svg);
+        picture.children(svg, &around, left, out);
+        left.open.pop();
+    }
+}
+
+/// The part of `clip` that a rect at `at` can cover with this matrix, on whole pixels. One that is turned is not cut at its
+/// sides, but at the box around it.
+// shortcut: Chrome cuts at its sides, and through pixels; cut the lines when a page needs it.
+fn cut(matrix: [f64; 6], at: (f64, f64), size: (f32, f32), clip: Rect) -> Rect {
+    let [a, b, c, d, e, f] = matrix;
+    let (right, bottom) = (at.0 + size.0 as f64, at.1 + size.1 as f64);
+    let corners = [(at.0, at.1), (right, at.1), (at.0, bottom), (right, bottom)];
+    let within = |of: [f64; 4], start: f32, size: f32| {
+        let edge = |v: f64| round_half_up(v as f32).clamp(start, start + size);
+        let (low, high) = (of.into_iter().fold(f64::INFINITY, f64::min), of.into_iter().fold(f64::NEG_INFINITY, f64::max));
+        (edge(low), edge(high) - edge(low))
+    };
+    let (x, width) = within(corners.map(|(x, y)| a * x + c * y + e), clip.x, clip.width);
+    let (y, height) = within(corners.map(|(x, y)| b * x + d * y + f), clip.y, clip.height);
+    Rect { x, y, width, height }
 }
 
 /// The matrix from a `viewBox` to a box of this `size` at `at`, as `preserveAspectRatio` says.
@@ -202,45 +275,123 @@ fn align_of(value: &str) -> Option<(Option<(f64, f64)>, bool)> {
     }
 }
 
-impl Picture<'_> {
-    /// Calls itself for each level, of which the parser of HTML makes 512 at most.
-    fn children(&self, of: NodeId, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
+impl<'a> Picture<'a> {
+    fn children(&self, of: NodeId, around: &Around, left: &mut Budget<'a>, out: &mut Vec<PaintCmd>) {
         let mut next = self.doc.first_child(of);
-        while let Some(node) = next {
+        // Each node counts, as a `<use>` can come here again and again.
+        while let Some(node) = next.filter(|_| left.take_bytes(1)) {
+            self.element(node, around, None, left, out);
             next = self.doc.next_sibling(node);
-            let Some(style) = self.styled.get(node).filter(|s| s.display != Display::None) else { continue };
-            if !left.take_bytes(ELEMENT_BYTES) {
-                return;
+        }
+    }
+
+    /// `sides` are those of the `<use>` that shows it, if one does. Calls itself for each level, of which there are
+    /// `MAX_OPEN`.
+    fn element(&self, node: NodeId, around: &Around, sides: Option<[Option<f32>; 2]>, left: &mut Budget<'a>, out: &mut Vec<PaintCmd>) {
+        let Some(style) = self.styled.get(node).filter(|s| s.display != Display::None) else { return };
+        let NodeKind::Element(element) = self.doc.kind(node) else { return };
+        // Each attribute that is read is looked for among all of them.
+        if !left.take_bytes(ELEMENT_BYTES.max(element.attrs.len())) {
+            return;
+        }
+        let svg = style.svg.as_deref();
+        let mut around = around.inherit(svg).within(svg.and_then(|s| s.transform));
+        if style.own_color {
+            around.color = style.color;
+        }
+        if style.own_visible {
+            around.visible = style.visible;
+        }
+        let tag = element.name.as_str();
+        if !matches!(tag, "g" | "a" | "svg" | "use") && (tag != "symbol" || sides.is_none()) {
+            if around.visible && let Some(path) = self.shape(node, tag, style, &around, left) {
+                self.paint(&path, tag, style, around, left, out);
             }
-            let svg = style.svg.as_deref();
-            let around = around.inherit(svg).within(svg.and_then(|s| s.transform));
-            match self.doc.tag_name(node) {
-                Some("g" | "a") if style.opacity >= 1.0 => self.children(node, around, left, out),
-                Some("g" | "a") if style.opacity > 0.0 => {
-                    let start = out.len();
-                    out.push(PaintCmd::PushLayer { opacity: style.opacity });
-                    self.children(node, around, left, out);
-                    if out.len() == start + 1 {
-                        out.pop();
-                    } else {
-                        out.push(PaintCmd::PopLayer);
-                    }
+            return;
+        }
+        if style.opacity <= 0.0 || left.open.len() >= MAX_OPEN {
+            return;
+        }
+        left.open.push(node);
+        let start = out.len();
+        if style.opacity < 1.0 {
+            out.push(PaintCmd::PushLayer { opacity: style.opacity });
+        }
+        match tag {
+            "use" => self.show(node, style, around, left, out),
+            "svg" | "symbol" => {
+                if let Some(around) = self.window(node, style, around, sides.unwrap_or_default(), left) {
+                    self.children(node, &around, left, out);
                 }
-                Some(tag) if style.visible => {
-                    if let Some(path) = self.shape(node, tag, style, left) {
-                        self.paint(&path, tag, style, around, left, out);
-                    }
-                }
-                _ => {}
+            }
+            _ => self.children(node, &around, left, out),
+        }
+        if style.opacity < 1.0 {
+            close(start, out);
+        }
+        left.open.pop();
+    }
+
+    /// Draws what a `<use>` is of.
+    // shortcut: that of another file is not drawn, and a `%20` in an id is not read; do so when a page needs it.
+    fn show(&self, node: NodeId, style: &ComputedStyle, mut around: Around, left: &mut Budget<'a>, out: &mut Vec<PaintCmd>) {
+        let name = if self.doc.get_attribute(node, "href").is_some() { "href" } else { "xlink:href" };
+        let Some(href) = left.read(self.doc, node, name) else { return };
+        let Some(id) = href.trim_matches(|c: char| c.is_ascii_whitespace()).strip_prefix('#') else { return };
+        let target = left.ids.get_or_insert_with(|| ids_of(self.doc)).get(id).copied();
+        // One that is in what it shows would have no end.
+        let Some(target) = target.filter(|n| !id.is_empty() && !left.open.contains(n)) else { return };
+        let (w, h) = around.size;
+        let mut of = |name: &str, whole: f32| {
+            left.read(self.doc, node, name).map(|v| self.px(v, whole as f64, style).unwrap_or(0.0))
+        };
+        let (x, y) = (of("x", w).unwrap_or(0.0), of("y", h).unwrap_or(0.0));
+        let sides = [of("width", w), of("height", h)];
+        around.matrix = multiply(around.matrix, [1.0, 0.0, 0.0, 1.0, x as f64, y as f64]);
+        self.element(target, &around, Some(sides), left, out);
+    }
+
+    /// What the content of an `<svg>` in another one or of a `<symbol>` has around it, `None` if nothing of it shows.
+    fn window(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        mut around: Around,
+        [width, height]: [Option<f32>; 2],
+        left: &mut Budget<'a>,
+    ) -> Option<Around> {
+        let (w, h) = around.size;
+        let mut of = |name: &str, whole: f32| self.px(left.read(self.doc, node, name)?, whole as f64, style);
+        let at = (of("x", w).unwrap_or(0.0) as f64, of("y", h).unwrap_or(0.0) as f64);
+        let width = width.or_else(|| of("width", w)).unwrap_or(w).max(0.0);
+        let height = height.or_else(|| of("height", h)).unwrap_or(h).max(0.0);
+        around.size = (width, height);
+        if style.overflow != Overflow::Visible {
+            around.clip = cut(around.matrix, at, around.size, around.clip);
+            if around.clip.width <= 0.0 || around.clip.height <= 0.0 {
+                return None;
             }
         }
+        self.view(node, at, around, left)
+    }
+
+    /// What is in an `<svg>` or a `<symbol>` whose content is at `at` and has the size of `around`, by its `viewBox`.
+    fn view(&self, node: NodeId, at: (f64, f64), mut around: Around, left: &mut Budget<'a>) -> Option<Around> {
+        let view = left.read(self.doc, node, "viewbox").and_then(view_box);
+        if view.is_some_and(|v| v.width == 0.0 || v.height == 0.0) {
+            return None;
+        }
+        let ratio = left.read(self.doc, node, "preserveaspectratio").unwrap_or("");
+        around.matrix = multiply(around.matrix, fit(at, around.size, view, ratio));
+        around.size = view.map_or(around.size, |v| (v.width, v.height));
+        Some(around)
     }
 
     fn paint(&self, path: &[Seg], tag: &str, style: &ComputedStyle, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
         let color_of = |paint: SvgPaint, opacity: f32| {
             let color = match paint {
                 SvgPaint::None => return None,
-                SvgPaint::CurrentColor => style.color,
+                SvgPaint::CurrentColor => around.color,
                 SvgPaint::Color(color) => color,
             };
             Some(faded(color, opacity)).filter(|c| c.a > 0)
@@ -266,11 +417,7 @@ impl Picture<'_> {
         out.push(PaintCmd::PushLayer { opacity: style.opacity });
         self.fill(path, fill, around, left, out);
         self.stroke(path, stroke, around, left, out);
-        if out.len() == start + 1 {
-            out.pop();
-        } else {
-            out.push(PaintCmd::PopLayer);
-        }
+        close(start, out);
     }
 
     fn stroke(&self, path: &[Seg], color: Rgba, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
@@ -284,9 +431,9 @@ impl Picture<'_> {
         if !lines.iter().flatten().all(|v| (*v as f32).is_finite()) {
             return;
         }
-        let lines = merged(&lines, (self.clip.y, self.clip.y + self.clip.height), left);
+        let lines = merged(&lines, (around.clip.y, around.clip.y + around.clip.height), left);
         if !lines.is_empty() {
-            out.push(PaintCmd::FillPath { lines, even_odd: false, color, clip: self.clip });
+            out.push(PaintCmd::FillPath { lines, even_odd: false, color, clip: around.clip });
         }
     }
 
@@ -309,24 +456,27 @@ impl Picture<'_> {
         }
         // In the numbers of the page these are too large, or not even that.
         if !lines.is_empty() && lines.iter().flatten().all(|v| v.is_finite()) {
-            out.push(PaintCmd::FillPath { lines, even_odd: around.even_odd, color, clip: self.clip });
+            out.push(PaintCmd::FillPath { lines, even_odd: around.even_odd, color, clip: around.clip });
+        }
+    }
+
+    /// A length in an attribute, `None` if it is invalid. A percentage is of `whole`.
+    // shortcut: an `em` in a copy is that of where the element stands, not of its `<use>`; needs who set the font size.
+    fn px(&self, value: &str, whole: f64, style: &ComputedStyle) -> Option<f32> {
+        match svg_coordinate(value, style.font_size, self.rem)? {
+            Length::Px(px) => Some(px),
+            Length::Percent(percent) => Some((percent as f64 / 100.0 * whole) as f32),
+            Length::Calc { percent, px } => Some((percent as f64 / 100.0 * whole) as f32 + px),
+            _ => None,
         }
     }
 
     /// The outline of an element, `None` if it has none.
-    fn shape(&self, node: NodeId, tag: &str, style: &ComputedStyle, left: &mut Budget) -> Option<Vec<Seg>> {
-        let mut read = |name: &str| {
-            let value = self.doc.get_attribute(node, name)?;
-            left.take_bytes(value.len()).then_some(value)
-        };
-        let (w, h) = (self.size.0 as f64, self.size.1 as f64);
+    fn shape(&self, node: NodeId, tag: &str, style: &ComputedStyle, around: &Around, left: &mut Budget<'a>) -> Option<Vec<Seg>> {
+        let mut read = |name: &str| left.read(self.doc, node, name);
+        let (w, h) = (around.size.0 as f64, around.size.1 as f64);
         let of_both = ((w * w + h * h) / 2.0).sqrt();
-        let px = |value: &str, whole: f64| match svg_coordinate(value, style.font_size, self.rem) {
-            Some(Length::Px(px)) => px,
-            Some(Length::Percent(percent)) => (percent as f64 / 100.0 * whole) as f32,
-            Some(Length::Calc { percent, px }) => (percent as f64 / 100.0 * whole) as f32 + px,
-            _ => 0.0,
-        };
+        let px = |value: &str, whole: f64| self.px(value, whole, style).unwrap_or(0.0);
         match tag {
             "path" => Some(parse_path(read("d")?)),
             "line" => {
@@ -365,6 +515,15 @@ impl Picture<'_> {
             }
             _ => None,
         }
+    }
+}
+
+/// Ends the layer that is at `start`, or takes it away if nothing is in it.
+fn close(start: usize, out: &mut Vec<PaintCmd>) {
+    if out.len() == start + 1 {
+        out.pop();
+    } else {
+        out.push(PaintCmd::PopLayer);
     }
 }
 
@@ -819,7 +978,7 @@ mod tests {
         assert_eq!(fill(&html, "div { fill: currentColor; color: red } rect { color: lime }"), "00ff00ff");
         assert_eq!(fill(&html, "div { fill: currentColor; color: red }"), RED);
         // A `transform` around it is not of the picture.
-        assert_eq!(shapes_of(&list(&html, "div, svg { transform: scale(2) }")), [format!("0 0 9 9 {BLACK}")]);
+        assert_eq!(shapes_of(&list(&html, "div { transform: scale(2) }")), [format!("0 0 9 9 {BLACK}")]);
     }
 
     #[test]
@@ -875,5 +1034,395 @@ mod tests {
         let zigzag = format!("<path stroke=red fill=none d='M0 0{}'/>", "l1 2 1-2".repeat(500));
         let count = shapes_of(&list(&format!("<svg>{}</svg>", zigzag.repeat(300)), "")).len();
         assert!((150..=MAX_LINES / 5000).contains(&count), "{count}");
+    }
+
+    // From starfish-rs crates/paint/src/display.rs @ 8866dd1.
+
+    #[test]
+    fn svg_use_instantiates_defs_target_at_offset() {
+        let inside = "<defs><circle id='c' r='10' cx='0' cy='0' fill='red'/></defs><use href='#c' x='20' y='20'/>";
+        assert_eq!(shapes(inside), [format!("10 10 30 30 {RED}")]);
+    }
+
+    #[test]
+    fn svg_symbol_renders_only_via_use() {
+        let symbol = "<symbol id='s'><rect x='0' y='0' width='10' height='10' fill='red'/></symbol>";
+        assert_eq!(shapes(symbol), [""; 0]);
+        assert_eq!(shapes(&format!("{symbol}<use href='#s'/>")), [format!("0 0 10 10 {RED}")]);
+    }
+
+    #[test]
+    fn svg_use_xlink_href_resolves() {
+        let inside = "<defs><circle id='c' r='5' cx='0' cy='0' fill='red'/></defs><use xlink:href='#c' x='10' y='0'/>";
+        assert_eq!(shapes(inside), [format!("5 -5 15 5 {RED}")]);
+    }
+
+    #[test]
+    fn svg_use_cycle_terminates() {
+        // As in Chrome, not even once more.
+        let inside = "<g id='g'><rect x='0' y='0' width='10' height='10' fill='red'/><use href='#g'/></g>";
+        assert_eq!(shapes(inside), [format!("0 0 10 10 {RED}")]);
+    }
+
+    // Not from there. All as measured in Chrome 159.
+
+    /// What shows of each shape: its box within its clip, and the layers.
+    fn seen(cmds: &[PaintCmd]) -> Vec<String> {
+        let one = |c: &PaintCmd| {
+            let text = shapes_of(std::slice::from_ref(c)).pop()?;
+            let PaintCmd::FillPath { clip, .. } = c else { return Some(text) };
+            let parts: Vec<&str> = text.split(' ').collect();
+            let of = |i: usize, low: f32, size: f32| parts[i].parse::<f32>().unwrap().clamp(low, low + size);
+            let (left, right) = (of(0, clip.x, clip.width), of(2, clip.x, clip.width));
+            let (top, bottom) = (of(1, clip.y, clip.height), of(3, clip.y, clip.height));
+            let color = if parts[4] == BLACK { String::new() } else { format!(" {}", parts[4]) };
+            Some(format!("{left} {top} {right} {bottom}{color}"))
+        };
+        cmds.iter().filter_map(one).collect()
+    }
+
+    /// In an `<svg>` of 40 x 40, joined by commas.
+    fn see(inside: &str) -> String {
+        seen(&list(&format!("<svg width=40 height=40>{inside}</svg>"), "")).join(", ")
+    }
+
+    #[test]
+    fn a_copy_inherits_where_it_is_used() {
+        const LIME: &str = "00ff00ff";
+        // The place of the target, what it says itself, the `<use>`, and the color of what it shows.
+        for (place, own, at, want) in [
+            ("fill=lime", "", "fill=red", RED),
+            ("", "fill=lime", "fill=red", LIME),
+            ("fill-opacity=.2", "", "fill=red fill-opacity=.5", "ff000080"),
+            ("color=lime", "fill=currentColor", "color=red", RED),
+            ("", "fill=currentColor color=lime", "color=red", LIME),
+            // Also if it says what it would have there anyway.
+            ("color=lime", "fill=currentColor color=lime", "color=red", LIME),
+            ("", "fill=currentColor color=black", "color=red", BLACK),
+            ("color=lime", "fill=currentColor style='color: inherit'", "color=red", RED),
+            ("color=lime", "fill=currentColor style='color: unset'", "color=red", RED),
+            ("color=lime", "fill=currentColor style='color: currentColor'", "color=red", RED),
+            ("color=lime", "fill=currentColor style='color: var(--x)'", "color=red", RED),
+            ("color=lime", "fill=currentColor style='color: initial'", "color=red", BLACK),
+        ] {
+            let inside = format!("<defs {place}><g {place}><rect id=r width=9 height=9 {own} /></g></defs><use href=#r {at} />");
+            assert_eq!(shapes(&inside), [format!("0 0 9 9 {want}")], "{place} | {own} | {at}");
+        }
+        // From HTML, and not from the `<div>` of the target.
+        let page = "<nav><svg><use href=#s /></svg></nav><div><svg><symbol id=s><rect width=9 height=9 fill=currentColor /></symbol></svg></div>";
+        assert_eq!(seen(&list(page, "nav { color: red } div { color: lime; display: none }")), [format!("0 0 9 9 {RED}")]);
+        // What a group in it says, and strokes.
+        let line = "<defs stroke=lime><g id=g stroke-width=4><line x2=9 y1=5 y2=5 /></g></defs><use href=#g stroke=red stroke-width=8 />";
+        assert_eq!(shapes(line), [format!("0 3 9 7 {RED}")]);
+        let line = line.replace(" stroke-width=4", "");
+        assert_eq!(shapes(&line), [format!("0 1 9 9 {RED}")]);
+    }
+
+    #[test]
+    fn a_copy_shows_by_where_it_is_used() {
+        // The place of the target, what it says itself, the `<use>`, and whether the target and the copy show.
+        for (place, own, at, want) in [
+            ("visibility=hidden", "", "", [false, true]),
+            ("", "visibility=hidden", "", [false, false]),
+            ("", "", "visibility=hidden", [true, false]),
+            ("", "visibility=visible", "visibility=hidden", [true, true]),
+            ("", "style='visibility: inherit'", "visibility=hidden", [true, false]),
+            ("", "style='visibility: initial'", "visibility=hidden", [true, true]),
+            ("display=none", "", "", [false, true]),
+            ("", "display=none", "", [false, false]),
+            ("", "", "display=none", [true, false]),
+            ("opacity=0", "", "", [false, true]),
+            ("", "", "opacity=0", [true, false]),
+            // As in Chrome, `hidden` is of HTML.
+            ("hidden", "hidden", "hidden", [true, true]),
+        ] {
+            let got = see(&format!("<g {place}><rect id=r width=9 height=9 {own} /></g><use href=#r x=20 {at} />"));
+            let both = [(want[0], "0 0 9 9"), (want[1], "20 0 29 9")];
+            let want: Vec<&str> = both.iter().filter(|(shows, _)| *shows).map(|(_, at)| *at).collect();
+            assert_eq!(got, want.join(", "), "{place} | {own} | {at}");
+        }
+        let group = "<defs><g id=g><rect width=9 height=9 /><rect width=9 height=9 opacity=.5 /></g></defs>";
+        assert_eq!(see(&format!("{group}<use href=#g opacity=.5 />")), "layer 0.5, 0 0 9 9, 0 0 9 9 00000080, end");
+        // An empty layer is none.
+        assert_eq!(see("<use href=#no opacity=.5 /><svg opacity=.5 /><g id=e /><use href=#e opacity=.5 />"), "");
+    }
+
+    #[test]
+    fn where_a_copy_is() {
+        for (own, at, want) in [
+            ("", "x=20 y=10", "20 10 29 19"),
+            ("", "x=50% y=10px", "20 10 29 19"),
+            ("", "x=abc y=10", "0 10 9 19"),
+            // First `x`, then the `transform`.
+            ("", "x=10 transform=scale(2)", "20 0 38 18"),
+            ("transform='translate(5 5)'", "x=10 transform=scale(2)", "30 10 40 28"),
+            // Those are only for a window.
+            ("", "width=30 height=0", "0 0 9 9"),
+        ] {
+            let inside = format!("<g transform=scale(9)><defs><rect id=r width=9 height=9 {own} /></defs></g><use href=#r {at} />");
+            assert_eq!(see(&inside), want, "{own} | {at}");
+        }
+        // A percentage is of the window at the use.
+        let inside = "<svg viewBox='0 0 10 10'><use href=#r /></svg><svg width=20 height=20><rect id=r width=50% height=100% /></svg>";
+        assert_eq!(see(inside), "0 0 20 40, 0 0 10 20");
+    }
+
+    #[test]
+    fn what_a_use_is_of() {
+        for (html, want) in [
+            ("<rect id=r width=9 height=9 /><use x=20 href=' #r&#10;'/>", "0 0 9 9, 20 0 29 9"),
+            // `href` wins, whatever is in it.
+            ("<defs><rect id=r width=9 height=9 /></defs><use href=#r xlink:href=#no />", "0 0 9 9"),
+            ("<defs><rect id=r width=9 height=9 /></defs><use href=#no xlink:href=#r />", ""),
+            ("<defs><rect id=r width=9 height=9 /></defs><use href='' xlink:href=#r />", ""),
+            ("<defs><rect id=r width=9 height=9 /></defs><use href=r /><use href=#R /><use href=a.svg#r /><use />", ""),
+            ("<defs><rect id='' width=9 height=9 /></defs><use href=# />", ""),
+            // The first of two ids, of whatever it is.
+            ("<use href=#r /><defs><rect id=r width=9 height=9 /><rect id=r width=5 height=5 /></defs>", "0 0 9 9"),
+            ("<g id=r></g><defs><rect id=r width=9 height=9 /></defs><use href=#r />", ""),
+            ("<defs><foo><clipPath><rect id=r width=9 height=9 /></clipPath></foo></defs><use href=#r />", "0 0 9 9"),
+            ("<defs id=d><rect width=9 height=9 /></defs><mask id=m><rect width=9 height=9 /></mask><use href=#d /><use href=#m />", ""),
+            ("<defs><a id=r><rect width=9 height=9 /><symbol><rect width=9 height=9 /></symbol></a></defs><use href=#r />", "0 0 9 9"),
+            // Its own children do not show, but can be used.
+            ("<use x=20 href=#r><rect id=r width=9 height=9 /></use>", "20 0 29 9"),
+            ("<defs><rect id=r width=9 height=9 /><use id=u href=#r x=5 /></defs><use href=#u x=10 />", "15 0 24 9"),
+        ] {
+            assert_eq!(see(html), want, "{html}");
+        }
+        // In another `<svg>`, also one that has no box, but not in a `<template>`.
+        let rect = "<rect id=r width=9 height=9 />";
+        for (around, want) in [("<svg style='display: none'>", 1), ("<div hidden><svg>", 1), ("<template><svg>", 0)] {
+            let page = |first: &str, last: &str| list(&format!("{first}<svg><use href=#r /></svg>{last}"), "").len();
+            let target = format!("{around}{rect}</svg></div></template>");
+            assert_eq!([page(&target, ""), page("", &target)], [want; 2], "{around}");
+        }
+        assert_eq!(seen(&list(&format!("<template><b id=r></b></template><svg><defs>{rect}</defs><use href=#r /></svg>"), "")).len(), 1);
+    }
+
+    #[test]
+    fn a_use_that_is_in_what_it_shows() {
+        let rect = |x: i32, y: i32| format!("<rect x={x} y={y} width=5 height=5 />");
+        let (one, two) = (rect(0, 0), rect(0, 10));
+        for (html, want) in [
+            (format!("<use id=r href=#r />{one}"), "0 0 5 5"),
+            (format!("<g id=g>{one}<use href=#g x=10 /></g><use href=#g y=20 />"), "0 0 5 5, 0 20 5 25"),
+            (
+                format!("<g id=a>{one}<use href=#b x=10 /></g><g id=b>{two}<use href=#a x=10 /></g>"),
+                "0 0 5 5, 10 10 15 15, 0 10 5 15, 10 0 15 5",
+            ),
+            // The group is in it once as itself.
+            (
+                format!("<symbol id=s>{one}<g id=g>{two}<use href=#s x=10 /></g></symbol><use href=#g />"),
+                "0 10 5 15, 10 0 15 5, 10 10 15 15",
+            ),
+            (format!("<symbol id=s>{one}<g id=g>{two}<use href=#s x=10 /></g></symbol><use href=#s />"), "0 0 5 5, 0 10 5 15"),
+        ] {
+            assert_eq!(see(&html), want, "{html}");
+        }
+        assert_eq!(seen(&list(&format!("<svg id=r>{one}<use href=#r x=10 /></svg>"), "")), ["0 0 5 5"]);
+    }
+
+    #[test]
+    fn the_window_of_a_symbol() {
+        // What the symbol says, what the `<use>` says, and where a rect that fills 99 x 99 shows.
+        for (own, at, want) in [
+            ("", "x=10 y=10", "10 10 40 40"),
+            ("", "x=10 y=10 width=10 height=5", "10 10 20 15"),
+            ("", "width=50% height=25%", "0 0 20 10"),
+            ("", "width=0", ""),
+            ("", "x=20 width=-5", ""),
+            ("", "y=20 height=-5", ""),
+            // Not as the size that it has itself.
+            ("", "width=abc", ""),
+            ("width=abc height=10", "", "0 0 40 10"),
+            ("width=-1 height=10", "", ""),
+            ("width=10 height=20", "", "0 0 10 20"),
+            ("width=10 height=20", "width=30", "0 0 30 20"),
+            ("x=25% width=50%", "x=5", "15 0 35 40"),
+            ("style='width: 10px'", "style='width: 10px'", "0 0 40 40"),
+            ("overflow=visible", "width=10 height=10", "0 0 40 40"),
+            ("style='overflow: visible'", "width=10 height=10", "0 0 40 40"),
+            ("", "width=10 height=10 style='overflow: visible'", "0 0 10 10"),
+            ("transform='translate(10 10)'", "width=10 height=10", "10 10 20 20"),
+            ("fill=red", "fill=lime width=5 height=5", "0 0 5 5 ff0000ff"),
+            ("display=none", "", ""),
+            // On its pixels, also when it is turned or mirrored.
+            ("", "x=5.4 y=5.6 width=10 height=10", "5.4 6 15 16"),
+            ("", "transform='translate(40) rotate(90)' width=10 height=20", "20 0 40 10"),
+            ("", "transform='translate(40) scale(-1 1)' width=10 height=10", "30 0 40 10"),
+        ] {
+            let inside = format!("<symbol id=s {own}><rect width=99 height=99 /></symbol><use href=#s {at} />");
+            assert_eq!(see(&inside), want, "{own} | {at}");
+        }
+        // A stroke, too.
+        let line = "<symbol id=s><line x1=-9 x2=99 y1=5 y2=5 stroke=red stroke-width=4 /></symbol><use href=#s x=10 width=10 height=6 />";
+        assert_eq!(see(line), format!("10 3 20 6 {RED}"));
+        // One by 45 degrees is cut at the box around it.
+        let inside = "<symbol id=s><rect x=-99 y=-99 width=300 height=300 /></symbol><use href=#s transform='translate(20) rotate(45)' width=10 height=10 />";
+        assert_eq!(see(inside), "13 0 27 14");
+    }
+
+    #[test]
+    fn the_view_box_of_a_symbol() {
+        // The rect is 5 x 5.
+        for (own, at, want) in [
+            ("viewBox='0 0 10 10'", "", "0 0 20 20"),
+            ("viewBox='0 0 10 10'", "x=10 width=20 height=20", "10 0 20 10"),
+            ("viewBox='0 0 10 10'", "height=20", "10 0 20 10"),
+            ("viewBox='0 0 10 10' preserveAspectRatio=xMinYMin", "height=20", "0 0 10 10"),
+            ("viewBox='0 0 10 10' preserveAspectRatio=none", "height=20", "0 0 20 10"),
+            ("viewBox='1 1 10 10'", "", "0 0 16 16"),
+            ("viewBox='0 0 0 10'", "", ""),
+            ("viewBox='0 0 10'", "", "0 0 5 5"),
+            ("viewBox='0 0 10 10' transform='translate(5 5)'", "", "5 5 25 25"),
+        ] {
+            let inside = format!("<symbol id=s {own}><rect width=5 height=5 /></symbol><use href=#s {at} />");
+            assert_eq!(see(&inside), want, "{own} | {at}");
+        }
+        // Percentages are of it, and else of the window.
+        let half = |own: &str| see(&format!("<symbol id=s {own}><rect width=50% height=50% /></symbol><use href=#s width=20 height=20 />"));
+        assert_eq!([half("viewBox='0 0 4 4'"), half("")], ["0 0 10 10"; 2]);
+        let nested = "<symbol id=s viewBox='0 0 10 10'><rect width=10 height=10 /></symbol>\
+                      <symbol id=t viewBox='0 0 20 20'><use href=#s width=50% height=50% x=50% /></symbol><use href=#t />";
+        assert_eq!(see(nested), "20 0 40 20");
+        // The usual sprite: neither the size nor the `viewBox` of its own `<svg>` counts.
+        let page = "<svg width=0 height=0 viewBox='0 0 3 3' style='position: absolute'><symbol id=s viewBox='0 0 24 24'><path d='M0 0H12V12H0Z'/></symbol></svg>\
+                    <svg class=i><use href=#s /></svg><svg class=i><use xlink:href=#s /></svg>";
+        let css = ".i { width: 1em; height: 1em; fill: currentColor; color: red }";
+        assert_eq!(seen(&list(page, css)), [format!("0 0 8 8 {RED}"), format!("0 16 8 24 {RED}")]);
+    }
+
+    #[test]
+    fn an_svg_in_an_svg() {
+        for (own, want) in [
+            ("", "0 0 40 40"),
+            ("x=50% y=25%", "20 10 40 40"),
+            ("x=10 y=10 width=10 height=5", "10 10 20 15"),
+            ("width='calc(50% - 10px)' height=10", "0 0 10 10"),
+            ("width=abc height=10", "0 0 40 10"),
+            ("width='' height='10 px'", "0 0 40 40"),
+            ("width=-5", ""),
+            // Not from a sheet.
+            ("width=30 height=30 style='width: 10px; max-width: 9px'", "0 0 30 30"),
+            ("style='overflow: visible' width=5 height=5", "0 0 40 40"),
+            ("transform='translate(10 10)' width=10 height=10", "10 10 20 20"),
+            // Around the corner of what is around it.
+            ("x=10 y=10 style='transform: scale(2)' width=5 height=5", "20 20 30 30"),
+            ("opacity=.5 width=5 height=5", "layer 0.5, 0 0 5 5, end"),
+            ("viewBox='0 0 0 9'", ""),
+            ("style='display: none'", ""),
+            ("hidden style='padding: 5px; border: 2px solid; background: red; margin: 9px' width=5 height=5", "0 0 5 5"),
+        ] {
+            assert_eq!(see(&format!("<svg {own}><rect width=99 height=99 /></svg>")), want, "{own}");
+        }
+        // Cut by all around it, but one that is `visible` does not cut.
+        let inner = |more: &str| {
+            see(&format!("<svg x=10 y=10 width=20 height=20><svg x=10 y=-5 width=20 height=20 {more}><rect width=99 height=99 /></svg></svg>"))
+        };
+        assert_eq!([inner(""), inner("style='overflow: visible'")], ["20 10 30 25", "20 10 30 30"]);
+        assert_eq!(see("<svg x=20 width=20 height=20 viewBox='0 0 10 10'><rect width=50% height=5 /></svg>"), "20 0 30 10");
+        // The next one has its own again.
+        assert_eq!(see("<svg width=5 height=5 viewBox='0 0 9 9'></svg><rect width=50% height=50% />"), "0 0 20 20");
+    }
+
+    #[test]
+    fn the_use_of_an_svg() {
+        for (own, at, want) in [
+            ("width=10 height=10", "x=10", "10 0 20 10"),
+            ("x=10 width=10 height=10", "x=10", "20 0 30 10"),
+            ("width=10 height=10", "width=75%", "0 0 30 10"),
+            ("width=10 height=10", "width=abc", ""),
+            ("width=10 height=10", "style='width: 30px'", "0 0 10 10"),
+            ("", "width=20 height=20", "0 0 20 20"),
+        ] {
+            let inside = format!("<defs><svg id=s {own}><rect width=99 height=99 /></svg></defs><use href=#s {at} />");
+            assert_eq!(see(&inside), want, "{own} | {at}");
+            // The same for one of the page, whose size of a sheet does not count.
+            let page = format!("<svg width=40 height=40><use href=#s {at} /></svg><div><svg id=s {own}><rect width=99 height=99 /></svg></div>");
+            assert_eq!(seen(&list(&page, "div { display: none } #s { width: 3px }")).join(", "), want, "{own} | {at}");
+        }
+    }
+
+    #[test]
+    fn a_transform_of_the_svg() {
+        // It turns around the middle of the border box, here at 10,10, and with its clip.
+        let of = |css: &str, more: &str| {
+            let html = format!("<svg width=20 height=10 {more}><rect width=99 height=5 /></svg>");
+            seen(&list(&html, &format!("svg {{ margin: 10px; {css} }}"))).join(", ")
+        };
+        for (css, more, want) in [
+            ("", "", "10 10 30 15"),
+            ("transform: rotate(90deg)", "", "20 5 25 25"),
+            ("transform: rotate(180deg)", "", "10 15 30 20"),
+            ("transform: scale(2)", "", "0 5 40 15"),
+            ("transform: translate(10px, 5px)", "", "20 15 40 20"),
+            ("transform: scale(0)", "", ""),
+            ("", "transform=scale(2)", "0 5 40 15"),
+            ("transform: none", "transform=scale(2)", "10 10 30 15"),
+            ("overflow: visible; transform: rotate(180deg)", "", "-69 15 30 20"),
+            ("transform: scale(2)", "viewBox='0 0 40 20'", "0 5 40 10"),
+            // The picture is not in the middle.
+            ("padding-left: 20px; transform: rotate(180deg)", "", "10 15 30 20"),
+            // The box is on whole pixels before that.
+            ("margin: 10.3px; transform: rotate(180deg)", "", "10 15 30 20"),
+        ] {
+            assert_eq!(of(css, more), want, "{css} | {more}");
+        }
+        // Not its background, nor where anything is.
+        let cmds = list("<svg width=20 height=10 /><svg width=5 height=5><rect width=5 height=5 /></svg>", "svg { background: red; transform: translate(9px) }");
+        let boxes: Vec<Rect> = cmds.iter().filter_map(|c| if let PaintCmd::FillRect { rect, .. } = c { Some(*rect) } else { None }).collect();
+        assert_eq!(boxes, [Rect { x: 0.0, y: 0.0, width: 20.0, height: 10.0 }, Rect { x: 0.0, y: 10.0, width: 5.0, height: 5.0 }]);
+        assert_eq!(seen(&cmds), ["9 10 14 15"]);
+        // A copy does not have it.
+        let page = "<svg style='transform: scale(3)'><rect id=r width=9 height=9 /></svg><svg width=9 height=9><use href=#r /></svg>";
+        assert_eq!(seen(&list(page, ""))[1], "0 150 9 159");
+    }
+
+    /// `n` levels, each of which shows the next one twice.
+    fn doubled(n: usize, inside: &str) -> String {
+        let level = |i: usize| format!("<g id=a{i} opacity=.9><use href=#a{} /><use href=#a{} /></g>", i + 1, i + 1);
+        let levels: String = (0..n).map(level).collect();
+        format!("<svg width=9 height=9><defs>{levels}<g id=a{n}>{inside}</g></defs><use href=#a0 /></svg><svg><rect width=5 height=5 /></svg>")
+    }
+
+    #[test]
+    fn what_is_shown_again_counts_again() {
+        let rect = "<rect width=9 height=9 />";
+        let count = |cmds: &[PaintCmd]| shapes_of(cmds).iter().filter(|s| s.starts_with("0 ")).count();
+        assert_eq!(count(&list(&doubled(6, rect), "")), 65);
+        // Each layer has its end, also when there is nothing left, and nothing follows then.
+        let cmds = list(&doubled(40, rect), "");
+        let (open, close) = (cmds.iter().filter(|c| matches!(c, PaintCmd::PushLayer { .. })).count(), cmds.iter().filter(|c| **c == PaintCmd::PopLayer).count());
+        assert!(open == close && open > 40 && cmds.last() == Some(&PaintCmd::PopLayer), "{open} {close}");
+        assert!((10_000..MAX_BYTES / ELEMENT_BYTES).contains(&count(&cmds)), "{}", count(&cmds));
+        // A `d` is read each time, and so are the nodes that do not show, and all attributes that are looked through.
+        let path = format!("<path d='M0 0H9V9Z{}'/>", " ".repeat(1024 * 1024 - 11));
+        assert_eq!(count(&list(&doubled(5, &path), "")), 15);
+        let href = format!("<use href='#r{}'/>", " ".repeat(1024 * 1024 - 2));
+        assert_eq!(count(&list(&format!("<svg><defs><rect id=r width=9 height=9 /></defs></svg>{}", doubled(5, &href)), "")), 15);
+        let view = format!("<svg viewBox='0 0 9 9{}'>{rect}</svg>", " ".repeat(1024 * 1024 - 7));
+        assert_eq!(count(&list(&doubled(5, &view), "")), 15);
+        let hidden = "<g display=none></g>x".repeat(50_000);
+        let shown = count(&list(&doubled(10, &format!("{rect}{hidden}")), ""));
+        assert!((100..170).contains(&shown), "{shown}");
+        let names: String = (0..100_000).map(|i| format!(" a{i}")).collect();
+        let shown = count(&list(&doubled(10, &format!("<rect width=9 height=9 {names} />")), ""));
+        assert!((100..170).contains(&shown), "{shown}");
+    }
+
+    #[test]
+    fn copies_are_only_so_deep() {
+        // A chain of `<use>`: each is an element, and what it shows is the next one.
+        let chain = |n: usize| {
+            let uses: String = (0..n).map(|i| format!("<use id=u{i} href=#u{} opacity=.99 />", i + 1)).collect();
+            shapes(&format!("<defs>{uses}<rect id=u{n} width=9 height=9 /></defs><use href=#u0 />")).len()
+        };
+        // With the `<svg>` and the first one there is room for 510, each with the start and the end of its layer.
+        assert_eq!([chain(510), chain(511), chain(3000)], [1021, 0, 0]);
+        // The same with windows, the largest step there is.
+        let windows: String = (0..400).map(|i| format!("<symbol id=s{i} opacity=.99><use href=#s{} stroke=red /></symbol>", i + 1)).collect();
+        assert_eq!(shapes(&format!("{windows}<use href=#s0 />")), [""; 0]);
+        let nested = |n: usize| format!("{}<rect width=9 height=9 />", "<svg opacity=.99>".repeat(n));
+        assert_eq!(shapes(&nested(500)).len(), 1001);
     }
 }

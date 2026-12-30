@@ -467,7 +467,7 @@ mod tests {
         }
     }
 
-    fn all_lines() -> Budget {
+    fn all_lines() -> Budget<'static> {
         Budget::new()
     }
 

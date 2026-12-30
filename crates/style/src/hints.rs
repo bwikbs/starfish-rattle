@@ -42,14 +42,16 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
             "stroke-linecap",
             "stroke-linejoin",
             "stroke-miterlimit",
+            "transform",
         ],
         // shortcut: outside of an `<svg>` they count too, and those of the `<a>` in one do not: more to look up for
         // each link; tell what is in one when a page needs it.
-        "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => &[
+        "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "use" | "symbol" => &[
             "color",
             "display",
             "visibility",
             "opacity",
+            "overflow",
             "fill",
             "fill-opacity",
             "fill-rule",
@@ -103,7 +105,7 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
                 important: false,
             }),
             // The same words as in a sheet, so what else is in `value` makes it invalid.
-            "display" | "visibility" | "opacity" => hints.extend(svg_property(name, value)),
+            "display" | "visibility" | "opacity" | "overflow" => hints.extend(svg_property(name, value)),
             name if INHERITED.contains(&name) => hints.extend(svg_property(name, value)),
             "color" if subject.tag != "font" => hints.extend(svg_property(name, value)),
             "transform" => hints.extend(transform_attribute(value).and_then(|m| {

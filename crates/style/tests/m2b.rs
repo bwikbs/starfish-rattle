@@ -641,7 +641,8 @@ fn every_property_takes_the_wide_keywords() {
         };
         let child = |parent: &str, own: &str| {
             let css = format!("div {{ {base} {parent} }} span {{ {base} {own} }}");
-            of("<div><span>x</span></div>", &css, "span")
+            // What is inherited is not its own, whatever it is.
+            ComputedStyle { own_color: false, own_visible: false, ..of("<div><span>x</span></div>", &css, "span") }
         };
         let set = format!("{name}: {value};");
         let without = child("", "");
