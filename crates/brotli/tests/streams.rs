@@ -116,25 +116,27 @@ impl Writer {
 fn the_tables_of_a_stream_have_a_limit() {
     // Both have 4 entries in the map of the distances and one in each of the other codes.
     let (large, small) = (64 * 256 + 4 + 2 + 3, 64 + 4 + 3);
-    let limit = 1 << 25;
-    let left = limit % large;
-    // Those of two entries for a literal fill up what those of one leave.
-    let more = left % small;
-    for (more, fits) in [(more, true), (more + 1, false)] {
-        let mut w = Writer { bytes: Vec::new(), bits: 0 };
-        w.put(0, 1);
-        for _ in 0..limit / large {
-            w.block(256, 1);
+    // What it may give, and the entries that it may make for that.
+    for (gives, limit) in [(1000, (1 << 17) + 3 * 1000), (100_000, (1 << 17) + 3 * 100_000), (usize::MAX, 1 << 25)] {
+        let left = limit % large;
+        // Those of two entries for a literal fill up what those of one leave.
+        let more = left % small;
+        for (more, fits) in [(more, true), (more + 1, false)] {
+            let mut w = Writer { bytes: Vec::new(), bits: 0 };
+            w.put(0, 1);
+            for _ in 0..limit / large {
+                w.block(256, 1);
+            }
+            for i in 0..left / small {
+                w.block(1, if i < more { 2 } else { 1 });
+            }
+            w.put(3, 2);
+            let mut want = vec![0; limit / large + left / small];
+            for i in 0..more {
+                want[limit / large + i] = 1;
+            }
+            assert_eq!(decode(&w.bytes, gives), fits.then_some(want), "{gives}");
         }
-        for i in 0..left / small {
-            w.block(1, if i < more { 2 } else { 1 });
-        }
-        w.put(3, 2);
-        let mut want = vec![0; limit / large + left / small];
-        for i in 0..more {
-            want[limit / large + i] = 1;
-        }
-        assert_eq!(decode(&w.bytes, 1 << 20), fits.then_some(want));
     }
 }
 
@@ -166,11 +168,11 @@ fn a_code_counts_the_symbols_it_goes_through() {
         if i + 1 == fits {
             let mut whole = Writer { bytes: w.bytes.clone(), bits: w.bits };
             whole.put(3, 2);
-            assert_eq!(decode(&whole.bytes, 1 << 20), Some(vec![0; fits]));
+            assert_eq!(decode(&whole.bytes, 1 << 24), Some(vec![0; fits]));
         }
     }
     w.put(3, 2);
-    assert_eq!(decode(&w.bytes, 1 << 20), None);
+    assert_eq!(decode(&w.bytes, 1 << 24), None);
 }
 
 #[test]

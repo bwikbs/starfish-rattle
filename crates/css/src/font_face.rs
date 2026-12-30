@@ -111,8 +111,11 @@ fn source(part: &[Spanned]) -> Option<String> {
         let [Spanned { tok: Token::Str(name) | Token::Ident(name), .. }] = trim_whitespace(&rest[1..len - usize::from(is_closed)]) else {
             return None;
         };
-        // What the file is tells its bytes. `woff2` is not read yet.
-        let known = ["truetype", "opentype", "collection", "woff", "truetype-variations", "opentype-variations", "woff-variations"];
+        // What the file is tells its bytes.
+        let known = [
+            "truetype", "opentype", "collection", "woff", "woff2", "truetype-variations", "opentype-variations", "woff-variations",
+            "woff2-variations",
+        ];
         if !known.iter().any(|k| k.eq_ignore_ascii_case(name)) {
             return None;
         }
@@ -155,10 +158,9 @@ mod tests {
         assert_eq!(with("src: url('a.woff') format(\"woff\")").sources, ["a.woff"]);
     }
 
-    /// `woff2` was kept there, for the loader to skip.
     #[test]
     fn font_face_multiple_src_entries() {
-        assert_eq!(with("src: local('Foo'), url(x.woff2) format('woff2'), url(\"x.ttf\") format(\"truetype\")").sources, ["x.ttf"]);
+        assert_eq!(with("src: local('Foo'), url(x.woff2) format('woff2'), url(\"x.ttf\") format(\"truetype\")").sources, ["x.woff2", "x.ttf"]);
     }
 
     #[test]
@@ -252,7 +254,7 @@ mod tests {
     fn sources_that_can_be_read() {
         for css in [
             "url(a) format(truetype)", "url(a) format('TrueType')", "url(a) format('opentype')", "url(a) tech(variations)",
-            "url(a) format('truetype') tech(features-opentype)", "url(a) format('truetype-variations')", "url(a),", "'b', url(a)",
+            "url(a) format('truetype') tech(features-opentype)", "url(a) format('truetype-variations')", "url(a) format(WOFF2)", "url(a) format('woff2-variations')", "url(a),", "'b', url(a)",
             "local(b), url( 'a' )", "url(b) format('nope'), url(a)", "url(b) format('woff', 'truetype'), url(a)", "url(b) format(), url(a)",
             "url(b) x, url(a)", "url(b) format(''), url(a)", "url(a); src: foo", "url(a); src: url(b) format('nope')", "url(b); src: url(a)",
             "url(a); src: url(b) !important", "url(b) format('truetype') format('truetype'), url(a)", "url(b) tech(x) tech(x), url(a)",
