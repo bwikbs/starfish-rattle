@@ -348,7 +348,7 @@ impl FontDb {
     pub fn glyph_box(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
         if let FaceId::Page(rule) = face {
             // The outline of such a glyph can take long to read, and the text can have it a million times.
-            let [left, bottom, right, top] = self.page.glyph_box(rule, glyph_id)?;
+            let [left, bottom, right, top] = self.page.extent(rule, glyph_id)?.area;
             let lean = if italic && !self.page.is_italic(rule) { 0.25 } else { 0.0 };
             let scale = sane_size(size) / self.face(face).units_per_em() as f32;
             return Some([left + bottom * lean, bottom, right + top * lean, top].map(|v| v * scale));
@@ -400,6 +400,16 @@ impl FontDb {
     }
 
     pub fn rasterize_indexed_glyph(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> GlyphBitmap {
+        self.rasterize_and_count(face, italic, glyph_id, size).0
+    }
+
+    /// Also what that took: how many points were read, which only a face of the page knows, how many lines were made of
+    /// them, and how many pixels these cross.
+    pub fn rasterize_and_count(&self, face: FaceId, italic: bool, glyph_id: u16, size: f32) -> (GlyphBitmap, [usize; 3]) {
+        let points = match face {
+            FaceId::Page(rule) => self.page.extent(rule, glyph_id).map_or(0, |e| e.points as usize),
+            _ => 0,
+        };
         let segments = self.glyph_outline(face, italic, glyph_id, size).map(|(segments, _)| segments);
         let face = self.face(face);
         let mut outline = Outline::new(face.units_per_em());
@@ -411,7 +421,9 @@ impl FontDb {
                 PathSeg::Close => outline.close(),
             }
         }
-        starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0))
+        let (lines, crossed) = outline.work(sane_size(size));
+        let mask = starfish_glyph::rasterize(outline, sane_size(size), face.glyph_hor_advance(glyph_id).unwrap_or(0));
+        (mask, [points, lines, crossed])
     }
 }
 

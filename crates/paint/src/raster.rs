@@ -40,9 +40,12 @@ const PATH_STEP_COST: usize = 12;
 /// The most time in ns for the letters of the page's own faces: 4 seconds. Those after it are left out. A page of
 /// 800 x 20,000 px that is full of text of 16 px takes some 2% of it.
 const LETTERS: usize = 4_000_000_000;
-/// The time for each segment of an outline of the odd fonts that take longest, and for each pixel that is made of it.
-const SEGMENT_COST: usize = 400;
-const MASK_COST: usize = 5;
+/// The time for each point of an outline, each line that is made of it, each pixel that these cross, and each of the mask.
+/// In real fonts, from 16 to 3000 px, they come to 0.7 to 2.4 times the time that it takes.
+const POINT_COST: usize = 30;
+const LINE_COST: usize = 90;
+const CROSS_COST: usize = 10;
+const MASK_COST: usize = 4;
 /// That of a letter whose mask is there, and of each pixel of it.
 const LETTER_COST: usize = 100;
 const INK_COST: usize = 3;
@@ -191,9 +194,10 @@ impl Letters {
             }
             let mut mask = None;
             if pixels <= MAX_LETTER && self.left > 0 {
-                let segments = fonts.glyph_outline(face, font.italic, glyph, font.size).map_or(0, |(outline, _)| outline.len());
-                self.left = self.left.saturating_sub(segments * SEGMENT_COST + pixels * MASK_COST);
-                mask = Some(fonts.rasterize_indexed_glyph(face, font.italic, glyph, font.size));
+                let (made, [points, lines, crossed]) = fonts.rasterize_and_count(face, font.italic, glyph, font.size);
+                let time = points * POINT_COST + lines * LINE_COST + crossed * CROSS_COST + pixels * MASK_COST;
+                self.left = self.left.saturating_sub(time);
+                mask = Some(made);
                 self.bytes += pixels;
             }
             self.masks.insert(key, mask);
@@ -821,7 +825,9 @@ mod tests {
         let (fonts, font) = with_page_face();
         let glyph = fonts.shape("x", &font)[0].glyph_id;
         // As if it were a box of 8 x 8 px, with 2 more each way.
-        let (made, drawn) = (6 * SEGMENT_COST + 100 * MASK_COST, LETTER_COST + 100 * INK_COST);
+        // The outline has four points, and two lines that are not level, of 14 px.
+        let made = 4 * POINT_COST + 2 * LINE_COST + 28 * CROSS_COST + 100 * MASK_COST;
+        let drawn = LETTER_COST + 100 * INK_COST;
         let draws = |left: usize| {
             let mut letters = letters_within(left);
             let is_drawn = [(); 3].map(|_| letters.get(0, &font, glyph, [0.0, 0.0, 8.0, 8.0], &fonts).is_some());

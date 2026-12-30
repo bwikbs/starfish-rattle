@@ -1,5 +1,5 @@
 use crate::PathSeg::{self, Close, LineTo, MoveTo, QuadTo};
-use crate::{Face, FaceError};
+use crate::{Extent, Face, FaceError};
 
 const ON: u8 = 1;
 const OFF: u8 = 0;
@@ -411,10 +411,10 @@ fn check_limits_the_length_and_the_box() {
     assert!(!is_sound(&[comb(1)]));
     let area = |width, height| {
         let box_ = [(ON, 0, 0), (ON, width, 0), (ON, width, height), (ON, 0, height)];
-        face(&[triangle(), simple(&[&box_]), vec![]]).check(&mut 100).map(|boxes| boxes[1..].to_vec())
+        face(&[triangle(), simple(&[&box_]), vec![]]).check(&mut 100).map(|all| all[1..].iter().map(|e| (e.area, e.points)).collect::<Vec<_>>())
     };
     // A quarter of the height is what a slanted one is wider.
-    assert_eq!(area(15000, 4000), Some(vec![[0.0, 0.0, 15000.0, 4000.0], [0.0; 4]]));
+    assert_eq!(area(15000, 4000), Some(vec![([0.0, 0.0, 15000.0, 4000.0], 4), ([0.0; 4], 0)]));
     assert_eq!(area(15001, 4000), None);
     assert!(area(0, 16000).is_some());
     assert_eq!(area(0, 16001), None);
@@ -443,7 +443,10 @@ fn check_counts_what_it_reads_for_all_faces() {
     assert_eq!(after(&[triangle(), cut], 100), (true, 45));
     // 32 times into itself, with one component each.
     assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (true, 68));
-    assert_eq!(face(&[vec![]]).check(&mut 0), Some(vec![[0.0; 4]]));
+    assert_eq!(face(&[vec![]]).check(&mut 0), Some(vec![Extent { area: [0.0; 4], points: 0 }]));
+    // Components without an outline of their own.
+    let parts = composite(&[&[0x0003, 0, 0, 0], &[0x0003, 0, 0, 0], &[0x0003, 1, 0, 0]]);
+    assert_eq!(face(&[vec![], triangle(), parts]).check(&mut 100).map(|all| all[2].points), Some(6));
 }
 
 #[test]

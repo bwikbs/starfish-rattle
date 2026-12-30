@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use starfish_css::FontFace;
-use starfish_ttf::Face;
+use starfish_ttf::{Extent, Face};
 
 use crate::FontSpec;
 
@@ -13,7 +13,7 @@ pub const MAX_PAGE_FACES: usize = 255;
 pub(crate) const MAX_PAGE_FAMILIES: usize = 8;
 
 /// The file of an `@font-face`. With the font is what `Face::check` says of it.
-pub enum PageFace { Waiting, Ready(Face, Vec<[f32; 4]>), Failed }
+pub enum PageFace { Waiting, Ready(Face, Vec<Extent>), Failed }
 
 /// The rules of the page for the same family, weights and style. Of two, the later one is asked first.
 struct Group {
@@ -88,10 +88,10 @@ impl PageFaces {
         }
     }
 
-    /// In font units. `None` for one without an outline.
-    pub fn glyph_box(&self, rule: u8, glyph: u16) -> Option<[f32; 4]> {
-        let Some(PageFace::Ready(_, boxes)) = self.files.get(rule as usize) else { return None };
-        boxes.get(glyph as usize).copied().filter(|b| b[0] < b[2] || b[1] < b[3])
+    /// `None` for a glyph without an outline.
+    pub fn extent(&self, rule: u8, glyph: u16) -> Option<&Extent> {
+        let Some(PageFace::Ready(_, extents)) = self.files.get(rule as usize) else { return None };
+        extents.get(glyph as usize).filter(|e| e.area[0] < e.area[2] || e.area[1] < e.area[3])
     }
 
     pub fn is_long(&self, rule: u8) -> bool {
