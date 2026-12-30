@@ -12,7 +12,7 @@ use super::used_line_height;
 use crate::Cx;
 use crate::absolute::relative_offset;
 use crate::block::Laid;
-use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, clips, control_of, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, clips, control_of, holds_items, style_of};
 use crate::measure::{FontQuery, LineMetrics, TextMeasurer};
 use crate::sizes::{cut, nearest, resolve_or_zero};
 
@@ -628,16 +628,16 @@ impl Inlines {
 }
 
 /// The baseline of an atomic box from the top of its margin box: that of its last line (CSS 2.1
-/// §10.8.1), in a flex container the first one, and else the bottom.
+/// §10.8.1), in a flex container or a grid the first one, and else the bottom.
 pub(super) fn atom_baseline(tree: &BoxTree, id: BoxId, laid: Laid, styled: &StyledTree) -> f32 {
-    let baseline = if is_flex(tree, id, styled) {
+    let baseline = if holds_items(tree, id, styled) {
         laid.first
     } else {
         laid.last
     };
     let d = tree.get(id).dimensions;
     // What it cuts does not count (CSS 2.1 §10.8.1).
-    let cuts = !is_flex(tree, id, styled) && clips(tree, id, styled);
+    let cuts = !holds_items(tree, id, styled) && clips(tree, id, styled);
     let baseline = match baseline {
         // That of a button only counts no lower than its edge (as in Chrome).
         Some(b) if cuts && control_of(tree, id, styled) == Control::Button => {

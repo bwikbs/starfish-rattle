@@ -7,12 +7,13 @@ use starfish_style::{BoxSizing, Clear, ComputedStyle, Control, Float, Length, St
 use crate::Cx;
 use crate::absolute::move_relative;
 use crate::boxtree::{
-    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, fills_height, is_flex,
-    is_quirky_container, own_context, style_of, translate,
+    BoxId, BoxKind, BoxTree, Level, TablePart, clips, control_of, fills_height, holds_items,
+    is_flex, is_grid, is_quirky_container, own_context, style_of, translate,
 };
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::layout_flex;
 use crate::float::{Adjoining, FITS, FloatContext, place_out_of_flow};
+use crate::grid::layout_grid;
 use crate::inline::{layout_inline, marker_extent};
 use crate::intrinsic::content_widths;
 use crate::margins::{Strut, leading};
@@ -26,8 +27,8 @@ use crate::table::layout_table;
 pub(crate) enum Pass {
     #[default]
     Place,
-    /// Only sizes and baselines. Makes no box, changes no `children`, and flex containers do not
-    /// place their items. It writes `dimensions`, but only their sizes mean something, and only
+    /// Only sizes and baselines. Makes no box, changes no `children`, and flex containers and grids do
+    /// not place their items. It writes `dimensions`, but only their sizes mean something, and only
     /// until the next `Measure` or `Place` writes them anew.
     Measure,
     /// As `Measure`, but without the `height`, `min-height` and `max-height` of this box. Its
@@ -50,7 +51,7 @@ impl Pass {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Given {
     pub pass: Pass,
-    /// The content width in place of `width` (shrink-to-fit, flex), within its limits. Who gives it
+    /// The content width in place of `width` (shrink-to-fit, flex, grid), within its limits. Who gives it
     /// decides where the box is, so the horizontal margins are those specified, `auto` as 0.
     pub width: Option<f32>,
     /// The content height in place of `height`. Percentages inside see it as a known height.
@@ -111,7 +112,7 @@ pub(crate) struct Laid {
     pub last: Option<f32>,
 }
 
-/// The content of a run of lines or a flex container. Baselines are from the top of the content
+/// The content of a run of lines, a flex container or a grid. Baselines are from the top of the content
 /// box.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Content {
@@ -155,12 +156,9 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         layout_table(tree, id, (limits, given.height.is_some()), pass, cx)
     } else if is_flex(tree, id, cx.styled) {
         layout_flex(tree, id, limits, pass, cx)
-    } else if tree
-        .get(id)
-        .children
-        .iter()
-        .any(|c| tree.get(*c).is_inline_level())
-    {
+    } else if is_grid(tree, id, cx.styled) {
+        layout_grid(tree, id, limits, pass, cx)
+    } else if has_lines(tree, id) {
         layout_inline(tree, id, cb_height, pass, floats, cx)
     } else {
         let (content, open) = layout_blocks(tree, id, given.meet, cb_height, pass, floats, cx);
@@ -192,6 +190,13 @@ pub(crate) fn layout_block<M: TextMeasurer>(
         first: from_border(content.first),
         last: from_border(content.last),
     }
+}
+
+/// Not part of `layout_block`, whose stack frame counts once for each level of nesting.
+#[inline(never)]
+fn has_lines(tree: &BoxTree, id: BoxId) -> bool {
+    let children = &tree.get(id).children;
+    children.iter().any(|c| tree.get(*c).is_inline_level())
 }
 
 /// If the box `fills_height`, make it as high as what is around it, less the margins that meet at its top
@@ -258,7 +263,7 @@ fn center_control<M: TextMeasurer>(
     cx: &Cx<M>,
 ) {
     let control = control_of(tree, id, cx.styled);
-    if !matches!(control, Control::Button | Control::Field) || is_flex(tree, id, cx.styled) {
+    if !matches!(control, Control::Button | Control::Field) || holds_items(tree, id, cx.styled) {
         return;
     }
     let d = tree.get(id).dimensions;
@@ -429,7 +434,7 @@ fn style_size<M: TextMeasurer>(
             .map(|h| h - d.margin.top - d.margin.bottom - pb_v);
         inside = fill.map(|h| heights.clamp(h));
         // Not along the main axis, as in Chrome: there it is only as high as its content for its items.
-        if is_flex(tree, id, cx.styled) && style.flex_direction.is_row() {
+        if is_grid(tree, id, cx.styled) || is_flex(tree, id, cx.styled) && style.flex_direction.is_row() {
             heights.min = inside.unwrap_or(heights.min);
         }
     } else if inside.is_none() && tree.memo[id.index()].passes_height {
@@ -611,7 +616,7 @@ fn layout_blocks<M: TextMeasurer>(
         content.first = content.first.or(laid.first.map(|b| at + b));
         // Form controls but a <textarea> or a list keep theirs, as does the box of the text in a field.
         let keeps = tree.get(child).part.is_some()
-            || is_flex(tree, child, cx.styled)
+            || holds_items(tree, child, cx.styled)
             || !matches!(
                 control_of(tree, child, cx.styled),
                 Control::None | Control::Area
@@ -811,8 +816,8 @@ pub(crate) struct Measured {
 }
 
 /// All that decides the result. `cb_width` and `cb_height` are the content size of the containing
-/// block, the flex container or the table: percentages of padding are of the width. `MeasureContent` does not
-/// look at the height, so its `cb_height` is `None`.
+/// block, the flex container, the area in a grid or the table: percentages of padding are of the width.
+/// `MeasureContent` does not look at the height, so its `cb_height` is `None`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MeasureKey {
     pub pass: Pass,
@@ -823,7 +828,7 @@ pub(crate) struct MeasureKey {
 
 /// Lay out the box `id` at the content width `key.width` for its `Measured` alone, or take what
 /// `Memo::measured` has for the same `key`. `key.pass` is `Measure` (with its own height and
-/// limits) or `MeasureContent` (without). Only flex and tables call it, before they place the box.
+/// limits) or `MeasureContent` (without). Only flex, grid and tables call it, before they place the box.
 pub(crate) fn measure<M: TextMeasurer>(
     tree: &mut BoxTree,
     id: BoxId,

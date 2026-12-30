@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 pub use starfish_css::Rgba;
 
+use crate::grid::GridStyle;
 use crate::properties::MEDIUM_FONT;
 use crate::svg::SvgStyle;
 use crate::vars::CustomProps;
@@ -36,6 +37,8 @@ pub enum Display {
     InlineBlock,
     Flex,
     InlineFlex,
+    Grid,
+    InlineGrid,
     None,
     Table,
     InlineTable,
@@ -47,6 +50,13 @@ pub enum Display {
     TableCell,
     TableColumnGroup,
     TableColumn,
+}
+
+impl Display {
+    /// Whether the children are the items of a flex container or a grid.
+    pub fn holds_items(self) -> bool {
+        matches!(self, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +398,8 @@ pub struct ComputedStyle {
     pub flex_shrink: f32,
     pub flex_basis: Length,
     pub order: i32,
+    /// `None` has the initial values.
+    pub grid: Option<Rc<GridStyle>>,
     pub row_gap: Length,
     pub column_gap: Length,
 
@@ -537,6 +549,7 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             order: 0,
+            grid: None,
             row_gap: Length::Px(0.0),
             column_gap: Length::Px(0.0),
             margin_top: Length::Px(0.0),
@@ -666,6 +679,7 @@ mod tests {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             order: 0,
+            grid: None,
             row_gap: zero,
             column_gap: zero,
             margin_top: zero,

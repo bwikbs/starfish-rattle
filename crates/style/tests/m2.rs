@@ -318,10 +318,10 @@ fn check<T: PartialEq + Debug>(
 
 #[test]
 fn keyword_values() {
-    check("display", "none", |s| s.display, &[("FLEX", Display::Flex), ("inline-flex", Display::InlineFlex)], &[
+    check("display", "none", |s| s.display, &[("FLEX", Display::Flex), ("inline-flex", Display::InlineFlex), ("Grid", Display::Grid), ("inline-grid", Display::InlineGrid)], &[
         "flex flex", "flex, flex", "bogus",
         // Not supported.
-        "grid", "flow-root", "block flex", "-webkit-flex",
+        "flow-root", "inline grid", "block flex", "-webkit-flex",
     ]);
     check("box-sizing", "border-box", |s| s.box_sizing, &[("content-box", BoxSizing::ContentBox)], &["padding-box"]);
     check("box-sizing", "content-box", |s| s.box_sizing, &[("BORDER-BOX", BoxSizing::BorderBox)], &[
@@ -656,6 +656,7 @@ fn decorations_stop_at_floats_positioned_boxes_and_atomic_inlines() {
         ("position: fixed", false),
         ("display: inline-block", false),
         ("display: inline-flex", false),
+        ("display: inline-grid", false),
         ("position: relative", true),
         ("display: block", true),
         ("display: flex", true),
@@ -670,10 +671,11 @@ fn decorations_stop_at_floats_positioned_boxes_and_atomic_inlines() {
 /// A flex item is a block, whatever its `display`.
 #[test]
 fn decorations_go_into_flex_items() {
-    for parent in ["flex", "inline-flex"] {
+    for parent in ["flex", "inline-flex", "grid", "inline-grid"] {
         for (css, goes_on) in [
             ("display: inline-block", true),
             ("display: inline-flex", true),
+            ("display: inline-grid", true),
             ("display: inline", true),
             ("float: left", false),
             ("position: absolute", false),
@@ -701,4 +703,139 @@ fn deep_decorations_are_limited() {
 #[test]
 fn a_style_is_small() {
     assert!(size_of::<ComputedStyle>() <= 520, "{}", size_of::<ComputedStyle>());
+}
+
+// --- grid (docs/PLAN-M6.md, 1.2). What is valid is what Chrome 159 says, but for what is named as not supported ---
+
+fn px(v: f32) -> Breadth {
+    Breadth::Length(Length::Px(v))
+}
+
+fn both(b: Breadth) -> TrackSize {
+    TrackSize { min: b, max: b }
+}
+
+fn fr(v: f32) -> TrackSize {
+    TrackSize { min: Breadth::Auto, max: Breadth::Fr(v) }
+}
+
+fn grid(s: &ComputedStyle) -> GridStyle {
+    s.grid.as_deref().cloned().unwrap_or_default()
+}
+
+/// `track_lists`, `grid_template_columns_*` and `grid_template_rows_none` of starfish-rs.
+#[test]
+fn track_lists() {
+    use Breadth::{Auto, Fr, MaxContent, MinContent};
+    let percent = |v: f32| Breadth::Length(Length::Percent(v));
+    let minmax = |min: Breadth, max: Breadth| TrackSize { min, max };
+    for property in ["grid-template-columns", "grid-template-rows"] {
+        let read = |s: &ComputedStyle| if property == "grid-template-rows" { grid(s).rows } else { grid(s).columns };
+        check(property, "7px", read, &[
+            ("none", vec![]),
+            ("100px 50% 0", vec![(1, vec![both(px(100.0)), both(percent(50.0)), both(px(0.0))])]),
+            ("1fr 2.5FR 0fr", vec![(1, vec![fr(1.0), fr(2.5), fr(0.0)])]),
+            ("auto Min-Content max-content", vec![(1, vec![both(Auto), both(MinContent), both(MaxContent)])]),
+            ("minmax(100px, 1fr)", vec![(1, vec![minmax(px(100.0), Fr(1.0))])]),
+            ("minmax(auto,50%) minmax(min-content,max-content)", vec![(1, vec![minmax(Auto, percent(50.0)), minmax(MinContent, MaxContent)])]),
+            ("repeat(3, 1fr)", vec![(3, vec![fr(1.0)])]),
+            ("10px REPEAT(2, 20px minmax(0, 1fr)) auto 5px", vec![
+                (1, vec![both(px(10.0))]),
+                (2, vec![both(px(20.0)), minmax(px(0.0), Fr(1.0))]),
+                (1, vec![both(Auto), both(px(5.0))]),
+            ]),
+            // No more than the lines there can be.
+            ("repeat(99999999999, 1px)", vec![(MAX_LINE, vec![both(px(1.0))])]),
+        ], &[
+            "", "1px,2px", "-1px", "-1fr", "1", "none none", "none 1px", "bogus", "1px / 2px",
+            "minmax(1fr, 2px)", "minmax(1px)", "minmax(1px, 2px, 3px)", "minmax(1px 2px)", "minmax(-1px, 2px)", "minmax(none, 1px)",
+            "repeat(0, 1px)", "repeat(-1, 1px)", "repeat(1.5, 1px)", "repeat(2)", "repeat(2,)", "repeat(2 1px)", "repeat(2, none)",
+            "repeat(2, repeat(2, 1px))", "repeat(auto, 1px)",
+            // Not supported yet.
+            "[a] 1px", "repeat(auto-fill, 1px)", "repeat(auto-fit, 1px)", "fit-content(1px)", "subgrid",
+        ]);
+        // Not in Chrome: a list that is too long.
+        check(property, "7px", read, &[], &[&"1px ".repeat(129), &format!("repeat(2, {}1px)", "0".repeat(1024))]);
+    }
+    for property in ["grid-auto-columns", "grid-auto-rows"] {
+        let read = |s: &ComputedStyle| if property == "grid-auto-rows" { grid(s).auto_rows } else { grid(s).auto_columns };
+        check(property, "7px", read, &[
+            ("auto", vec![both(Auto)]),
+            ("1fr minmax(10%, auto) 3px", vec![fr(1.0), minmax(percent(10.0), Auto), both(px(3.0))]),
+        ], &["none", "", "repeat(2, 1px)", "1px, 2px", "-3px"]);
+    }
+}
+
+/// `grid_column_*`, `grid_row_single_and_negative` and `grid_area_four_line_form` of starfish-rs.
+#[test]
+fn grid_lines() {
+    use GridLine::{Auto, Number, Span};
+    let most = MAX_LINE as i32;
+    let not_one = ["0", "1.5", "span 0", "span -1", "span 1.5", "span", "1px", "1 2", "span 1 2", "span span", "", "1, 2", "/"];
+    let one = [("auto", Auto), ("3", Number(3)), ("-2", Number(-2)), ("SPAN 2", Span(2)), ("3 span", Span(3)), ("calc(1 + 1)", Number(2)),
+        ("99999999999", Number(most)), ("-99999999999", Number(-most)), ("span 99999999999", Span(MAX_LINE))];
+    let sides: [(&str, fn(&ComputedStyle) -> GridLine); 4] = [
+        ("grid-column-start", |s| grid(s).column[0]),
+        ("grid-column-end", |s| grid(s).column[1]),
+        ("grid-row-start", |s| grid(s).row[0]),
+        ("grid-row-end", |s| grid(s).row[1]),
+    ];
+    for (property, read) in sides {
+        check(property, "7", read, &one, &not_one);
+        check(property, "7", read, &[], &["1 / 2"]);
+    }
+    let pairs: [(&str, fn(&ComputedStyle) -> [GridLine; 2]); 2] = [("grid-column", |s| grid(s).column), ("grid-row", |s| grid(s).row)];
+    for (property, read) in pairs {
+        check(property, "7 / 8", read, &one.map(|(value, line)| (value, [line, Auto])), &not_one);
+        check(property, "7 / 8", read, &[("1/3", [Number(1), Number(3)]), ("2 / span 2", [Number(2), Span(2)]), ("auto / -1", [Auto, Number(-1)])], &[
+            "1 /", "/ 1", "1 / 2 / 3", "1 / 0", "0 / 1",
+        ]);
+    }
+    let read = |s: &ComputedStyle| (grid(s).row, grid(s).column);
+    check("grid-area", "7 / 7 / 7 / 7", read, &[
+        ("1 / 2 / 3 / 4", ([Number(1), Number(3)], [Number(2), Number(4)])),
+        ("2", ([Number(2), Auto], [Auto; 2])),
+        ("1 / span 2", ([Number(1), Auto], [Span(2), Auto])),
+        ("1 / 2 / 3", ([Number(1), Number(3)], [Number(2), Auto])),
+    ], &["1 / 2 / 3 / 4 / 5", "1 / 0", "1 //2", "1 2"]);
+}
+
+/// `grid_props_not_inherited` of starfish-rs, and the words that go for every property.
+#[test]
+fn grid_is_not_inherited_but_on_demand() {
+    const NAMES: [&str; 11] = [
+        "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "grid-column-start", "grid-column-end",
+        "grid-row-start", "grid-row-end", "grid-column", "grid-row", "grid-area",
+    ];
+    let around = "div { display: grid; grid-template-columns: 1px; grid-template-rows: 2px; grid-auto-columns: 3px; \
+        grid-auto-rows: 4px; grid-area: 5 / 6 / 7 / 8 }";
+    let (doc, t) = style("<div><p>x</p></div>", around);
+    let div = t.computed(find(&doc, "div")).grid.clone();
+    assert_eq!(t.computed(find(&doc, "p")).grid, None);
+    let p = |css: &str| {
+        let (doc, t) = style("<div><p>x</p></div>", &format!("{around} p {{ {css} }}"));
+        grid(t.computed(find(&doc, "p")))
+    };
+    let all = |word: &str| NAMES.map(|name| format!("{name}: {word}")).join(";");
+    assert_eq!(Some(p(&all("inherit"))), div.as_deref().cloned());
+    assert_eq!(Some(p("all: inherit")), div.as_deref().cloned());
+    for word in ["initial", "unset"] {
+        assert_eq!(p(&format!("{}; {}", all("inherit"), all(word))), GridStyle::default(), "{word}");
+    }
+    // Each of them only sets its own.
+    for name in &NAMES[..8] {
+        let one = p(&format!("{name}: inherit"));
+        let set = [one.columns.len(), one.rows.len(), one.auto_columns.len(), one.auto_rows.len()].iter().sum::<usize>()
+            + one.column.iter().chain(&one.row).filter(|l| **l != GridLine::Auto).count();
+        assert_eq!(set, 1, "{name}");
+    }
+}
+
+#[test]
+fn old_names_of_gaps() {
+    let read = |s: &ComputedStyle| (s.row_gap, s.column_gap);
+    let px = Length::Px;
+    check("grid-gap", "1px", read, &[("2px 3px", (px(2.0), px(3.0)))], &["-1px"]);
+    check("grid-row-gap", "1px", read, &[("2px", (px(2.0), px(0.0)))], &["2px 3px"]);
+    check("grid-column-gap", "1px", read, &[("2px", (px(0.0), px(2.0)))], &["2px 3px"]);
 }

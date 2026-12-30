@@ -73,6 +73,7 @@ fn style_fields(s: &ComputedStyle) -> String {
     });
     // These are told only if there is one, so that the lists of pages without it are what they were.
     let order = if s.order == 0 { String::new() } else { format!(" order={}", s.order) };
+    let grid = s.grid.as_ref().map_or(String::new(), |g| format!(" grid={g:?}").replace(", ", ",").replace(": ", ":"));
     let translate = s.translate().map_or(String::new(), |[x, y]| format!(" translate={},{}", length(x), length(y)));
     [
         format!("display={:?}", s.display),
@@ -113,6 +114,7 @@ fn style_fields(s: &ComputedStyle) -> String {
     ]
     .join(" ")
         + &order
+        + &grid
         + &translate
 }
 

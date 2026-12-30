@@ -7,6 +7,7 @@ mod computed;
 mod controls;
 mod effects;
 mod generate;
+mod grid;
 mod hints;
 mod matching;
 mod properties;
@@ -26,6 +27,7 @@ pub use computed::{
     LineHeight, LinearGradient, ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
+pub use grid::{Breadth, GridLine, GridStyle, MAX_LINE, TrackList, TrackSize};
 pub use hints::{integer, svg_coordinate, svg_length};
 pub use matching::matches;
 pub use starfish_css::Rgba;

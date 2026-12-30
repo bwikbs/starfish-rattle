@@ -248,7 +248,7 @@ impl Maker<'_> {
         let in_flow = style.float == Float::None && !matches!(style.position, Position::Absolute | Position::Fixed);
         if let Length::Px(padding) = own.padding_top
             && in_flow
-            && !matches!(own.display, Display::Flex | Display::InlineFlex)
+            && !own.display.holds_items()
         {
             self.own(legend, How::Legend { above: own.border_top_width + padding, padding });
         }

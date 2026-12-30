@@ -16,7 +16,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   white space, in DejaVu Sans and DejaVu Sans Mono, and in the fonts of `@font-face` (TrueType, WOFF and WOFF2) by family, weight,
   style and `unicode-range`. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
-  flexbox with `order`, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, `transform` as far as it moves a box, and
+  flexbox with `order`, grids with tracks, gaps, line numbers and automatic placement, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, `transform` as far as it moves a box, and
   quirks mode for pages without a doctype.
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
@@ -29,7 +29,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   all combinators, `:first-child`, `:nth-child()`, `:not()` and the like, `::before` and `::after`, `@media`, `var()`,
   `calc()`, `!important`, `style=`, and presentational attributes.
 
-Not yet: grid, turning and scaling by `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
+Not yet: names and areas in a grid, its alignment, `auto-fill`, `auto-fit` and `fit-content()`, turning and scaling by `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
 background images, CFF fonts, right-to-left text,
 kerning between a letter and a space, other encodings such as EUC-KR, what is in an `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.

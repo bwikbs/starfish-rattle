@@ -4,7 +4,8 @@
 use starfish_style::{AlignItems, AlignSelf, BoxSizing, Clear, Control, FlexWrap, Float, Length};
 
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, own_context, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, control_of, is_flex, is_grid, own_context, style_of};
+use crate::grid::grid_widths;
 use crate::inline::{inline_widths, outer_widths};
 use crate::measure::TextMeasurer;
 use crate::replaced::cuts_picture;
@@ -66,6 +67,8 @@ fn find_widths<M: TextMeasurer>(
         return table_widths(tree, id, ignores_percent, cx);
     } else if is_flex(tree, id, cx.styled) {
         flex_widths(tree, id, height, cx)
+    } else if is_grid(tree, id, cx.styled) {
+        grid_widths(tree, id, cx)
     } else if tree.get(id).children.iter().any(is_inline) {
         inline_widths(tree, id, height, cx)
     } else {

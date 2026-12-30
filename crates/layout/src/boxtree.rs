@@ -30,7 +30,7 @@ impl BoxId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxKind {
-    /// Block container, flex container or part of a table. Its children are `Level::Block` or
+    /// Block container, flex container, grid or part of a table. Its children are `Level::Block` or
     /// `LineBox`es, and either can have `Float` and `Positioned` boxes among them.
     BlockContainer,
     /// A `display: inline` element. Layout flattens it into lines. There one with something to paint
@@ -45,7 +45,7 @@ pub enum BoxKind {
     /// One line produced by inline layout. Its children are the `Marker` (first), `TextRun`s,
     /// `InlineBox`es, `InlineBlock`s and `Image`s, and the `Float`s and `Positioned` boxes met on it.
     LineBox,
-    /// `inline-block`, `inline-flex` or `inline-table`.
+    /// `inline-block`, `inline-flex`, `inline-grid` or `inline-table`.
     InlineBlock,
     /// The marker of a list item. `text` is one of `"•"`, `"◦"`, `"▪"`, or a number: `"1."`.
     Marker,
@@ -196,8 +196,8 @@ pub(crate) struct Memo {
     /// With the height `content_widths` was given, and whether it was for a `sizes_table` around
     /// the box.
     pub widths: Option<((Option<f32>, bool), ContentWidths)>,
-    /// A cell or flex item, for whose widths percentages of the columns of tables in it do not
-    /// count (as in Chrome).
+    /// A cell or an item of a flex container or a grid, for whose widths percentages of the columns of
+    /// tables in it do not count (as in Chrome).
     pub sizes_table: bool,
     /// An image in a cell with a height in px: percentages of its height are of that, and not of
     /// the height that the row gives the cell (as in Chrome).
@@ -253,6 +253,9 @@ pub struct BoxTree {
     pub(crate) page_height: f32,
     /// `content_widths` is at work on what is in a `Memo::sizes_table`.
     pub(crate) in_sized: bool,
+    /// How many tracks the grids have had so far, and how many rows were gone through to place their items, each time
+    /// that one was laid out.
+    pub(crate) grid_work: usize,
     /// How many `InlineBox`es layout made.
     pub(crate) fragments: usize,
     /// The `<body>`, if its `overflow` is that of the viewport, as the root has none (CSS Overflow 3
@@ -272,6 +275,7 @@ impl BoxTree {
             memo: Vec::new(),
             page_height: 0.0,
             in_sized: false,
+            grid_work: 0,
             fragments: 0,
             body: None,
             held: BTreeMap::new(),
@@ -441,10 +445,9 @@ fn find_held(doc: &Document, styled: &StyledTree) -> BTreeMap<usize, NodeId> {
                 break;
             }
             next = doc.parent(n);
-            let is_flex = |s: &ComputedStyle| matches!(s.display, Display::Flex | Display::InlineFlex);
-            let in_flex = || next.and_then(of).is_some_and(is_flex);
+            let is_item = || next.and_then(of).is_some_and(|s| s.display.holds_items());
             if s.translate().is_some()
-                && let Some((kind, ..)) = box_type(doc, styled, n, in_flex())
+                && let Some((kind, ..)) = box_type(doc, styled, n, is_item())
                 && transform_of(kind, BoxStyleRef::Node(n), styled).is_some()
             {
                 break;
@@ -455,13 +458,13 @@ fn find_held(doc: &Document, styled: &StyledTree) -> BTreeMap<usize, NodeId> {
 }
 
 /// What an element generates: the kind of its box, its level and its part of a table, or `None` for
-/// no box. A float, a positioned box and a flex item are blocks whatever their `display` (CSS 2.1
-/// §9.7, Flexbox §4), and an item does not float (Flexbox §3).
+/// no box. A float, a positioned box and an item of a flex container or a grid are blocks whatever
+/// their `display` (CSS 2.1 §9.7, Flexbox §4, Grid §6), and an item does not float (Flexbox §3, Grid §5.1).
 fn box_type(
     doc: &Document,
     styled: &StyledTree,
     id: NodeId,
-    in_flex: bool,
+    is_item: bool,
 ) -> Option<(BoxKind, Level, Option<TablePart>)> {
     let Some(s) = styled.get(id) else {
         return Some((BoxKind::InlineBox, Level::Inline, None));
@@ -469,19 +472,21 @@ fn box_type(
     let level = match s.position {
         _ if s.display == Display::None => return None,
         Position::Absolute | Position::Fixed => Level::Positioned,
-        _ if in_flex => Level::Block,
+        _ if is_item => Level::Block,
         _ if s.float != Float::None => Level::Float,
         _ => match s.display {
-            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable => {
-                Level::Inline
-            }
+            Display::Inline
+            | Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineTable => Level::Inline,
             _ => Level::Block,
         },
     };
     let part = match s.display {
         Display::Table | Display::InlineTable => Some(TablePart::Table),
         // Whatever else is not in the flow of a block is one.
-        _ if in_flex || level != Level::Block => None,
+        _ if is_item || level != Level::Block => None,
         // Read from the document where it counts.
         Display::TableColumnGroup | Display::TableColumn => return None,
         Display::TableCaption => Some(TablePart::Caption),
@@ -509,7 +514,7 @@ fn box_type(
 
 /// Generate the box for one DOM node (and its subtree). `None` if the node
 /// produces no box (display:none element, or neither text nor element).
-/// `in_flex`: the parent is a flex container. `number`: its own among the list
+/// `is_item`: the parent `holds_items`. `number`: its own among the list
 /// items around it.
 /// Recursion depth is that of the document (the HTML parser caps it at 512).
 fn build_node(
@@ -518,7 +523,7 @@ fn build_node(
     styled: &StyledTree,
     id: NodeId,
     parent_elem: NodeId,
-    in_flex: bool,
+    is_item: bool,
     number: i32,
 ) -> Option<BoxId> {
     match doc.kind(id) {
@@ -529,8 +534,8 @@ fn build_node(
         }
         NodeKind::Element(_) => {
             // A `<br>` is text: it does not end the item it is in.
-            let in_flex = in_flex && doc.tag_name(id) != Some("br");
-            let (kind, level, part) = box_type(doc, styled, id, in_flex)?;
+            let is_item = is_item && doc.tag_name(id) != Some("br");
+            let (kind, level, part) = box_type(doc, styled, id, is_item)?;
             let mut new = LayoutBox::new(kind, BoxStyleRef::Node(id));
             new.level = level;
             new.part = part;
@@ -552,7 +557,7 @@ fn build_node(
 fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, parent: BoxId) {
     let elem = tree.get(parent).style.node();
     let in_inline = tree.get(parent).kind == BoxKind::InlineBox;
-    let in_flex = is_flex(tree, parent, styled);
+    let has_items = holds_items(tree, parent, styled);
     // The number of the last list item.
     let mut number = match integer(doc, elem, "start") {
         Some(start) if doc.tag_name(elem) == Some("ol") => start.saturating_sub(1),
@@ -582,7 +587,7 @@ fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, paren
         if is_list_item(doc, styled, child) {
             number = integer(doc, child, "value").unwrap_or(number.saturating_add(1));
         }
-        let Some(b) = build_node(tree, doc, styled, child, elem, in_flex, number) else {
+        let Some(b) = build_node(tree, doc, styled, child, elem, has_items, number) else {
             continue;
         };
         // An inline box is split around the blocks in it (CSS 2.1 §9.2.1.1).
@@ -618,8 +623,8 @@ fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, paren
             after_inline = level == Level::Inline || in_inline && tree.get(b).part.is_some();
         }
     }
-    if in_flex {
-        raw = wrap_flex_text(tree, raw, elem);
+    if has_items {
+        raw = wrap_item_text(tree, raw, elem);
         // Layout and paint go by the order of the children, so this is all there is to `order`. It is 0 for text,
         // for what is out of the flow, and for what an open `<details>` shows (as in Chrome).
         let is_details = doc.tag_name(elem) == Some("details");
@@ -775,9 +780,9 @@ fn flush_run(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>, ele
     out.push(tree.push(anon));
 }
 
-/// Wrap each run of text in a flex container in an anonymous item. One of only
-/// whitespace is dropped (Flexbox §4).
-fn wrap_flex_text(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec<BoxId> {
+/// Wrap each run of text in a flex container or a grid in an anonymous item. One of only
+/// whitespace is dropped (Flexbox §4, Grid §6).
+fn wrap_item_text(tree: &mut BoxTree, children: Vec<BoxId>, elem: NodeId) -> Vec<BoxId> {
     let mut out: Vec<BoxId> = Vec::new();
     let mut run: Vec<BoxId> = Vec::new();
     let flush = |tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>| {
@@ -952,6 +957,8 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
         .filter(|_| gives);
     // From the innermost ones outwards.
     for id in ids.iter().rev().copied() {
+        let has_items = holds_items(&tree, id, styled);
+        // Not in a grid: its columns do not look at heights.
         let stretches = is_flex(&tree, id, styled);
         let is_block = |c: &&BoxId| tree.get(**c).level == Level::Block;
         let blocks: Vec<BoxId> = tree
@@ -961,12 +968,12 @@ pub(crate) fn build_box_tree(doc: &Document, styled: &StyledTree, root_element: 
             .filter(is_block)
             .copied()
             .collect();
-        for c in blocks.into_iter().skip(1).filter(|_| !stretches) {
+        for c in blocks.into_iter().skip(1).filter(|_| !has_items) {
             let b = tree.get(c);
             tree.memo[c.index()].after_block =
                 b.kind == BoxKind::AnonymousBlock && b.part.is_none();
         }
-        if stretches {
+        if has_items {
             for c in tree.get(id).children.clone() {
                 tree.memo[c.index()].sizes_table = true;
             }
@@ -1049,7 +1056,7 @@ fn transform_texts(doc: &Document, tree: &mut BoxTree, ids: &[BoxId], styled: &S
     }
 }
 
-/// Whether it is a box in the flow or a float, not a flex container or a part of a table, with
+/// Whether it is a box in the flow or a float, not a flex container, a grid or a part of a table, with
 /// `height: auto`.
 fn is_auto_high(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
     let b = tree.get(id);
@@ -1057,7 +1064,7 @@ fn is_auto_high(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
     matches!(b.kind, BoxKind::BlockContainer | BoxKind::InlineBlock)
         && b.part.is_none()
         && b.level != Level::Positioned
-        && !is_flex(tree, id, styled)
+        && !holds_items(tree, id, styled)
         && styled.get(b.style.node()).is_some_and(is_auto)
 }
 
@@ -1081,10 +1088,23 @@ pub(crate) fn is_quirky_container(tree: &BoxTree, id: BoxId, doc: &Document) -> 
 
 /// Whether `id` lays its content out as a flex container.
 pub(crate) fn is_flex(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    lays_out_as(tree, id, styled, |d| matches!(d, Display::Flex | Display::InlineFlex))
+}
+
+/// Whether `id` lays its content out as a grid.
+pub(crate) fn is_grid(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    lays_out_as(tree, id, styled, |d| matches!(d, Display::Grid | Display::InlineGrid))
+}
+
+/// Whether the children of `id` are items: `is_flex` or `is_grid`.
+pub(crate) fn holds_items(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
+    lays_out_as(tree, id, styled, Display::holds_items)
+}
+
+fn lays_out_as(tree: &BoxTree, id: BoxId, styled: &StyledTree, is: impl Fn(Display) -> bool) -> bool {
     let b = tree.get(id);
-    let flex = |s: &ComputedStyle| matches!(s.display, Display::Flex | Display::InlineFlex);
     matches!(b.kind, BoxKind::BlockContainer | BoxKind::InlineBlock)
-        && styled.get(b.style.node()).is_some_and(flex)
+        && styled.get(b.style.node()).is_some_and(|s| is(s.display))
 }
 
 /// The form control that is the box, `None` too for an anonymous box in one.
@@ -1098,15 +1118,15 @@ pub(crate) fn control_of(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> Cont
 }
 
 /// Whether the box has a formatting context of its own: the root, one whose `Level` is not `Block`,
-/// a form control, an `InlineBlock`, an `Image`, a flex container, a part of a table, and one with `overflow`. It
-/// keeps clear of floats outside, goes around those inside, and its margins do not collapse with
-/// those of its children. A flex item has one, too, which only flex knows.
+/// a form control, an `InlineBlock`, an `Image`, a flex container, a grid, a part of a table, and one
+/// with `overflow`. It keeps clear of floats outside, goes around those inside, and its margins do not collapse with
+/// those of its children. An item has one, too, which only flex and grid know.
 pub(crate) fn own_context(tree: &BoxTree, id: BoxId, styled: &StyledTree) -> bool {
     let b = tree.get(id);
     id == tree.root()
         || b.level != Level::Block
         || matches!(b.kind, BoxKind::InlineBlock | BoxKind::Image)
-        || is_flex(tree, id, styled)
+        || holds_items(tree, id, styled)
         || control_of(tree, id, styled) != Control::None
         || b.part.is_some()
         || clips(tree, id, styled)
