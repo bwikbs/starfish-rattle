@@ -414,6 +414,8 @@ pub struct ComputedStyle {
 
     // color / background
     pub color: Rgba,
+    /// Whether the element itself says its `color`. If not, a copy that a `<use>` shows inherits another one.
+    pub own_color: bool,
     pub background_color: Rgba,
     /// For a child that inherits the background, which is then in the color of the child.
     pub background_is_current_color: bool,
@@ -448,6 +450,8 @@ pub struct ComputedStyle {
     pub italic: bool,
     /// Not with `collapse` either.
     pub visible: bool,
+    /// Whether the element itself says its `visibility`, as with `own_color`.
+    pub own_visible: bool,
     pub white_space: WhiteSpace,
     pub text_transform: TextTransform,
     pub word_break: WordBreak,
@@ -548,6 +552,7 @@ impl ComputedStyle {
             border_color: [BLACK; 4], // currentColor = initial color
             border_is_current_color: [true; 4],
             color: BLACK,
+            own_color: false,
             background_color: TRANSPARENT,
             background_is_current_color: false,
             background_image: None,
@@ -567,6 +572,7 @@ impl ComputedStyle {
             list_inside: false,
             italic: false,
             visible: true,
+            own_visible: false,
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
             word_break: WordBreak::Normal,
@@ -669,6 +675,7 @@ mod tests {
             border_color: [Rgba { r: 0, g: 0, b: 0, a: 255 }; 4],
             border_is_current_color: [true; 4],
             color: Rgba { r: 0, g: 0, b: 0, a: 255 },
+            own_color: false,
             background_color: Rgba { r: 0, g: 0, b: 0, a: 0 },
             background_is_current_color: false,
             background_image: None,
@@ -688,6 +695,7 @@ mod tests {
             list_inside: false,
             italic: false,
             visible: true,
+            own_visible: false,
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
             word_break: WordBreak::Normal,

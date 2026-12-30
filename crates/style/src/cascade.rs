@@ -148,8 +148,8 @@ pub(crate) fn cascade(
         let sets_color = matches!(name.as_str(), "color" | "all");
         if sets_color && !apply_wide_keyword(style, "color", value, parent, &mut pending) {
             match single(&value.components, color_or_current) {
-                Some(color) if name == "color" => style.color = color.unwrap_or(parent.color),
-                _ if m.has_var => style.color = parent.color,
+                Some(color) if name == "color" => (style.color, style.own_color) = (color.unwrap_or(parent.color), color.is_some()),
+                _ if m.has_var => (style.color, style.own_color) = (parent.color, false),
                 _ => {}
             }
         }

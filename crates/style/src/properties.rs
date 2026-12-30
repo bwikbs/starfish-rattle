@@ -61,7 +61,8 @@ pub(crate) fn apply_wide_keyword(
     } else if is_word(c, "initial") {
         // What is not there is inherited.
         let svg = Some(Rc::new(SvgStyle::initial()));
-        copy(style, &ComputedStyle { svg, ..ComputedStyle::initial() }, name, false, pending)
+        let initial = ComputedStyle { svg, own_color: true, own_visible: true, ..ComputedStyle::initial() };
+        copy(style, &initial, name, false, pending)
     } else if is_word(c, "unset") {
         unset(style, name, parent, pending)
     } else {
@@ -129,12 +130,13 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "all" => {
             let old = std::mem::replace(style, from.clone());
             // The cascade has set these before, and `all` does not set the last two.
-            (style.color, style.font_size, style.font_size_kind) = (old.color, old.font_size, old.font_size_kind);
+            (style.color, style.own_color) = (old.color, old.own_color);
+            (style.font_size, style.font_size_kind) = (old.font_size, old.font_size_kind);
             (style.font_family, style.monospace) = (old.font_family, old.monospace);
             (style.custom, style.decorations) = (old.custom, old.decorations);
             // The end of the cascade makes it from `pending`.
             style.overflow = Overflow::Visible;
-            for name in ["border", "overflow", "box-shadow"].into_iter().chain(svg::INHERITED) {
+            for name in ["border", "overflow", "box-shadow", "visibility"].into_iter().chain(svg::INHERITED) {
                 copy(style, from, name, is_parent, pending);
             }
         }
@@ -209,7 +211,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         }
         "padding-inline" => (style.padding_left, style.padding_right) = (from.padding_left, from.padding_right),
         "padding-block" => (style.padding_top, style.padding_bottom) = (from.padding_top, from.padding_bottom),
-        "color" => style.color = from.color,
+        "color" => (style.color, style.own_color) = (from.color, from.own_color && !is_parent),
         "background" => {
             style.background_color = from.background_color;
             style.background_is_current_color = from.background_is_current_color;
@@ -248,7 +250,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "list-style-type" => style.list_style_type = from.list_style_type,
         "list-style-position" => style.list_inside = from.list_inside,
         "list-style" => (style.list_style_type, style.list_inside) = (from.list_style_type, from.list_inside),
-        "visibility" => style.visible = from.visible,
+        "visibility" => (style.visible, style.own_visible) = (from.visible, from.own_visible && !is_parent),
         "white-space" => style.white_space = from.white_space,
         "text-wrap" | "text-wrap-mode" => style.white_space = style.white_space.with_wrap(from.white_space.wraps()),
         "text-transform" => style.text_transform = from.text_transform,
@@ -450,7 +452,8 @@ pub(crate) fn apply_declaration(
 
         "opacity" => set(&mut style.opacity, single(comps, |c| opacity_of(c, units))),
         "visibility" => {
-            set(&mut style.visible, one_of(comps, &[("visible", true), ("hidden", false), ("collapse", false)]))
+            let words = [("visible", true), ("hidden", false), ("collapse", false)];
+            set(&mut style.visible, one_of(comps, &words)) && set(&mut style.own_visible, Some(true))
         }
 
         "font-style" => {

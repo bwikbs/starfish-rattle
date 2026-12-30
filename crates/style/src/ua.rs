@@ -71,7 +71,7 @@ a:link { color: #0000ee; text-decoration: underline }
 dialog { position: absolute; border: solid; padding: 1em; background: white; color: black }
 iframe { border: 2px solid; border-color: #9a9a9a #eee #eee #9a9a9a }
 audio  { width: 300px; height: 54px }
-svg    { overflow: hidden }
+svg, symbol { overflow: hidden }
 svg a:link { color: inherit }
 [hidden]:not(svg), dialog:not([open]) { display: none }
 svg [hidden] { display: inline }

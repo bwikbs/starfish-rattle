@@ -500,6 +500,34 @@ mod tests {
         assert_eq!(of("<svg><g color=red><a href=x>", "").color, red);
     }
 
+    /// Whether `color` and `visibility` are of the element itself.
+    #[test]
+    fn what_an_element_says_itself() {
+        let of = |css: &str| {
+            let style = of("<svg color=red visibility=hidden><g>", &format!("g {{ {css} }}"));
+            (style.own_color, style.own_visible)
+        };
+        for (css, want) in [
+            ("", (false, false)),
+            ("color: red", (true, false)),
+            ("visibility: hidden", (false, true)),
+            ("color: currentColor; visibility: bogus", (false, false)),
+            ("color: blue; visibility: visible; color: inherit; visibility: inherit", (false, false)),
+            ("color: blue; visibility: visible; color: unset; visibility: unset", (false, false)),
+            ("color: blue; visibility: visible; color: var(--x); visibility: var(--x)", (false, false)),
+            ("color: initial; visibility: initial", (true, true)),
+            ("color: blue; visibility: visible; all: unset", (false, false)),
+            ("color: blue; visibility: visible; all: inherit", (false, false)),
+            ("all: initial", (true, true)),
+            ("all: unset; color: red; visibility: hidden", (true, true)),
+            ("--x: 5px; color: blue; color: var(--x)", (false, false)),
+        ] {
+            assert_eq!(of(css), want, "{css}");
+        }
+        // What its parent says is not of it.
+        assert!(!super::tests::of("<svg><g color=red visibility=hidden><path style='all: inherit'>", "").own_visible);
+    }
+
     #[test]
     fn transform_of_a_sheet() {
         let of = |value: &str| own("<svg><g>", &format!("g {{ font-size: 10px; transform: {value} }}")).transform;

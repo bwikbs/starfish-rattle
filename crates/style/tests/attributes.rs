@@ -500,7 +500,11 @@ fn wide_keywords() {
     let own = "display: flex; width: 11px; height: 12px; float: left; margin: 13px; padding: 14px; \
         border: 15px solid lime; color: aqua; background: teal; font-size: 30px; font-weight: 800; \
         font-family: B; text-align: center; text-decoration: underline; list-style: circle";
-    let with = |css: &str| last("<div><p>x</p></div>", &format!("div {{ {around} }} p {{ {own}; {css} }}"), "p");
+    // An inherited color is not one of its own, whatever it is.
+    let with = |css: &str| ComputedStyle {
+        own_color: false,
+        ..last("<div><p>x</p></div>", &format!("div {{ {around} }} p {{ {own}; {css} }}"), "p")
+    };
     // What a declaration that changes nothing else would give.
     let agree = |css: &str, plain: &str| assert_eq!(with(css), with(plain), "{css}");
     for (name, parent, initial, inherited) in [
