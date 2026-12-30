@@ -13,6 +13,7 @@ use crate::computed::{
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
+use crate::grid;
 use crate::svg::{self, SvgStyle};
 use crate::values::{QUIRKY_EM, Units, length, number, positive_length, positive_number};
 
@@ -100,6 +101,10 @@ fn physical(name: &str) -> &str {
         "padding-inline-end" => "padding-right",
         "padding-block-start" => "padding-top",
         "padding-block-end" => "padding-bottom",
+        // Not logical, but the old names.
+        "grid-gap" => "gap",
+        "grid-row-gap" => "row-gap",
+        "grid-column-gap" => "column-gap",
         _ => name,
     }
 }
@@ -172,6 +177,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.flex_basis = from.flex_basis;
         }
         "order" => style.order = from.order,
+        name if name.starts_with("grid-") => return grid::copy(style, from, name),
         "row-gap" => style.row_gap = from.row_gap,
         "column-gap" => style.column_gap = from.column_gap,
         "gap" => {
@@ -405,7 +411,8 @@ pub(crate) fn apply_declaration(
             true
         }
         // `auto` is not valid here.
-        "order" => set(&mut style.order, single(comps, z_index_of).flatten()),
+        "order" => set(&mut style.order, single(comps, integer_of)),
+        name if name.starts_with("grid-") => grid::apply(style, name, &decl.value, units).is_some(),
         "row-gap" => set(&mut style.row_gap, single(comps, gap)),
         "column-gap" => set(&mut style.column_gap, single(comps, gap)),
         "gap" => {
@@ -799,6 +806,8 @@ fn display_of(comps: &[Component]) -> Option<Display> {
         ("inline-block", Display::InlineBlock),
         ("flex", Display::Flex),
         ("inline-flex", Display::InlineFlex),
+        ("grid", Display::Grid),
+        ("inline-grid", Display::InlineGrid),
         ("none", Display::None),
         ("table", Display::Table),
         ("inline-table", Display::InlineTable),
@@ -897,6 +906,10 @@ fn z_index_of(c: &Component) -> Option<Option<i32>> {
         Component::Function { .. } => number(c).map(|n: f32| Some((n + 0.5).floor() as i32)),
         _ => None,
     }
+}
+
+pub(crate) fn integer_of(c: &Component) -> Option<i32> {
+    z_index_of(c).flatten()
 }
 
 /// `scroll`, `auto` and `clip` cut off like `hidden`.

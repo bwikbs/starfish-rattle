@@ -218,8 +218,8 @@ pub(crate) fn cascade(
             unset(style, name, parent, &mut pending);
         }
     }
-    let in_flex = matches!(parent.display, Display::Flex | Display::InlineFlex);
-    finish(style, &pending, in_flex);
+    let is_item = parent.display.holds_items();
+    finish(style, &pending, is_item);
     result
 }
 
@@ -286,14 +286,14 @@ fn read_font(
 }
 
 /// What needs the final values of other properties.
-fn finish(style: &mut ComputedStyle, pending: &Pending, in_flex: bool) {
+fn finish(style: &mut ComputedStyle, pending: &Pending, is_item: bool) {
     finish_borders(style, pending);
     // One axis that is not `visible` makes the other `auto` (CSS Overflow 3 §3.1).
     if pending.overflow != [Overflow::Visible; 2] {
         style.overflow = Overflow::Hidden;
     }
     effects::finish(style, pending);
-    finish_decorations(style, in_flex);
+    finish_decorations(style, is_item);
 }
 
 /// The most boxes whose lines one text can have.
@@ -302,11 +302,16 @@ fn finish(style: &mut ComputedStyle, pending: &Pending, in_flex: bool) {
 const MAX_DECORATIONS: usize = 32;
 
 /// `style.decorations` starts as the parent's. They do not go into a float, an absolutely positioned
-/// box or an atomic inline (CSS Text Decoration 3 §2.1). A flex item is no atomic inline, as it is a block.
-fn finish_decorations(style: &mut ComputedStyle, in_flex: bool) {
+/// box or an atomic inline (CSS Text Decoration 3 §2.1). An item of a flex container or a grid is no atomic inline, as
+/// it is a block.
+fn finish_decorations(style: &mut ComputedStyle, is_item: bool) {
     if style.float != Float::None
         || matches!(style.position, Position::Absolute | Position::Fixed)
-        || (!in_flex && matches!(style.display, Display::InlineBlock | Display::InlineFlex | Display::InlineTable))
+        || (!is_item
+            && matches!(
+                style.display,
+                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
+            ))
     {
         style.decorations = None;
     }

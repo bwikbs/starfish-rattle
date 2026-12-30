@@ -251,7 +251,7 @@ fn the_first_legend_is_on_the_border() {
     let plain = (Control::None, px(7.0), px(7.0));
     assert_eq!(of("<fieldset><b></b><legend></legend><legend></legend></fieldset>", css), [(Control::Legend, px(-13.0), px(17.0)), plain]);
     assert_eq!(of("<legend></legend><fieldset><div><legend></legend></div></fieldset>", css), [plain; 2]);
-    for more in ["legend { float: left }", "legend { position: absolute }", "fieldset { display: flex }"] {
+    for more in ["legend { float: left }", "legend { position: absolute }", "fieldset { display: flex }", "fieldset { display: inline-grid }"] {
         assert_eq!(of("<fieldset><legend></legend></fieldset>", &format!("{css} {more}")), [plain], "{more}");
     }
 }
