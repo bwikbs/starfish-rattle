@@ -6,9 +6,10 @@ mod prefix;
 use dictionary::{ASCII_CONTEXTS, TRANSFORMS, WORDS};
 use prefix::{Code, Codes};
 
-/// The most entries in tables of codes and in context maps that a stream may make. Else blocks that give next to
-/// nothing could take very long.
-const MAX_ENTRIES: usize = 1 << 24;
+/// The most entries in tables of codes and in context maps that a stream may make, with a quarter of the symbols that
+/// its codes go through. Else blocks that give next to nothing could take very long. For 16 MB, node's encoder needs up
+/// to 14.4 million, at quality 0 and a window of 10 bits.
+const MAX_ENTRIES: usize = 1 << 25;
 
 /// Where the block count symbols start and how many extra bits they have (section 6).
 const BLOCK_COUNTS: [(u16, u8); 26] = [

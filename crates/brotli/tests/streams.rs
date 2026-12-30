@@ -116,7 +116,7 @@ impl Writer {
 fn the_tables_of_a_stream_have_a_limit() {
     // Both have 4 entries in the map of the distances and one in each of the other codes.
     let (large, small) = (64 * 256 + 4 + 2 + 3, 64 + 4 + 3);
-    let limit = 1 << 24;
+    let limit = 1 << 25;
     let left = limit % large;
     // Those of two entries for a literal fill up what those of one leave.
     let more = left % small;
@@ -136,6 +136,41 @@ fn the_tables_of_a_stream_have_a_limit() {
         }
         assert_eq!(decode(&w.bytes, 1 << 20), fits.then_some(want));
     }
+}
+
+#[test]
+fn a_code_counts_the_symbols_it_goes_through() {
+    // Blocks of one byte with 256 types of commands. 255 of their codes are of the symbols 702 and 703 alone: 2
+    // entries, 2 for the code of the lengths, and a quarter of 704.
+    let codes = 255 * (2 + 2 + 704 / 4) + 1;
+    let fits = (1 << 25) / (64 + 4 + 2 + codes + 2);
+    let mut w = Writer { bytes: Vec::new(), bits: 0 };
+    w.put(0, 1);
+    for i in 0..=fits {
+        w.put(0, 1 + 2 + 16 + 1);
+        w.put(0, 1);
+        w.put(1 | 7 << 1 | 127 << 4, 11);
+        w.code(9, 1);
+        w.code(5, 1);
+        w.put(0, 2);
+        w.put(0, 1 + 6 + 2 + 1 + 1);
+        w.code(8, 1);
+        w.put(1, 2 + 2);
+        w.put(128 + 8, 10);
+        for _ in 0..255 {
+            // The lengths 1 and 17 have codes of one bit, 0 and 1. Then 702 zeros by four 17s, and two times 1.
+            w.put(7 << 2 | 7 << 16, 20);
+            w.put(0x7D31, 18);
+        }
+        w.code(6, 1);
+        if i + 1 == fits {
+            let mut whole = Writer { bytes: w.bytes.clone(), bits: w.bits };
+            whole.put(3, 2);
+            assert_eq!(decode(&whole.bytes, 1 << 20), Some(vec![0; fits]));
+        }
+    }
+    w.put(3, 2);
+    assert_eq!(decode(&w.bytes, 1 << 20), None);
 }
 
 #[test]

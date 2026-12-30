@@ -153,7 +153,9 @@ impl Codes {
         if space != 0 {
             return None;
         }
-        self.add_lengths(&lengths[..alphabet])
+        // Few entries can take a long way through symbols without a code.
+        self.charge(at / 4)?;
+        self.add_lengths(&lengths[..at])
     }
 
     /// Adds the code in which symbol `i` has `lengths[i]` bits, or none if that is 0.
@@ -163,21 +165,23 @@ impl Codes {
         for &length in lengths {
             starts[length as usize + 1] += 1;
         }
-        let zeros = starts[1];
+        // Those without a code are left out.
+        let count = lengths.len() - std::mem::take(&mut starts[1]);
         for i in 1..starts.len() {
             starts[i] += starts[i - 1];
         }
-        let mut symbols = [(0, 0); MAX_SYMBOLS];
+        let mut symbols = vec![(0, 0); count];
         for (symbol, &length) in lengths.iter().enumerate() {
-            let at = &mut starts[length as usize];
-            symbols[*at] = (length as u32, symbol as u32);
-            *at += 1;
+            if length > 0 {
+                let at = &mut starts[length as usize];
+                symbols[*at] = (length as u32, symbol as u32);
+                *at += 1;
+            }
         }
-        let symbols = &mut symbols[zeros..lengths.len()];
-        if let [only] = symbols {
+        if let [only] = &mut symbols[..] {
             only.0 = 0;
         }
-        self.add(symbols)
+        self.add(&symbols)
     }
 
     /// Adds the code of these lengths and symbols, which are in order and use up all codes.
