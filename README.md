@@ -30,7 +30,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, WOFF2 and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
+background images, WOFF2 and CFF fonts, right-to-left text, kerning between a letter and a space, other encodings such as EUC-KR, what is in an
 `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
