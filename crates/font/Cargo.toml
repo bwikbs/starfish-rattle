@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+starfish_css = { path = "../css" }
 starfish_ttf = { path = "../ttf" }
 starfish_glyph = { path = "../glyph" }
 starfish_otl = { path = "../otl" }

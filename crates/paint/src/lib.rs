@@ -69,7 +69,7 @@ fn measured(font: &FontQuery, fonts: &FontDb) -> FontSpec {
 
 fn spec(font: &FontQuery, fonts: &FontDb) -> FontSpec {
     FontSpec {
-        families: fonts.families(font.family),
+        families: fonts.families(font.family, font.weight.0, font.italic),
         weight: font.weight.0,
         italic: font.italic,
         size: font.size,
@@ -78,7 +78,7 @@ fn spec(font: &FontQuery, fonts: &FontDb) -> FontSpec {
 }
 
 /// The font that the text of `style` is drawn in. Its size is not cut.
-pub(crate) fn font_of(style: &ComputedStyle, fonts: &FontDb) -> FontSpec {
+pub fn font_of(style: &ComputedStyle, fonts: &FontDb) -> FontSpec {
     FontSpec { size: style.font_size, ..spec(&FontQuery::of(style), fonts) }
 }
 

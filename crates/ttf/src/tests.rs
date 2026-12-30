@@ -577,6 +577,24 @@ fn dejavu() -> Vec<u8> {
     std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap()
 }
 
+/// As measured in Chrome.
+#[test]
+fn heights_of_lines() {
+    let os2 = |flags: i32| [vec![0; 62], words(&[flags, 0, 0, 700, -300, 40])].concat();
+    let (typo, plain, short) = (os2(0x80), os2(0x7f), vec![0xff; 70]);
+    for (hhea, os2, want) in [
+        ([800, -200, 90], &plain, [800, -200, 90]),
+        ([800, -200, 90], &typo, [700, -300, 40]),
+        ([0, 0, 90], &plain, [700, -300, 40]),
+        ([0, -500, 0], &plain, [0, -500, 0]),
+        ([800, -200, 90], &short, [800, -200, 90]),
+        ([800, 200, -90], &plain, [800, -200, 0]),
+        ([-300, i16::MIN, 0], &plain, [0, -i16::MAX, 0]),
+    ] {
+        assert_eq!(crate::line_heights(hhea, os2), want, "{hhea:?}");
+    }
+}
+
 #[test]
 fn reads_dejavu_sans() {
     let face = Face::parse(dejavu()).ok().unwrap();

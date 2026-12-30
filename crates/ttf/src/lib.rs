@@ -59,6 +59,15 @@ pub struct Face {
     x_height: f32,
 }
 
+/// Those of `hhea`, or the typographic ones of `OS/2` if it says so or `hhea` has none. As in Chrome, no line is above
+/// or below itself.
+fn line_heights(hhea: [i16; 3], os2: &[u8]) -> [i16; 3] {
+    let is_typo = u16_at(os2, 62).is_some_and(|flags| flags & 0x80 != 0) || hhea[..2] == [0, 0];
+    let typo = || Some([i16_at(os2, 68)?, i16_at(os2, 70)?, i16_at(os2, 72)?]);
+    let [ascender, descender, line_gap] = if is_typo { typo().unwrap_or(hhea) } else { hhea };
+    [ascender.max(0), -descender.saturating_abs(), line_gap.max(0)]
+}
+
 /// What the glyphs of a sound face take at most.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
@@ -99,8 +108,10 @@ impl Face {
 
         let (units_per_em, long_loca) =
             read_head(bytes(&data, head)).ok_or(FaceError::BadTable(*b"head"))?;
-        let ([ascender, descender, line_gap], number_of_h_metrics) =
+        let (heights, number_of_h_metrics) =
             read_hhea(bytes(&data, hhea)).ok_or(FaceError::BadTable(*b"hhea"))?;
+        let os2 = find_table(&data, *b"OS/2").map_or(&[][..], |os2| bytes(&data, os2));
+        let [ascender, descender, line_gap] = line_heights(heights, os2);
         let number_of_glyphs = u16_at(bytes(&data, maxp), 4)
             .filter(|&count| count > 0)
             .ok_or(FaceError::BadTable(*b"maxp"))?;
@@ -165,7 +176,7 @@ impl Face {
         self.units_per_em
     }
 
-    /// `hhea`의 값(글꼴 단위). `descender`는 음수.
+    /// Above the baseline, in font units. As `line_gap` it is not negative, and `descender` is not positive.
     pub fn ascender(&self) -> i16 {
         self.ascender
     }

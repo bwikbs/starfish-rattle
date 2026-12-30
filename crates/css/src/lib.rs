@@ -2,6 +2,7 @@
 //! CSS source text to a stylesheet model. No cascade, no computed values and no selector matching.
 
 pub mod color;
+mod font_face;
 mod media;
 pub mod model;
 mod parser;
@@ -10,7 +11,7 @@ pub mod tokenizer;
 
 pub use color::parse_color;
 pub use media::{Media, media_matches};
-pub use model::{Component, Declaration, Rgba, Rule, Stylesheet, Value};
+pub use model::{Component, Declaration, FontFace, Rgba, Rule, Stylesheet, Value};
 pub use selector::{
     AttrOp, AttrTest, Combinator, Compound, Pseudo, PseudoElement, Selector, SelectorPart, Specificity,
 };
@@ -20,13 +21,13 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
     parse_stylesheet_for(css, &Media::default())
 }
 
-/// Never fails: it skips at-rules and drops malformed rules and declarations. But the rules in an `@media`
+/// Never fails: it skips most at-rules and drops malformed rules and declarations. But the rules in an `@media`
 /// that is true of `media` are as if they were not in one, and what is to be imported is only named.
 pub fn parse_stylesheet_for(css: &str, media: &Media) -> Stylesheet {
     parse_stylesheet_within(css, media, &mut { usize::MAX })
 }
 
-/// [`parse_stylesheet_for`] with at most `left` compound selectors and declarations together, from which it takes those
+/// [`parse_stylesheet_for`] with at most `left` compound selectors, declarations and ranges of characters together, from which it takes those
 /// that there are. The first rule that goes over it and all after it are dropped, and nothing is left.
 pub fn parse_stylesheet_within(css: &str, media: &Media, left: &mut usize) -> Stylesheet {
     // CSS Syntax 3, 3.3. In a page the HTML tokenizer has done it.
