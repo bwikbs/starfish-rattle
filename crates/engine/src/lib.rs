@@ -4,6 +4,7 @@
 mod charset;
 mod dump;
 mod files;
+mod fonts;
 mod images;
 mod loader;
 mod sheets;
@@ -15,11 +16,13 @@ use starfish_layout::{BoxTree, Viewport, layout};
 use starfish_paint::{FontMeasurer, paint};
 use starfish_style::StyledTree;
 
+use fonts::load_page_fonts;
 use images::{PageImages, find_images, load_images};
+use sheets::PageFont;
 
 pub use dump::{DumpStage, dump};
 pub use images::{MAX_IMAGE_PIXELS, MAX_PAGE_PIXELS};
-pub use loader::{Loader, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_HTML, MAX_PAGE_REQUESTS, MAX_PAGE_SHEETS, load_page};
+pub use loader::{Loader, MAX_FONT_FILE, MAX_IMAGE_FILE, MAX_PAGE_FILES, MAX_PAGE_FONTS, MAX_PAGE_HTML, MAX_PAGE_REQUESTS, MAX_PAGE_SHEETS, load_page};
 pub use sheets::MAX_PAGE_PARTS;
 pub use starfish_font::FontDb;
 pub use starfish_raster::Pixmap;
@@ -93,11 +96,13 @@ fn first_usable<'a>(paths: &[&'a str]) -> Option<(&'a str, Vec<u8>)> {
 }
 
 /// Renders a page. `css` is one more author sheet, after those of the document. What it imports is not read. Infallible.
-/// `loader` is for the images and sheets that the page names. Without it none is loaded.
+/// `loader` is for the images, sheets and fonts that the page names. Without it none is loaded. The faces of the page stay
+/// in `fonts` until the next one.
 /// The image is as wide as the viewport and as high as the page, each from 1 to `MAX_DIMENSION`.
-pub fn render(html: &str, css: Option<&str>, viewport_width: f32, mut loader: Option<&mut Loader>, fonts: &FontDb) -> Pixmap {
-    let (doc, styled, images) = style_page(html, css, viewport_width, loader.as_deref_mut());
-    let images = load_images(&doc, images, loader);
+pub fn render(html: &str, css: Option<&str>, viewport_width: f32, mut loader: Option<&mut Loader>, fonts: &mut FontDb) -> Pixmap {
+    let (doc, styled, images, faces) = style_page(html, css, viewport_width, loader.as_deref_mut());
+    let images = load_images(&doc, images, loader.as_deref_mut());
+    load_page_fonts(&doc, &styled, faces, loader, fonts);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     let (width, height) = image_size(viewport_width, &tree);
     paint(&tree, &doc, &styled, fonts, &images, width, height)
@@ -115,15 +120,15 @@ fn style_page(
     css: Option<&str>,
     viewport_width: f32,
     mut loader: Option<&mut Loader>,
-) -> (Document, StyledTree, Option<PageImages>) {
+) -> (Document, StyledTree, Option<PageImages>, Vec<PageFont>) {
     let mut doc = starfish_html::parse(html);
     let Viewport { width, height } = Viewport::from_width(viewport_width);
     let media = Media { width, height };
-    let mut sheets = sheets::author_sheets(&doc, &media, loader.as_deref_mut());
+    let (mut sheets, faces) = sheets::author_sheets(&doc, &media, loader.as_deref_mut());
     let images = loader.as_deref().map(|loader| find_images(&doc, loader.page()));
     sheets.extend(css.map(|css: &str| parse_stylesheet_for(css, &media)));
     let styled = starfish_style::style_page(&mut doc, &sheets, &media);
-    (doc, styled, images)
+    (doc, styled, images, faces)
 }
 
 fn image_size(viewport_width: f32, tree: &BoxTree) -> (u32, u32) {
@@ -151,7 +156,7 @@ mod tests {
     }
 
     fn render_html(html: &str, width: f32) -> Pixmap {
-        render(html, None, width, None, &fonts())
+        render(html, None, width, None, &mut fonts())
     }
 
     #[test]
@@ -159,7 +164,7 @@ mod tests {
         let page = "<style media='(max-width: 400px)'>p { width: 50vw }</style>
             <style>@media (max-height: 300px) { p { height: 10vh } }</style><p>";
         let paragraph = |css: Option<&str>, width: f32| {
-            let (doc, styled, _) = style_page(page, css, width, None);
+            let (doc, styled, ..) = style_page(page, css, width, None);
             let p = (0..doc.len()).map(starfish_dom::NodeId::from_index).find(|id| doc.tag_name(*id) == Some("p"));
             let style = styled.computed(p.unwrap());
             (style.width, style.height)
@@ -227,7 +232,7 @@ mod tests {
     #[test]
     fn the_extra_sheet_comes_after_the_document_s() {
         let html = "<style>body{background:#ff0000}</style>";
-        let pm = render(html, Some("body{background:#0000ff}"), 10.0, None, &fonts());
+        let pm = render(html, Some("body{background:#0000ff}"), 10.0, None, &mut fonts());
         assert_eq!(pm.pixel(0, 0), Some([0, 0, 255, 255]));
         assert_eq!(render_html(html, 10.0).pixel(0, 0), Some([255, 0, 0, 255]));
     }

@@ -1,0 +1,4 @@
+# The pages of M5 (docs/PLAN-M5.md, 5), as those in m3-pages.txt. The goldens are in tests/golden/m5.
+# The letters are boxes of whole pixels, by tool/make-fonts.py.
+faces tests/fixtures/m5/faces.html 400 chrome
+sources tests/fixtures/m5/sources.html 400 chrome

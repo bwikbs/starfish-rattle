@@ -21,6 +21,10 @@ pub const MAX_PAGE_HTML: u64 = 8 * 1024 * 1024;
 pub const MAX_IMAGE_FILE: u64 = 64 * 1024 * 1024;
 /// The limit of all bytes read for images of a page. Those of one that failed count, too, also what a server sent of it.
 pub const MAX_PAGE_FILES: u64 = 256 * 1024 * 1024;
+/// The limit of the file of one font, in bytes.
+pub const MAX_FONT_FILE: u64 = 8 * 1024 * 1024;
+/// The limit of all bytes read for fonts of a page, which count as those of images.
+pub const MAX_PAGE_FONTS: u64 = 16 * 1024 * 1024;
 
 /// How many files, `data:` and `http:` URLs a page may ask for. Those that failed count, too, and each redirect.
 pub const MAX_PAGE_REQUESTS: u32 = 5000;
@@ -52,7 +56,7 @@ pub struct Loader {
     status: u16,
     /// When servers are asked for nothing more.
     until: Option<Instant>,
-    requests: u32,
+    pub(crate) requests: u32,
     /// How many bytes the page itself may have, if it is from a server.
     html: u64,
     /// How many bytes of sheets the page may still have. One that is larger is as a missing one, and takes nothing, unless
@@ -60,6 +64,8 @@ pub struct Loader {
     pub(crate) text: u64,
     /// And of images. One that goes over it leaves nothing for those after it.
     pub(crate) images: u64,
+    /// And of fonts, in the same way.
+    pub(crate) fonts: u64,
 }
 
 #[derive(Debug)]
@@ -73,14 +79,15 @@ pub(crate) struct Resource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Kind { Page, Sheet, Image }
+pub(crate) enum Kind { Page, Sheet, Image, Font }
 
 impl Loader {
     /// A `page` from a server may reach only the internet, as nothing says here where the server is. `load_page` knows it.
     pub fn new(page: Url) -> Loader {
         let rights = Rights { files: page.is_file(), private: !matches!(page, Url::Http { .. }) };
-        let (requests, html, text, images) = (MAX_PAGE_REQUESTS, MAX_PAGE_HTML, MAX_PAGE_SHEETS, MAX_PAGE_FILES);
-        Loader { page, rights, status: 200, until: None, requests, html, text, images }
+        let (requests, html, text) = (MAX_PAGE_REQUESTS, MAX_PAGE_HTML, MAX_PAGE_SHEETS);
+        let (images, fonts) = (MAX_PAGE_FILES, MAX_PAGE_FONTS);
+        Loader { page, rights, status: 200, until: None, requests, html, text, images, fonts }
     }
 
     /// What the server said of the page, if that is an error. The page is what it sent with it.
@@ -148,6 +155,7 @@ impl Loader {
             Kind::Page => (MAX_PAGE_HTML, &mut self.html),
             Kind::Sheet => (self.text, &mut self.text),
             Kind::Image => (MAX_IMAGE_FILE, &mut self.images),
+            Kind::Font => (MAX_FONT_FILE, &mut self.fonts),
         }
     }
 
@@ -164,6 +172,8 @@ impl Loader {
         let (max, left) = self.left(kind);
         let mut limits = Limits { body: max.min(*left), until: until.min(now + MAX_REQUEST_TIME), public_only: !rights.private };
         let (mut next, mut place) = (Some(url.clone()), String::new());
+        // Whether another server than that of the page had to do with it.
+        let mut is_foreign = false;
         for _ in 0..=MAX_REDIRECTS {
             let Some(url @ Url::Http { host, port, target }) = &next else {
                 return Err(format!("it redirects to {:?}, which cannot be loaded", place.chars().take(200).collect::<String>()));
@@ -177,6 +187,11 @@ impl Loader {
             let (response, address) = result.map_err(|failed| failed.message)?;
             // Else a server on the internet could send us to one in the network around us.
             limits.public_only |= is_public(address);
+            // The page decides, also for a sheet of another server.
+            is_foreign |= origin(url) != origin(&self.page);
+            if kind == Kind::Font && is_foreign && !self.may_use(response.allow_origin.as_deref()) {
+                return Err("the server does not let this page use it".to_string());
+            }
             if let Some(location) = response.location {
                 next = Url::parse(&location, Some(url));
                 place = location;
@@ -185,6 +200,7 @@ impl Loader {
             let rights = Rights { files: false, private: !limits.public_only };
             match kind {
                 Kind::Page => (self.rights, self.status) = (rights, response.status),
+                Kind::Font if !is_success(response.status) => return Err(format!("the server answered {}", response.status)),
                 Kind::Sheet if response.status >= 400 => return Err(format!("the server answered {}", response.status)),
                 Kind::Sheet if !response.content_type.as_deref().is_none_or(is_css) => return Err("it is no style sheet".to_string()),
                 _ => {}
@@ -193,6 +209,18 @@ impl Loader {
         }
         Err("it redirects too often".to_string())
     }
+
+    /// Whether a server says so to the page, which is of another one (<https://fetch.spec.whatwg.org/#cors-check>).
+    // shortcut: a page is not named to the server, as Chrome does by `Origin`; do it if one answers only then.
+    fn may_use(&self, allowed: Option<&str>) -> bool {
+        allowed.is_some_and(|allowed| allowed == "*" || allowed == origin(&self.page).as_deref().unwrap_or("null"))
+    }
+}
+
+/// The scheme, host and port. `None` for a page that is not of a server.
+fn origin(url: &Url) -> Option<String> {
+    let Url::Http { host, port, .. } = url else { return None };
+    Some(if *port == 80 { format!("http://{host}") } else { format!("http://{host}:{port}") })
 }
 
 fn is_success(status: u16) -> bool {
@@ -309,8 +337,8 @@ mod tests {
     }
 
     fn draw(html: &str, width: f32, loader: &mut Loader) -> Pixmap {
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        render(html, None, width, Some(loader), &fonts)
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        render(html, None, width, Some(loader), &mut fonts)
     }
 
     /// 2 x 2 pixels: red, green, blue, white.
@@ -394,7 +422,10 @@ mod tests {
     #[test]
     fn data_urls_have_the_limits_of_files() {
         let mut loader = data_loader();
-        (loader.text, loader.images) = (3, 3);
+        (loader.text, loader.images, loader.fonts) = (3, 3, 3);
+        assert!(get(&mut loader, "data:,a", Kind::Font).is_ok());
+        assert!(get(&mut loader, "data:,abc", Kind::Font).is_err());
+        assert_eq!(loader.fonts, 0);
         assert!(get(&mut loader, "data:text/css,a{}b", Kind::Sheet).is_err());
         assert_eq!(loader.text, 3);
         assert!(get(&mut loader, "data:text/css,a{}", Kind::Sheet).is_ok());
@@ -410,6 +441,8 @@ mod tests {
         let large = Url::Data(format!(",{}", "a".repeat(MAX_IMAGE_FILE as usize + 1)));
         assert!(loader.get(&large, Kind::Image, loader.rights).is_err());
         assert_eq!(loader.images, MAX_PAGE_FILES);
+        let mut font = |n: u64| loader.get(&Url::Data(format!(",{}", "a".repeat(n as usize))), Kind::Font, loader.rights).is_ok();
+        assert_eq!([MAX_FONT_FILE + 1, MAX_FONT_FILE, MAX_FONT_FILE, 1].map(|n| font(n)), [false, true, true, false]);
     }
 
     // From starfish-rs crates/paint/src/lib.rs @ a905b2d.
@@ -763,7 +796,7 @@ mod tests {
     const PUBLIC: IpAddr = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
 
     fn response(location: Option<&str>) -> Response {
-        Response { status: if location.is_some() { 302 } else { 200 }, content_type: None, location: location.map(str::to_string), body: b"abc".to_vec() }
+        Response { status: if location.is_some() { 302 } else { 200 }, content_type: None, allow_origin: None, location: location.map(str::to_string), body: b"abc".to_vec() }
     }
 
     /// Asks for `http://h/0` without a network. Each answer has its address and where it redirects to. Gives what was asked for,
@@ -876,14 +909,15 @@ mod tests {
         let at = listener.local_addr().unwrap().to_string();
         let html = format!(
             "<link rel=stylesheet href='http://{at}/'><style>@import 'http://{at}/a';</style><img src='http://{at}/b'><img src='http://{}/c'>
-            <link rel=stylesheet href='data:text/css,@import &quot;http://{at}/d&quot;'><base href='http://{at}/'><img src=e><link rel=stylesheet href=f>",
+            <link rel=stylesheet href='data:text/css,@import &quot;http://{at}/d&quot;'><base href='http://{at}/'><img src=e><link rel=stylesheet href=f>
+            <style>@font-face{{font-family:G;src:url(g)}}*{{font-family:G,H}}</style><link rel=stylesheet href='data:text/css,@font-face{{font-family:H;src:url(http://{at}/h)}}'>x",
             at.replace("127.0.0.1", "localhost")
         );
         draw(&html, 10.0, &mut public);
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err());
         // They were all asked for.
-        assert_eq!(public.requests, MAX_PAGE_REQUESTS - 4 - 8);
+        assert_eq!(public.requests, MAX_PAGE_REQUESTS - 4 - 8 - 3);
     }
 
     #[test]
@@ -934,7 +968,7 @@ mod tests {
         let sheets = |html: String| {
             let mut loader = self::loader(&folder);
             let found = crate::sheets::author_sheets(&starfish_html::parse(&html), &starfish_css::Media::default(), Some(&mut loader));
-            (found.len(), MAX_PAGE_REQUESTS - loader.requests)
+            (found.0.len(), MAX_PAGE_REQUESTS - loader.requests)
         };
         let (own, others) = ("<link rel=stylesheet href=r.css>", format!("<link rel=stylesheet href=http://127.0.0.1:{port}/s.css>"));
         assert_eq!(sheets(own.to_string()), (2, 2));
@@ -994,8 +1028,8 @@ mod tests {
         assert!(get(&mut loader, "/3", Kind::Image).is_err());
         assert_eq!((loader.text, loader.images), (0, 2));
         // One that is cut off takes what came of it, and one that goes over all that is left takes it.
-        for kind in [Kind::Sheet, Kind::Image] {
-            (loader.text, loader.images) = (8, 8);
+        for kind in [Kind::Sheet, Kind::Image, Kind::Font] {
+            (loader.text, loader.images, loader.fonts) = (8, 8, 8);
             for (path, left) in [("/cut", 5), ("/cut", 2), ("/endless", 0)] {
                 assert!(get(&mut loader, path, kind).is_err());
                 assert_eq!(*loader.left(kind).1, left, "{path}");
@@ -1004,6 +1038,84 @@ mod tests {
         let load = |path: &str| load_page(&format!("http://127.0.0.1:{port}{path}")).unwrap_err();
         assert!(load("/large").ends_with(": it is too large"));
         assert!(!load("/fits").ends_with(": it is too large"));
+    }
+
+    /// PLAN-M5, 1.6: each row as in Chrome.
+    #[test]
+    fn which_fonts_a_page_may_use() {
+        let allowed = |who: &str| answer_with("200 x", &format!("Access-Control-Allow-Origin: {who}"), b"font");
+        let moved = |to: &str, header: &str| answer_with("302 x", &format!("Location: {to}{header}"), b"");
+        let star = "\r\nAccess-Control-Allow-Origin: *";
+        let folder = folder("fonts");
+        std::fs::write(folder.join("f.ttf"), "font").unwrap();
+        let file = format!("file://{}/f.ttf", folder.display());
+        // The port of the page is not known before.
+        let other = serve(vec![
+            ("/plain", ok("font/ttf", b"font")), ("/star", allowed("*")), ("/null", allowed("null")), ("/else", allowed("http://127.0.0.1:1")),
+            ("/two", allowed("*, *")), ("/404", answer_with("404 x", "Access-Control-Allow-Origin: *", b"font")), ("/to-star", redirect("/star")),
+            ("/star-to-star", moved("/star", star)), ("/star-to-plain", moved("/plain", star)),
+        ]);
+        let at = format!("http://127.0.0.1:{other}");
+        let port = serve(vec![
+            ("/", ok("text/html", b"")), ("/ttf", ok("font/ttf", b"font")), ("/text", ok("text/plain", b"font")), ("/none", answer_with("200 x", "X: y", b"font")),
+            ("/404", answer_with("404 x", "Content-Type: font/ttf", b"font")), ("/to-own", redirect("/ttf")), ("/to-plain", redirect(&format!("{at}/plain"))),
+            ("/to-star", redirect(&format!("{at}/star"))), ("/to-back", redirect(&format!("{at}/back"))), ("/to-file", redirect(&file)),
+        ]);
+        let back = serve(vec![
+            ("/own", moved(&format!("http://127.0.0.1:{port}/ttf"), star)), ("/page", allowed(&format!("http://127.0.0.1:{port}"))),
+        ]);
+        let can_use = |loader: &mut Loader, address: &str| {
+            let url = Url::parse(address, Some(loader.page())).unwrap();
+            loader.get(&url, Kind::Font, loader.rights).is_ok_and(|file| file.bytes == b"font")
+        };
+        let mut server = page_at(port, "/").1;
+        for (address, is_used) in [
+            ("/ttf", true), ("/text", true), ("/none", true), ("/404", false), ("/no-such", false), ("/to-own", true), ("/to-plain", false), ("/to-star", true),
+            ("/to-file", false), (&file, false), (&format!("{at}/plain"), false), (&format!("{at}/star"), true), (&format!("{at}/null"), false),
+            (&format!("{at}/else"), false), (&format!("{at}/two"), false), (&format!("{at}/404"), false), (&format!("{at}/to-star"), false),
+            (&format!("{at}/star-to-star"), true), (&format!("{at}/star-to-plain"), false), (&format!("http://localhost:{port}/ttf"), false),
+            // From another one back to that of the page.
+            (&format!("http://127.0.0.1:{back}/own"), false), (&format!("http://127.0.0.1:{back}/page"), true), ("data:,font", true),
+        ] {
+            assert_eq!(can_use(&mut server, address), is_used, "{address}");
+        }
+        // One that is a file.
+        let mut local = loader(&folder);
+        for (address, is_used) in [
+            ("f.ttf", true), (&file, true), (&format!("{at}/plain"), false), (&format!("{at}/star"), true), (&format!("{at}/null"), true),
+            (&format!("{at}/star-to-star"), true), ("data:,font", true),
+        ] {
+            assert_eq!(can_use(&mut local, address), is_used, "{address}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The origin of the page counts, and not that of the sheet, but the sheet decides what can be reached.
+    #[test]
+    fn fonts_of_a_sheet_of_another_server() {
+        const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/m5/fonts");
+        let font = std::fs::read(format!("{FONTS}/900.ttf")).unwrap();
+        let folder = folder("sheet-fonts");
+        std::fs::write(folder.join("f.ttf"), &font).unwrap();
+        // At 100 px an `x` with the font is 90 px wide.
+        let has_font = |html: &str, loader: &mut Loader| has_color(&draw(&format!("{html}<style>body{{margin:0;font:100px F}}span{{background:#f00}}</style><span>x</span>"), 85.0, loader), |r, g, _| r > 200 && g < 80)
+            && draw(&format!("{html}<style>body{{margin:0;font:100px F}}span{{background:#f00}}</style><span>x</span>"), 90.0, loader).pixel(89, 60) == Some([255, 0, 0, 255]);
+        let rule = |address: &str| format!("@font-face{{font-family:F;src:url({address})}}");
+        let page = serve(vec![("/", ok("text/html", b"")), ("/f", ok("a/b", &font))]);
+        let own = format!("http://127.0.0.1:{page}/f");
+        let sheets = serve(vec![
+            ("/f", ok("a/b", &font)), ("/own.css", ok("text/css", rule("f").as_bytes())), ("/page.css", ok("text/css", rule(&own).as_bytes())),
+            ("/file.css", ok("text/css", rule(&format!("file://{}/f.ttf", folder.display())).as_bytes())),
+        ]);
+        let link = |name: &str| format!("<link rel=stylesheet href=http://127.0.0.1:{sheets}/{name}.css>");
+        let mut server = page_at(page, "/").1;
+        assert!(has_font("<style>@font-face{font-family:F;src:url(/f)}</style>", &mut server));
+        assert!(!has_font(&link("own"), &mut server));
+        assert!(has_font(&link("page"), &mut server));
+        let mut local = loader(&folder);
+        assert!(has_font("<style>@font-face{font-family:F;src:url(f.ttf)}</style>", &mut local));
+        assert!(!has_font(&link("file"), &mut local));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// PLAN-M3, promise 4: text without a name is broken in the way of Chrome.

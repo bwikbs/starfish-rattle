@@ -1,15 +1,16 @@
 // Ported from starfish-rs crates/paint/src/lib.rs @ a905b2d (MIT, Copyright (c) 2026 bwikbs).
-//! The style sheets of a page: `<style>`, and those that `<link>` and `@import` name. What cannot be read is left out,
-//! without a message.
+//! The style sheets of a page: `<style>`, and those that `<link>` and `@import` name, with their
+//! `@font-face`s. What cannot be read is left out, without a message.
 
-use starfish_css::{Media, Stylesheet, media_matches, parse_stylesheet_within};
+use starfish_css::{FontFace, Media, Stylesheet, media_matches, parse_stylesheet_within};
 use starfish_dom::{Document, NodeId, NodeKind};
+use starfish_font::MAX_PAGE_FACES;
 use starfish_url::Url;
 
 use crate::charset::decode_css;
 use crate::loader::{Kind, Loader, Rights, elements, find_base};
 
-/// The limit of the compound selectors and declarations of all sheets of a page together, which take far more memory than
+/// The limit of the compound selectors, declarations and ranges of characters of all sheets of a page together, which take far more memory than
 /// their text. The first rule that goes over it is dropped, and all after it, also those of a `<style>`. A sheet counts before
 /// those that it imports.
 pub const MAX_PAGE_PARTS: usize = 500_000;
@@ -19,10 +20,19 @@ const MAX_IMPORT_DEPTH: usize = 32;
 
 /// The sheets whose `media` is true of `media`, in document order, each after those that it imports. Each `<style>` is
 /// one of its own, so that an unclosed comment or block ends with its element. Without a loader there is only `<style>`.
-pub(crate) fn author_sheets(doc: &Document, media: &Media, loader: Option<&mut Loader>) -> Vec<Stylesheet> {
-    let mut sheets = Sheets { media, loader, left: MAX_PAGE_PARTS, open: Vec::new(), done: Vec::new() };
+/// And the `@font-face`s in them.
+pub(crate) fn author_sheets(doc: &Document, media: &Media, loader: Option<&mut Loader>) -> (Vec<Stylesheet>, Vec<PageFont>) {
+    let mut sheets = Sheets { media, loader, left: MAX_PAGE_PARTS, open: Vec::new(), done: Vec::new(), fonts: Vec::new() };
     sheets.add_all(doc);
-    sheets.done
+    (sheets.done, sheets.fonts)
+}
+
+/// An `@font-face`, and where its files are.
+pub(crate) struct PageFont {
+    pub rule: FontFace,
+    pub sources: Vec<Url>,
+    /// Of the sheet that it is in.
+    pub rights: Rights,
 }
 
 struct Sheets<'a> {
@@ -33,6 +43,7 @@ struct Sheets<'a> {
     /// The sheet that is being added, after those that import it.
     open: Vec<Url>,
     done: Vec<Stylesheet>,
+    fonts: Vec<PageFont>,
 }
 
 impl Sheets<'_> {
@@ -69,12 +80,17 @@ impl Sheets<'_> {
 
     /// The addresses in `css` start from `base`, and `rights` say what they can reach.
     fn add(&mut self, css: String, base: Option<&Url>, rights: Rights) {
-        let sheet = parse_stylesheet_within(&css, self.media, &mut self.left);
+        let mut sheet = parse_stylesheet_within(&css, self.media, &mut self.left);
         // It is not needed while the others are read.
         drop(css);
         for address in &sheet.imports {
             self.add_linked(address, base, rights);
         }
+        let room = MAX_PAGE_FACES - self.fonts.len();
+        self.fonts.extend(sheet.font_faces.drain(..).take(room).map(|rule| {
+            let sources = rule.sources.iter().filter_map(|address| Url::parse(address, base)).collect();
+            PageFont { rule, sources, rights }
+        }));
         self.done.push(sheet);
     }
 
@@ -140,7 +156,7 @@ mod tests {
     fn texts_within(html: &str, folder: &Path, left: u64) -> (Vec<String>, u64) {
         let mut loader = loader(folder);
         loader.text = left;
-        let sheets = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader));
+        let (sheets, _) = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader));
         let text = |sheet: &Stylesheet| {
             let mut out = String::new();
             for rule in &sheet.rules {
@@ -175,7 +191,7 @@ mod tests {
         // Itself and the two of `data:`, and what is there for one that is from here. The page is a local one.
         for (private, count) in [(false, 3), (true, 5), (false, 3)] {
             let mut page = loader(Path::new("/"));
-            let mut sheets = Sheets { media: &Media::default(), loader: Some(&mut page), left: 1000, open: Vec::new(), done: Vec::new() };
+            let mut sheets = Sheets { media: &Media::default(), loader: Some(&mut page), left: 1000, open: Vec::new(), done: Vec::new(), fonts: Vec::new() };
             sheets.add(css.clone(), None, Rights { files: false, private });
             assert_eq!(sheets.done.len(), count);
         }
@@ -183,8 +199,8 @@ mod tests {
 
     /// The red, green and blue of the corner of the page.
     fn corner(html: &str, folder: &Path) -> [u8; 3] {
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        let [r, g, b, _] = render(html, None, 10.0, Some(&mut loader(folder)), &fonts).pixel(0, 0).unwrap();
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        let [r, g, b, _] = render(html, None, 10.0, Some(&mut loader(folder)), &mut fonts).pixel(0, 0).unwrap();
         [r, g, b]
     }
 
@@ -327,9 +343,9 @@ mod tests {
         let folder = folder("no-loader");
         let absolute = format!("<link rel=stylesheet href='{}/r.css'>", folder.display());
         assert_eq!(texts(&absolute, Path::new("/elsewhere")), [RED]);
-        assert!(author_sheets(&starfish_html::parse(&absolute), &Media::default(), None).is_empty());
+        assert!(author_sheets(&starfish_html::parse(&absolute), &Media::default(), None).0.is_empty());
         let html = "<style>@import 'data:text/css,a{}';</style>";
-        assert_eq!(author_sheets(&starfish_html::parse(html), &Media::default(), None).len(), 1);
+        assert_eq!(author_sheets(&starfish_html::parse(html), &Media::default(), None).0.len(), 1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -367,7 +383,7 @@ mod tests {
         std::fs::write(folder.join("half.css"), "a{}".repeat(half)).unwrap();
         std::fs::write(folder.join("main.css"), format!("@import 'half.css';{}", "a{}".repeat(half - 2))).unwrap();
         let count = |html: &str| {
-            let sheets = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader(&folder)));
+            let (sheets, _) = author_sheets(&starfish_html::parse(html), &Media::default(), Some(&mut loader(&folder)));
             sheets.iter().map(|sheet| sheet.rules.len()).collect::<Vec<usize>>()
         };
         let link = "<link rel=stylesheet href=main.css>";
@@ -386,7 +402,7 @@ mod tests {
             let file = std::fs::File::create(folder.join("large.css")).unwrap();
             file.set_len(MAX_PAGE_SHEETS + more).unwrap();
             let doc = starfish_html::parse("<link rel=stylesheet href=large.css>");
-            assert_eq!(author_sheets(&doc, &Media::default(), Some(&mut loader(&folder))).len(), count);
+            assert_eq!(author_sheets(&doc, &Media::default(), Some(&mut loader(&folder))).0.len(), count);
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

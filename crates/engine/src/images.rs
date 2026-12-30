@@ -158,13 +158,13 @@ mod tests {
     }
 
     fn render_html(html: &str, folder: &Path) -> Pixmap {
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        render(html, Some("body{margin:0} img{display:block}"), 50.0, Some(&mut loader(folder)), &fonts)
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        render(html, Some("body{margin:0} img{display:block}"), 50.0, Some(&mut loader(folder)), &mut fonts)
     }
 
     fn display(html: &str, folder: &Path) -> String {
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        dump(DumpStage::Display, html, Some("body{margin:0}"), 800.0, Some(&mut loader(folder)), &fonts)
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        dump(DumpStage::Display, html, Some("body{margin:0}"), 800.0, Some(&mut loader(folder)), &mut fonts)
     }
 
     // From starfish-rs crates/paint/src/image_store.rs @ 1a56606.
@@ -302,8 +302,8 @@ mod tests {
     #[test]
     fn without_a_loader_no_file_is_read() {
         let html = format!("<img src='{FIXTURES}d16.png'>");
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        let has_image = |loader| dump(DumpStage::Display, &html, None, 100.0, loader, &fonts).lines().any(|line| line.starts_with("I "));
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        let mut has_image = |loader| dump(DumpStage::Display, &html, None, 100.0, loader, &mut fonts).lines().any(|line| line.starts_with("I "));
         assert!(!has_image(None) && has_image(Some(&mut loader(Path::new("/")))));
     }
 

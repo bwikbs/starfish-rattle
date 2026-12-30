@@ -9,7 +9,7 @@ use starfish_style::{
     ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree, VerticalAlign,
 };
 
-use crate::{FontDb, Loader, image_size, load_images, style_page};
+use crate::{FontDb, Loader, image_size, load_images, load_page_fonts, style_page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpStage { Dom, Style, Layout, Display }
@@ -21,15 +21,16 @@ pub fn dump(
     css: Option<&str>,
     viewport_width: f32,
     mut loader: Option<&mut Loader>,
-    fonts: &FontDb,
+    fonts: &mut FontDb,
 ) -> String {
-    let (doc, styled, images) = style_page(html, css, viewport_width, loader.as_deref_mut());
+    let (doc, styled, images, faces) = style_page(html, css, viewport_width, loader.as_deref_mut());
     match stage {
         DumpStage::Dom => return doc.serialize(doc.root()) + "\n",
         DumpStage::Style => return dump_styles(&doc, &styled),
         DumpStage::Layout | DumpStage::Display => {}
     }
-    let images = load_images(&doc, images, loader);
+    let images = load_images(&doc, images, loader.as_deref_mut());
+    load_page_fonts(&doc, &styled, faces, loader, fonts);
     let tree = layout(&doc, &styled, Viewport::from_width(viewport_width), &images.sizes(), &FontMeasurer(fonts));
     if stage == DumpStage::Layout {
         return dump_boxes(&tree);
@@ -191,12 +192,16 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
     out
 }
 
-/// `T`, or `U <mono> <italic> <letter-spacing>` for text that M1 did not have.
+/// `T`, or `U <mono> <italic> <letter-spacing>` for text that M1 did not have, with `+<groups>/<groups>` after the `U` for
+/// the page's faces before and after the font of the system.
 fn kind(font: &FontSpec) -> String {
-    if !font.families.mono && !font.italic && font.letter_spacing == 0.0 {
+    let (before, after) = font.families.groups();
+    let list = |groups: &[u8]| groups.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    let page = if before.is_empty() && after.is_empty() { String::new() } else { format!("+{}/{}", list(before), list(after)) };
+    if page.is_empty() && !font.families.mono && !font.italic && font.letter_spacing == 0.0 {
         return "T".to_string();
     }
-    format!("U {} {} {}", font.families.mono as u8, font.italic as u8, bits(font.letter_spacing))
+    format!("U{page} {} {} {}", font.families.mono as u8, font.italic as u8, bits(font.letter_spacing))
 }
 
 fn rect(r: &Rect) -> String {
@@ -264,8 +269,8 @@ mod tests {
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/demo.html");
 
     fn dump_page(stage: DumpStage, html: &str) -> String {
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        dump(stage, html, None, 800.0, None, &fonts)
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        dump(stage, html, None, 800.0, None, &mut fonts)
     }
 
     #[test]
@@ -302,8 +307,8 @@ mod tests {
         let css = "p { box-sizing: border-box; min-width: 1px; max-height: 50%; position: fixed; top: 2px; right: 3px; left: 4px; \
                    clear: both; flex: 2 3 auto; gap: 1px 2px; opacity: .5; list-style: square; font-size: 1px; \
                    justify-content: center; align-self: end; text-decoration: underline overline }";
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
-        let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, None, &fonts);
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, ..FontPaths::default() }).unwrap();
+        let styles = dump(DumpStage::Style, "<p>", Some(css), 800.0, None, &mut fonts);
         let p = styles.lines().find(|l| l.contains(" p ")).unwrap();
         for field in [
             "box-sizing=BorderBox min=3f800000px,auto max=auto,42480000%",
@@ -360,10 +365,10 @@ mod tests {
     #[test]
     fn a_heading_that_just_fits() {
         let bold = Some(starfish_font::DEFAULT_BOLD_PATH);
-        let fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, bold, ..FontPaths::default() }).unwrap();
+        let mut fonts = load_fonts(&FontPaths { regular: DEFAULT_REGULAR_PATH, bold, ..FontPaths::default() }).unwrap();
         for (width, lines) in [("144.667px", 1), ("144.6px", 2)] {
             let html = format!("<!doctype html><h3 style='width:{width}'>The more city</h3>");
-            let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &fonts);
+            let boxes = dump(DumpStage::Layout, &html, None, 800.0, None, &mut fonts);
             assert_eq!(boxes.matches("LineBox").count(), lines, "{width}: {boxes}");
         }
     }

@@ -12,6 +12,8 @@ pub struct Response {
     pub status: u16,
     /// Without other values that the server sent for it.
     pub content_type: Option<String>,
+    /// The page that may use it, if it is one of another server: `Access-Control-Allow-Origin`.
+    pub allow_origin: Option<String>,
     /// Where a redirect goes to. Such a response has no `body` here.
     pub location: Option<String>,
     pub body: Vec<u8>,
@@ -44,7 +46,7 @@ pub fn read_response<R: Read>(from: &mut R, max_body: u64) -> Result<Response, F
     };
     let is_chunked = head.can_be_chunked && head.list("transfer-encoding").iter().any(|v| v.eq_ignore_ascii_case("chunked"));
     let length = if is_chunked { None } else { head.length()? };
-    let mut response = Response { status: head.status, content_type: head.content_type(), location: head.location()?, body: Vec::new() };
+    let mut response = Response { status: head.status, content_type: head.content_type(), allow_origin: head.allow_origin(), location: head.location()?, body: Vec::new() };
     if response.location.is_some() || matches!(head.status, 204 | 205 | 304) {
         return Ok(response);
     }
@@ -169,6 +171,12 @@ impl Head {
             }
         }
         found.map(str::to_string)
+    }
+
+    /// Several are as none, as in Chrome.
+    fn allow_origin(&self) -> Option<String> {
+        let values = self.values("access-control-allow-origin");
+        if let [value] = values[..] { Some(value.to_string()) } else { None }
     }
 
     fn location(&self) -> Result<Option<String>, String> {
@@ -468,6 +476,14 @@ mod tests {
     }
 
     /// Each as in Chrome.
+    #[test]
+    fn who_may_use_it() {
+        let read = |more: &str| read(&format!("HTTP/1.1 200 x\r\n{more}\r\nabc")).unwrap().allow_origin;
+        assert_eq!(read(""), None);
+        assert_eq!(read("access-control-ALLOW-origin:  * \r\n").as_deref(), Some("*"));
+        assert_eq!(read("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n"), None);
+    }
+
     #[test]
     fn locations() {
         let at = |status: u32, more: &str| read(&format!("HTTP/1.1 {status} x\r\n{more}\r\nabc")).map(|r| (r.location, r.body));

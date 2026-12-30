@@ -210,7 +210,7 @@ impl Families {
     }
 
     /// The groups to ask before the fonts of the system, and those after them.
-    pub(crate) fn groups(&self) -> (&[u8], &[u8]) {
+    pub fn groups(&self) -> (&[u8], &[u8]) {
         self.page[..self.count as usize].split_at(self.first as usize)
     }
 }
