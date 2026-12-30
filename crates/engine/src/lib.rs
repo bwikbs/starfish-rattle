@@ -140,7 +140,7 @@ fn clamp_dimension(px: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starfish_font::{DEFAULT_REGULAR_PATH, FontSpec};
+    use starfish_font::{DEFAULT_REGULAR_PATH, Families, FontSpec};
 
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/demo.html");
     const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/page.html");
@@ -300,7 +300,7 @@ mod tests {
         let mono = Some(starfish_font::DEFAULT_MONO_PATH);
         let width = |mono, mono_bold| {
             let fonts = load_fonts(&FontPaths { regular, mono, mono_bold, ..FontPaths::default() }).unwrap();
-            let font = FontSpec { mono: true, weight: 700, italic: false, size: 2048.0, letter_spacing: 0.0 };
+            let font = FontSpec { families: Families::MONO, weight: 700, italic: false, size: 2048.0, letter_spacing: 0.0 };
             fonts.advance_width("i", &font)
         };
         assert_eq!(width(Some(DEMO), mono), width(None, None));

@@ -193,10 +193,10 @@ fn dump_commands(cmds: &[PaintCmd], images: &ImageStore) -> String {
 
 /// `T`, or `U <mono> <italic> <letter-spacing>` for text that M1 did not have.
 fn kind(font: &FontSpec) -> String {
-    if !font.mono && !font.italic && font.letter_spacing == 0.0 {
+    if !font.families.mono && !font.italic && font.letter_spacing == 0.0 {
         return "T".to_string();
     }
-    format!("U {} {} {}", font.mono as u8, font.italic as u8, bits(font.letter_spacing))
+    format!("U {} {} {}", font.families.mono as u8, font.italic as u8, bits(font.letter_spacing))
 }
 
 fn rect(r: &Rect) -> String {

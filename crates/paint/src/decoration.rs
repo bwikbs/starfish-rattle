@@ -83,7 +83,7 @@ impl<'a> Decorations<'a> {
         let Some(decorations) = style.decorations.as_deref() else { return };
         let b = self.tree.get(id);
         let content = b.dimensions.content;
-        let font = font_of(style);
+        let font = font_of(style, self.fonts);
         let ascent_at = |size: f32| self.fonts.line_metrics(&FontSpec { size, ..font }).ascent;
         let ascent = ascent_at(font.size);
         // Words of one text meet on a whole pixel, so that there is no seam.

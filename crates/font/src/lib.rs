@@ -22,10 +22,23 @@ pub const MAX_FONT_PX: f32 = 4096.0;
 // shortcut: the page repeats a long list for each word; raise it if a page has a known name after more.
 const MAX_FAMILIES: usize = 32;
 
+/// Which fonts a `font-family` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Families {
+    /// Whether the first name that is known is of a monospace font.
+    pub mono: bool,
+}
+
+impl Families {
+    /// Those of a list without a known name, and of `monospace`.
+    pub const SANS: Families = Families { mono: false };
+    pub const MONO: Families = Families { mono: true };
+}
+
 /// What picks a face, its size and how it is written.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontSpec {
-    pub mono: bool,
+    pub families: Families,
     pub weight: u16,
     pub italic: bool,
     pub size: f32,
@@ -33,24 +46,16 @@ pub struct FontSpec {
     pub letter_spacing: f32,
 }
 
-/// Whether the first name in a `font-family` that is known is of a monospace font.
-pub fn is_mono(family: &[String]) -> bool {
+/// Whether the name is one of a font that is here, and if so whether that is a monospace one.
+fn system_family(name: &str) -> Option<bool> {
     const MONO: [&str; 8] =
         ["monospace", "ui-monospace", "Courier", "Courier New", "Consolas", "Menlo", "Monaco", "DejaVu Sans Mono"];
     const OTHER: [&str; 13] = [
         "sans-serif", "serif", "system-ui", "ui-sans-serif", "ui-serif", "cursive", "fantasy", "DejaVu Sans",
         "DejaVu Serif", "Arial", "Helvetica", "Times", "Times New Roman",
     ];
-    for name in family.iter().take(MAX_FAMILIES) {
-        let is_in = |known: &[&str]| known.iter().any(|k| k.eq_ignore_ascii_case(name));
-        if is_in(&MONO) {
-            return true;
-        }
-        if is_in(&OTHER) {
-            return false;
-        }
-    }
-    false
+    let is_in = |known: &[&str]| known.iter().any(|k| k.eq_ignore_ascii_case(name));
+    if is_in(&MONO) { Some(true) } else { is_in(&OTHER).then_some(false) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,11 +105,16 @@ impl FontDb {
         Ok(FontDb { fallback: Some(Face::parse(data)?), ..self })
     }
 
-    /// The bold face from weight 600 on. Without a monospace face it is as if `mono` were not set, and
+    /// What a `font-family` is in a `FontSpec`.
+    pub fn families(&self, list: &[String]) -> Families {
+        Families { mono: list.iter().take(MAX_FAMILIES).find_map(|name| system_family(name)).unwrap_or(false) }
+    }
+
+    /// The bold face from weight 600 on. Without a monospace face it is as if it were not named, and
     /// without a bold one as if the weight were less.
     pub fn face_for(&self, font: &FontSpec) -> FaceId {
         let is_bold = font.weight >= 600;
-        match (font.mono && self.mono.is_some(), is_bold) {
+        match (font.families.mono && self.mono.is_some(), is_bold) {
             (true, true) if self.mono_bold.is_some() => FaceId::MonoBold,
             (true, _) => FaceId::Mono,
             (false, true) if self.bold.is_some() => FaceId::Bold,
@@ -127,7 +137,7 @@ impl FontDb {
     /// monospace, the regular one, and the fallback. Without any, glyph 0 of that of `font`.
     fn find(&self, c: char, font: &FontSpec) -> (FaceId, u16) {
         let own = self.face_for(font);
-        for id in [own, self.face_for(&FontSpec { mono: false, ..*font }), FaceId::Regular, FaceId::Fallback] {
+        for id in [own, self.face_for(&FontSpec { families: Families::SANS, ..*font }), FaceId::Regular, FaceId::Fallback] {
             if let Some(glyph) = self.face(id).glyph_index(c) {
                 return (id, glyph);
             }
@@ -445,11 +455,11 @@ mod tests {
     }
 
     fn mono(weight: u16) -> FontSpec {
-        FontSpec { mono: true, ..font(weight, 16.0) }
+        FontSpec { families: Families::MONO, ..font(weight, 16.0) }
     }
 
     fn font(weight: u16, size: f32) -> FontSpec {
-        FontSpec { mono: false, weight, italic: false, size, letter_spacing: 0.0 }
+        FontSpec { families: Families::SANS, weight, italic: false, size, letter_spacing: 0.0 }
     }
 
     fn glyph(f: &FontDb, c: char) -> u16 {
@@ -539,7 +549,8 @@ mod tests {
 
     #[test]
     fn the_first_known_family_counts() {
-        let is_mono = |names: &str| is_mono(&names.split(',').map(str::to_string).collect::<Vec<_>>());
+        let f = db();
+        let is_mono = |names: &str| f.families(&names.split(',').map(str::to_string).collect::<Vec<_>>()).mono;
         for names in ["monospace", "MonoSpace", "Foo,Consolas,sans-serif", "SFMono-Regular,Menlo", "Courier New"] {
             assert!(is_mono(names), "{names}");
         }
