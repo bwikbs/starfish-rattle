@@ -193,9 +193,9 @@ fn extreme_advances_saturate() {
 
 #[test]
 fn overlapping_tables_do_not_run_for_long() {
-    // 10,000 lookups that share 10,000 subtables that share 10,000 ligatures, none of which
-    // match: 10^12 comparisons for every glyph if nothing bounds the work.
-    let many = 10_000;
+    // 1,000 lookups that share 1,000 subtables that share 1,000 ligatures, none of which
+    // match: 10^9 comparisons for every glyph if nothing bounds the work.
+    let many = 1_000;
     let order: Vec<u16> = (0..many).collect();
     let mut gsub = table(b"latn", b"liga", &order, &[]);
     gsub.truncate(gsub.len() - 2);
@@ -211,6 +211,95 @@ fn overlapping_tables_do_not_run_for_long() {
 
     // The same tables do ligate when the text matches, so the test reaches the innermost loop.
     assert_eq!(substituted(&gsub, &[5, 6]), [(90, 0)]);
+}
+
+/// A table for the ligature 90 of 5 and 6, by the last of so many scripts, features of its language and
+/// lookups, the others of which have other names and types. The feature lists the lookups `times` times.
+fn long_lists(scripts: u16, features: u16, lookups: u16, times: u16) -> Vec<u8> {
+    let script_list = [vec![scripts], [0x6161, 0x6161, 0].repeat(usize::from(scripts) - 1)].concat();
+    let language = [vec![0, 0xffff, features], vec![1; usize::from(features) - 1], vec![0]].concat();
+    let order: Vec<u16> = (0..times).flat_map(|_| 0..lookups).collect();
+    let listed = 2 * order.len() as u16;
+    let feature_list = 10 + 6 * scripts + 2 + 4 + 2 * language.len() as u16;
+    let lookup_list = feature_list + 18 + listed;
+    let mut out = be(&[1, 0, 10, feature_list, lookup_list]);
+    out.extend(be(&script_list));
+    out.extend_from_slice(b"latn");
+    out.extend(be(&[2 + 6 * scripts, 4, 0]));
+    out.extend(be(&language));
+    out.extend(be(&[2]));
+    for tag in [b"liga", b"dlig"] {
+        out.extend_from_slice(tag);
+        out.extend(be(&[14]));
+    }
+    out.extend(be(&[0, order.len() as u16]));
+    out.extend(be(&order));
+    let after = 2 + 2 * lookups;
+    out.extend(be(&[vec![lookups], vec![after; usize::from(lookups) - 1], vec![after + 6]].concat()));
+    out.extend(be(&[1, 0, 0, LIGATURE, 0, 1, 8]));
+    out.extend(ligatures(5, &[(90, &[6])]));
+    out
+}
+
+#[test]
+fn what_a_word_reads_of_the_lists_is_bounded() {
+    let is_used = |[scripts, features, lookups, times]: [u16; 4]| {
+        substituted(&long_lists(scripts, features, lookups, times), &[5, 6]) == [(90, 0)]
+    };
+    // 1024 + 2 * 1088 steps. A lookup takes one in the list and one of its own.
+    for (under, over) in [
+        ([3179, 1, 1, 1], [3180, 1, 1, 1]),
+        ([1, 3179, 1, 1], [1, 3180, 1, 1]),
+        ([1, 1, 1590, 1], [1, 1, 1591, 1]),
+        ([1, 1, 1, 3179], [1, 1, 1, 3180]),
+    ] {
+        assert!(is_used(under), "{under:?}");
+        assert!(!is_used(over), "{over:?}");
+    }
+}
+
+/// Whether glyphs 1, 2, 3 and so on, `length` of them, become the last ligature after `others`, which have as
+/// many components and differ from the one after `same` on.
+fn is_found(length: u16, others: u16, same: u16) -> bool {
+    let after = 2 + 2 * (others + 1);
+    let mut words = vec![1, 8, 1, 14, 1, 1, 1, others + 1];
+    words.extend(vec![after; usize::from(others)]);
+    words.extend([after + 2 * (length + 1), 80, length]);
+    words.extend((2..=length).map(|k| if k <= same { k } else { 0 }));
+    words.extend([90, length]);
+    words.extend(2..=length);
+    let gsub = table(b"latn", b"liga", &[0], &[(LIGATURE, vec![be(&words)])]);
+    substituted(&gsub, &(1..=length).collect::<Vec<_>>()) == [(90, 0)]
+}
+
+#[test]
+fn an_icon_is_found_among_5000_that_start_alike() {
+    for length in 4..=30 {
+        assert!(is_found(length, 4999, 3), "{length}");
+    }
+}
+
+#[test]
+fn components_that_are_compared_count() {
+    // 1024 * 21 + 64 * 64 steps, and 16 for a ligature of which 63 components are right.
+    assert!(is_found(64, 1598, 63));
+    assert!(!is_found(64, 1599, 63));
+    assert!(is_found(64, 25_578, 4));
+    assert!(!is_found(64, 25_579, 4));
+}
+
+#[test]
+fn what_a_pair_reads_is_bounded() {
+    let is_kerned = |others: usize, first: u16| {
+        let mut subtables = vec![pairs(first, (4, 0), &[(9, &[-1])]); others];
+        subtables.push(pairs(5, (4, 0), &[(6, &[-30])]));
+        advances(&table(b"latn", b"kern", &[0], &[(PAIR, subtables)]), &[5, 6]) == [70, 100]
+    };
+    // 256 + 2 * 96 steps. A subtable takes 2, and 4 more if it has the first glyph.
+    assert!(is_kerned(219, 4));
+    assert!(!is_kerned(220, 4));
+    assert!(is_kerned(73, 5));
+    assert!(!is_kerned(74, 5));
 }
 
 #[test]

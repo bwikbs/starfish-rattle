@@ -5,9 +5,9 @@ use crate::read::{Reader, u16_at, u32_at};
 
 const MAX_DEPTH: u32 = 32;
 
-/// Limits the points and components of one glyph together. `maxp` has 16 bits for the number of
-/// points, so no valid glyph gets here, but a small file can nest components into billions.
-const MAX_WORK: usize = 1 << 17;
+/// Limits the points and components of one glyph together. A small file can nest components into
+/// billions. The largest real glyph that was found, of Handjet, has 10,615.
+pub const MAX_POINTS: usize = 1 << 14;
 
 pub struct Tables<'a> {
     pub loca: &'a [u8],
@@ -41,11 +41,13 @@ impl<'a> Tables<'a> {
     }
 }
 
-pub fn outline(tables: &Tables, id: u16) -> Option<Vec<PathSeg>> {
+/// Adds the points and components that it reads to `points`, also if there is no outline then. With
+/// more than `MAX_POINTS` it stops.
+pub fn outline(tables: &Tables, id: u16, points: &mut usize) -> Option<Vec<PathSeg>> {
     let mut outliner = Outliner {
         tables,
         segments: Vec::new(),
-        work_left: MAX_WORK,
+        points,
     };
     outliner.glyph(tables.glyph(id)?, IDENTITY, 0)?;
 
@@ -134,10 +136,15 @@ impl Point {
 struct Outliner<'a> {
     tables: &'a Tables<'a>,
     segments: Vec<PathSeg>,
-    work_left: usize,
+    points: &'a mut usize,
 }
 
 impl Outliner<'_> {
+    fn charge(&mut self, points: usize) -> Option<()> {
+        *self.points += points;
+        (*self.points <= MAX_POINTS).then_some(())
+    }
+
     /// `None` discards the whole outline, not only this component.
     fn glyph(&mut self, data: &[u8], transform: Transform, depth: u32) -> Option<()> {
         if depth >= MAX_DEPTH {
@@ -153,7 +160,7 @@ impl Outliner<'_> {
             return self.simple(r, usize::from(contours as u16), transform);
         }
         while let Some(component) = read_component(&mut r) {
-            self.work_left = self.work_left.checked_sub(1)?;
+            self.charge(1)?;
             if let Some(data) = self.tables.glyph(component.glyph) {
                 self.glyph(data, transform.combine(component.transform), depth + 1)?;
             }
@@ -178,7 +185,7 @@ impl Outliner<'_> {
         if points == 1 {
             return Some(());
         }
-        self.work_left = self.work_left.checked_sub(points)?;
+        self.charge(points)?;
         let instructions = usize::from(r.u16()?);
         r.take(instructions)?;
 

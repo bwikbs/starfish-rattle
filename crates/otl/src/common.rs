@@ -4,13 +4,11 @@
 // A font is untrusted: every read is checked, and `None` means "not there or malformed".
 
 /// Offsets in a font may overlap, so a small table can describe an enormous amount of work.
-/// Every subtable and ligature tried costs one step, and shaping stops when they run out.
-pub(crate) fn work_budget(glyph_count: usize) -> usize {
-    glyph_count.saturating_mul(1024).saturating_add(16384)
-}
-
-pub(crate) fn charge(budget: &mut usize) -> Option<()> {
-    *budget = budget.checked_sub(1)?;
+/// Every entry of a list, lookup, subtable and ligature read costs steps, about by its time, and shaping
+/// stops when they run out.
+// shortcut: 1 MB of text can still take some seconds; count for the whole page if that is too much.
+pub(crate) fn charge(budget: &mut usize, steps: usize) -> Option<()> {
+    *budget = budget.checked_sub(steps)?;
     Some(())
 }
 
@@ -29,15 +27,16 @@ pub(crate) fn table_at(data: &[u8], at: usize) -> Option<&[u8]> {
 
 /// The lookups that `feature` lists for the default language of `latn`, or of `DFLT` in a table
 /// without `latn`, in the order they apply: by lookup index, each once.
-pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4]) -> Option<Vec<u16>> {
+pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4], budget: &mut usize) -> Option<Vec<u16>> {
     if u16_at(table, 0)? != 1 {
         return None;
     }
     let scripts = table_at(table, 4)?;
     let features = table_at(table, 6)?;
-    let script = script_table(scripts, b"latn").or_else(|| script_table(scripts, b"DFLT"))?;
+    let script = script_table(scripts, b"latn", budget).or_else(|| script_table(scripts, b"DFLT", budget))?;
     let language = table_at(script, 0)?;
     for i in 0..usize::from(u16_at(language, 4)?) {
+        charge(budget, 1)?;
         let record = 2 + 6 * usize::from(u16_at(language, 6 + 2 * i)?);
         if features.get(record..record + 4) != Some(&feature[..]) {
             continue;
@@ -45,6 +44,7 @@ pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4]) -> Option<Vec<u16
         let list = table_at(features, record + 4)?;
         let mut lookups = Vec::new();
         for j in 0..usize::from(u16_at(list, 2)?) {
+            charge(budget, 1)?;
             lookups.push(u16_at(list, 4 + 2 * j)?);
         }
         lookups.sort();
@@ -54,12 +54,15 @@ pub(crate) fn feature_lookups(table: &[u8], feature: &[u8; 4]) -> Option<Vec<u16
     None
 }
 
-fn script_table<'a>(scripts: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    let count = usize::from(u16_at(scripts, 0)?);
-    let record = (0..count)
-        .map(|i| 2 + 6 * i)
-        .find(|&record| scripts.get(record..record + 4) == Some(&tag[..]))?;
-    table_at(scripts, record + 4)
+fn script_table<'a>(scripts: &'a [u8], tag: &[u8; 4], budget: &mut usize) -> Option<&'a [u8]> {
+    for i in 0..usize::from(u16_at(scripts, 0)?) {
+        charge(budget, 1)?;
+        let record = 2 + 6 * i;
+        if scripts.get(record..record + 4) == Some(&tag[..]) {
+            return table_at(scripts, record + 4);
+        }
+    }
+    None
 }
 
 /// The subtables of lookup `index` that have type `kind`, directly or through `extension`.
@@ -70,6 +73,7 @@ pub(crate) fn subtables<'a>(
     extension: u16,
     budget: &mut usize,
 ) -> Option<Vec<&'a [u8]>> {
+    charge(budget, 1)?;
     // shortcut: LookupFlag is ignored because the interface has no GDEF glyph classes; needed
     // once text with combining marks is shaped.
     let lookup = table_at(table_at(table, 8)?, 2 + 2 * usize::from(index))?;
@@ -79,7 +83,7 @@ pub(crate) fn subtables<'a>(
         return Some(found);
     }
     for i in 0..usize::from(u16_at(lookup, 4)?) {
-        charge(budget)?;
+        charge(budget, 1)?;
         let Some(subtable) = table_at(lookup, 6 + 2 * i) else { continue };
         if lookup_kind == kind {
             found.push(subtable);

@@ -1,5 +1,5 @@
 use crate::PathSeg::{self, Close, LineTo, MoveTo, QuadTo};
-use crate::{Face, FaceError};
+use crate::{Extent, Face, FaceError};
 
 const ON: u8 = 1;
 const OFF: u8 = 0;
@@ -377,6 +377,113 @@ fn bounds_the_work_for_nested_components() {
     assert_eq!(face.outline_glyph(30), None);
 }
 
+fn points(count: usize) -> Vec<u8> {
+    let points: Vec<_> = (0..count as i32).map(|i| (ON, i % 2, i % 3)).collect();
+    simple(&[&points])
+}
+
+fn is_sound(glyphs: &[Vec<u8>]) -> bool {
+    face(glyphs).check(&mut 1_000_000).is_some()
+}
+
+#[test]
+fn check_limits_the_points_and_components_of_a_glyph() {
+    assert!(is_sound(&[triangle(), points(16384)]));
+    assert!(!is_sound(&[triangle(), points(16385)]));
+    let twice = composite(&[&[0x0003, 0, 0, 0], &[0x0003, 0, 5, 0]]);
+    assert!(is_sound(&[points(8191), twice.clone()]));
+    assert!(!is_sound(&[points(8192), twice]));
+    // Components of a glyph without points.
+    let empty = |count| composite(&vec![&[0x0003, 0, 0, 0][..]; count]);
+    assert!(is_sound(&[vec![], empty(16384)]));
+    assert!(!is_sound(&[vec![], empty(16385)]));
+}
+
+#[test]
+fn check_limits_the_length_and_the_box() {
+    // Down and up 1 em, 256 times. The way to the first point does not count.
+    let comb = |last| {
+        let mut points: Vec<_> = (1..=256).map(|i| (ON, 0, i % 2 * 1000)).collect();
+        points.push((ON, last, 0));
+        simple(&[&points])
+    };
+    assert!(is_sound(&[comb(0)]));
+    assert!(!is_sound(&[comb(1)]));
+    let area = |width, height| {
+        let box_ = [(ON, 0, 0), (ON, width, 0), (ON, width, height), (ON, 0, height)];
+        let extent = face(&[triangle(), simple(&[&box_]), triangle()]).check(&mut 100);
+        extent.map(|e| (e.points, e.area))
+    };
+    // A quarter of the height is what a slanted one is wider.
+    assert_eq!(area(15000, 4000), Some((4, 64.0)));
+    assert_eq!(area(15001, 4000), None);
+    assert_eq!(area(0, 16000), Some((4, 64.0)));
+    assert_eq!(area(0, 16001), None);
+    // The control points of curves count.
+    let bent = |y| simple(&[&[(ON, 0, 0), (OFF, 0, y), (ON, 1, 0)]]);
+    assert!(is_sound(&[bent(15000)]));
+    assert!(!is_sound(&[bent(16001)]));
+}
+
+#[test]
+fn check_counts_what_it_reads_for_all_faces() {
+    let after = |glyphs: &[Vec<u8>], mut left: usize| {
+        let extent = face(glyphs).check(&mut left);
+        (extent.map(|e| e.points), left)
+    };
+    // Each triangle has five segments, and a contour of a point three.
+    let three = [triangle(), triangle(), composite(&[&[0x0003, 0, 0, 0]])];
+    assert_eq!(after(&three, 100), (Some(4), 85));
+    assert_eq!(after(&three, 15), (Some(4), 0));
+    assert_eq!(after(&three, 14), (None, 0));
+    assert_eq!(after(&[simple(&[&[(ON, 0, 0)][..]; 20])], 100), (Some(20), 40));
+    // A refused glyph, and one that ends too early, which is not drawn but does no harm.
+    assert_eq!(after(&[triangle(), points(16385)], 100_000), (None, 83_610));
+    let mut cut = points(50);
+    cut.truncate(80);
+    assert_eq!(after(&[triangle(), cut], 100), (Some(3), 45));
+    // 32 times into itself, with one component each.
+    assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (Some(0), 68));
+    assert_eq!(face(&[vec![]]).check(&mut 0), Some(Extent { points: 0, area: 0.0 }));
+}
+
+#[test]
+fn check_of_nested_components_ends_soon() {
+    let twice = |id: i32| composite(&[&[0x0003, id, 0, 0], &[0x0003, id, 0, 0]]);
+    let mut glyphs = vec![triangle()];
+    glyphs.extend((0..30).map(twice));
+    let mut left = 1_000_000;
+    assert_eq!(face(&glyphs).check(&mut left), None);
+    // Up to 2^11 triangles that are drawn, and the first glyph with more.
+    assert!(left > 950_000, "{left}");
+}
+
+#[test]
+fn takes_up_to_64_tables() {
+    let with = |count: usize| {
+        let mut all = tables(&[triangle()]);
+        all.resize(count - 1, (*b"AAAA", vec![]));
+        all.push((*b"GSUB", vec![7]));
+        Face::parse(file(&all))
+    };
+    assert_eq!(with(64).ok().unwrap().table(*b"GSUB"), Some(&[7][..]));
+    assert_eq!(with(65).err(), Some(FaceError::TooManyTables));
+}
+
+#[test]
+fn x_height_is_the_top_of_x() {
+    let with = |code: u32, glyph: Vec<u8>| {
+        let mut format12 = words(&[12, 0]);
+        format12.extend(longs(&[0, 0, 1, code, code, 1]));
+        let mut tables = tables(&[vec![], glyph]);
+        tables[0].1 = cmap(&[(3, 10, format12)]);
+        Face::parse(file(&tables)).ok().unwrap().x_height()
+    };
+    assert_eq!(with(0x78, simple(&[&[(ON, 0, -9), (OFF, 5, 70), (ON, 9, 60)]])), 70.0);
+    assert_eq!(with(0x78, vec![]), 0.0);
+    assert_eq!(with(0x79, triangle()), 0.0);
+}
+
 /// Calls every method. The results do not matter, only that it returns.
 fn use_all(data: Vec<u8>, glyph_step: usize) {
     let Ok(face) = Face::parse(data) else { return };
@@ -406,6 +513,7 @@ fn use_all(data: Vec<u8>, glyph_step: usize) {
     ] {
         face.glyph_index(c);
     }
+    let _ = (face.x_height(), face.check(&mut 100_000));
     for tag in [*b"GSUB", *b"GPOS", *b"glyf"] {
         face.table(tag);
     }
