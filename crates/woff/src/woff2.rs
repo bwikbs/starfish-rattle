@@ -663,6 +663,31 @@ mod tests {
         assert_eq!([3, 4, 5].map(|n| unpacked(&bound(1, &directory, &stored(&vec![1; n]))).is_some()), [false, true, false]);
     }
 
+    /// Each as in Chrome.
+    #[test]
+    fn what_is_after_the_stream_is_not_looked_at() {
+        let directory = [63, b'a', b'b', b'c', b'd', 4];
+        let of = |stream: &[u8]| unpacked(&bound(1, &directory, stream));
+        let sound = stored(&[1; 4]);
+        let font = of(&sound);
+        assert!(font.is_some());
+        for more in [&[0][..], &[0; 2], &[0; 3], &[0; 4], &[0; 100], &[0xFF; 5], &sound] {
+            assert_eq!(of(&[&sound, more].concat()), font, "{more:?}");
+        }
+        let (cut, half) = (&sound[..sound.len() - 1], stored(&[1; 2]));
+        for (what, stream) in [("cut", cut), ("cut, then zeros", &[cut, &[0; 4]].concat()), ("in two", &half.repeat(2))] {
+            assert_eq!(of(stream), None, "{what}");
+        }
+
+        let mut long = read("parts.woff2");
+        let packed = u32_at(&long, 20).unwrap();
+        long.extend([0; 8]);
+        let length = long.len();
+        put(&mut long, 8, length);
+        put(&mut long, 20, packed + 8);
+        assert_eq!(unpacked(&long), unpacked(&read("parts.woff2")));
+    }
+
     /// `good` with this after it, and what it says of metadata and private data.
     fn with_blocks(more: usize, blocks: [usize; 4]) -> bool {
         let mut data = file(&font());

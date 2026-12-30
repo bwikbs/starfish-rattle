@@ -39,14 +39,24 @@ fn a_stream_gives_as_much_as_the_limit_and_not_more() {
 }
 
 #[test]
-fn a_stream_that_is_cut_or_goes_on_gives_nothing() {
-    for (name, mut bytes, gives) in streams() {
+fn a_stream_that_is_cut_gives_nothing() {
+    for (name, bytes, gives) in streams() {
         if gives.is_some() && bytes.len() < 1000 {
             for len in 0..bytes.len() {
                 assert!(decode(&bytes[..len], 1 << 20).is_none(), "{name} cut at {len}");
             }
-            bytes.push(0);
-            assert!(decode(&bytes, 1 << 20).is_none(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn what_is_after_a_stream_is_not_looked_at() {
+    for (name, bytes, gives) in streams() {
+        if gives.is_some() {
+            let alone = decode(&bytes, 1 << 20);
+            for more in [&[0][..], &[0; 100], &[0xFF; 9], &bytes] {
+                assert!(decode(&[&bytes, more].concat(), 1 << 20) == alone, "{name} and {} bytes", more.len());
+            }
         }
     }
 }
