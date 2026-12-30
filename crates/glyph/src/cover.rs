@@ -98,7 +98,10 @@ fn add_line(cells: &mut [f32], stride: usize, from: (f64, f64), to: (f64, f64)) 
     let slope = (bottom.0 - top.0) / (bottom.1 - top.1);
     let (least, most) = (top.0.min(bottom.0), top.0.max(bottom.0));
     let (mut x, mut y) = top;
-    let rows = cells.chunks_exact_mut(stride).enumerate().take(bottom.1.ceil() as usize).skip(top.1 as usize);
+    // Above the end of the line, which is at most that of the cells, so this row is one of them.
+    let first = top.1 as usize;
+    // rattle: `skip` steps through each row above the line there, which takes seconds for many short lines far down.
+    let rows = (first..bottom.1.ceil() as usize).zip(cells[first * stride..].chunks_exact_mut(stride));
     for (row, cells) in rows {
         let next_y = bottom.1.min(row as f64 + 1.0);
         let next_x = (top.0 + (next_y - top.1) * slope).clamp(least, most);
