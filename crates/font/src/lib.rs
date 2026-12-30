@@ -7,7 +7,7 @@ use starfish_otl::{GlyphInfo, GlyphPosition};
 use starfish_ttf::Face;
 
 pub use starfish_glyph::GlyphBitmap;
-pub use starfish_ttf::{Extent, FaceError, PathSeg};
+pub use starfish_ttf::{FaceError, PathSeg};
 
 /// The default regular face, the file that starfish-rs embeds (md5 `6d5eb3d5b2ed190cab2be8a39e8877a5`).
 pub const DEFAULT_REGULAR_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";

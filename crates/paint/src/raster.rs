@@ -3,7 +3,7 @@
 // The shadows and the places of gradient stops are from raster.rs and gradient.rs @ 8866dd1.
 //! Draws a display list onto a white page.
 
-use starfish_font::{Extent, FontDb, FontSpec, ShapedGlyph};
+use starfish_font::{FontDb, FontSpec, ShapedGlyph};
 use starfish_glyph::{Coverage, MAX_COVER, cover};
 use starfish_layout::Rect;
 use starfish_raster::{Mask, Pixmap, RoundRect, Stop};
@@ -34,10 +34,6 @@ const MASK_LINE_COST: usize = 100;
 /// That of a line of a path, in each band that it is looked at in, and of each pixel that it goes through.
 const PATH_LINE_COST: usize = 20;
 const PATH_STEP_COST: usize = 12;
-
-/// That of a pixel in the largest box of a face, and of a point of the glyph with the most.
-const LETTER_PIXEL_COST: f32 = 4.0;
-const LETTER_POINT_COST: f32 = 75.0;
 
 /// From how many pixels on `fill_large` takes less time than what it stands for.
 const LARGE: i64 = 1 << 11;
@@ -297,14 +293,6 @@ fn cost_of_lines(lines: &[[f32; 4]], area: [i32; 4]) -> usize {
         sum + if is_seen { ((x1 - x0).abs().min(width) + (y1 - y0).abs().min(height)) as f64 } else { 0.0 }
     });
     lines.len() * bands(area).len() * PATH_LINE_COST + steps as usize * PATH_STEP_COST
-}
-
-/// The time of `letters` of a page's face in ns, at most. `cost` counts no text below 256 px, but such a letter can have
-/// many points and a box of many em.
-#[allow(dead_code)] // For the faces of `@font-face`.
-fn cost_of_letters(letters: usize, size: f32, extent: &Extent) -> usize {
-    let one = size * size * extent.area * LETTER_PIXEL_COST + extent.points as f32 * LETTER_POINT_COST;
-    (letters as f32 * one) as usize
 }
 
 /// `area` in parts that `cover` takes.
@@ -758,16 +746,6 @@ mod tests {
             color: RED,
             ascent: 15.0,
         }
-    }
-
-    #[test]
-    fn letters_of_a_page_take_time_by_their_face() {
-        let cost = |size, points, area| cost_of_letters(1000, size, &Extent { points, area });
-        assert_eq!([cost(10.0, 0, 2.0), cost(10.0, 50, 0.0), cost(10.0, 50, 2.0)], [800_000, 3_750_000, 4_550_000]);
-        // The largest box and the most points that `check` takes, and those of DejaVu Sans.
-        assert!(cost(182.0, 16384, 64.0) > LIMITS.work);
-        assert!(cost(182.0, 500, 5.0) < LIMITS.work / 5);
-        assert_eq!(cost(1e30, 1, 64.0), usize::MAX);
     }
 
     #[test]
