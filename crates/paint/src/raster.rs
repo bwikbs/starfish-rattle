@@ -42,7 +42,7 @@ const PATH_STEP_COST: usize = 12;
 const LETTERS: usize = 4_000_000_000;
 /// The time for each point of an outline, each line that is made of it, each pixel that these cross, and each of the mask.
 /// In real fonts, from 16 to 3000 px, they come to 0.7 to 2.4 times the time that it takes.
-const POINT_COST: usize = 30;
+const POINT_COST: usize = 75;
 const LINE_COST: usize = 90;
 const CROSS_COST: usize = 10;
 const MASK_COST: usize = 4;
