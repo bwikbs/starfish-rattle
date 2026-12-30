@@ -35,6 +35,7 @@ pub(crate) fn load_page_fonts(
     let mut left = Left { unpacked: MAX_PAGE_UNPACKED, points: MAX_PAGE_POINTS };
     // Each file is read once, so there are not more turns than files and characters together.
     for_texts(doc, styled, |style, text| {
+        fonts.know_families(&style.font_family, style.font_weight.0, style.italic);
         let font = font_of(style, fonts);
         let seen = |c: char| match c {
             _ if c.is_ascii_whitespace() => ' ',
@@ -170,6 +171,17 @@ mod tests {
             assert_eq!(count(3, loader(), Left { points: 2 * points - less as usize, ..all() }).0, want);
         }
         assert_eq!(count(1, loader(), all()).1.requests, MAX_PAGE_REQUESTS - 1);
+    }
+
+    /// Each word asks for the families of its list, and to look for these takes long.
+    #[test]
+    fn long_lists_end_in_long_texts() {
+        let name = "n".repeat(127);
+        let rule = |weight: u32| format!("@font-face{{font-family:{name};src:url(400.ttf);font-weight:{weight}}}");
+        let css = (1..=255).map(rule).collect::<String>() + &format!("p{{font-family:{}}}", [&*name; 8].join(","));
+        let start = std::time::Instant::now();
+        assert_eq!(asked(&css, &format!("<p>{}", "zq ".repeat(5000))), 1);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     /// Each of 255 rules has 8 files that are missing. The text has all their characters again and again.

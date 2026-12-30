@@ -39,6 +39,11 @@ pub struct FontSpec {
     pub letter_spacing: f32,
 }
 
+/// The names of a `font-family` that are looked at.
+fn known_part(list: &[String]) -> &[String] {
+    &list[..list.len().min(MAX_FAMILIES)]
+}
+
 /// Whether the name is one of a font that is here, and if so whether that is a monospace one.
 fn system_family(name: &str) -> Option<bool> {
     const MONO: [&str; 8] =
@@ -109,7 +114,7 @@ impl FontDb {
 
     /// What a `font-family` is in a `FontSpec` of this weight and style.
     pub fn families(&self, list: &[String], weight: u16, italic: bool) -> Families {
-        Families::new(&self.page, &list[..list.len().min(MAX_FAMILIES)], weight, italic)
+        Families::new(&self.page, known_part(list), weight, italic)
     }
 
     /// The face that gives the lines their height.
@@ -146,7 +151,7 @@ impl FontDb {
     /// the same for text that is not monospace, the regular one, and the fallback. Without any, glyph 0 of that of the line.
     fn find(&self, c: char, font: &FontSpec) -> (FaceId, u16) {
         let (before, after) = font.families.groups();
-        let of_page = |groups: &[u8]| groups.iter().find_map(|&g| self.page.find(c, g)).map(|(rule, glyph)| (FaceId::Page(rule), glyph));
+        let of_page = |groups: &[u8]| self.page.find(c, groups).map(|(rule, glyph)| (FaceId::Page(rule), glyph));
         let of_system = |id: FaceId| self.face(id).glyph_index(c).map(|glyph| (id, glyph));
         let others = || {
             let sans = self.system_face(&FontSpec { families: Families::SANS, ..*font });

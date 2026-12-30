@@ -1,6 +1,5 @@
 //! The faces that a page brings by `@font-face`, and which of them draws a character. All as measured in Chrome 159.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use starfish_css::FontFace;
@@ -34,8 +33,10 @@ pub(crate) struct PageFaces {
     files: Vec<PageFace>,
     /// By family.
     groups: Vec<Group>,
-    /// What `find` said of each character that a group of many rules was asked for.
-    found: BTreeMap<(u8, char), Option<(u8, u16)>>,
+    /// What `Families::new` said of each list in the text, by weight and style.
+    known: BTreeMap<(u16, bool), BTreeMap<Vec<String>, Families>>,
+    /// What `find` said of each character that groups with many rules were asked for.
+    found: BTreeMap<(u64, usize, char), Option<(u8, u16)>>,
     /// By rule, how many letters of the text its face draws, and whether that is more than there are steps for.
     letters: Vec<usize>,
     is_long: Vec<bool>,
@@ -45,7 +46,7 @@ pub(crate) struct PageFaces {
 /// slowest tables 500,000 letters take 5 seconds.
 const MANY_LETTERS: usize = 100_000;
 
-/// From how many rules on `found` takes less time than to go through them.
+/// From how many rules of the groups on `found` takes less time than to go through them.
 const MANY_RULES: usize = 5;
 
 impl PageFaces {
@@ -63,7 +64,7 @@ impl PageFaces {
         groups.sort_by(|a, b| a.family.cmp(&b.family));
         let files = rules.iter().map(|_| PageFace::Waiting).collect();
         let (letters, is_long) = (vec![0; rules.len()], vec![false; rules.len()]);
-        PageFaces { rules, files, groups, found: BTreeMap::new(), letters, is_long }
+        PageFaces { rules, files, groups, known: BTreeMap::new(), found: BTreeMap::new(), letters, is_long }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -104,15 +105,15 @@ impl PageFaces {
 
     /// The group of the family that comes nearest to the weight and style (CSS Fonts 4 §5.2). The style counts first.
     pub fn group(&self, family: &str, weight: u16, italic: bool) -> Option<u8> {
-        let name = || family.chars().flat_map(char::to_lowercase);
-        let start = self.groups.partition_point(|g| g.family.chars().cmp(name()) == Ordering::Less);
-        let same = self.groups[start..].iter().take_while(|g| g.family.chars().eq(name()));
+        let name: String = family.chars().flat_map(char::to_lowercase).collect();
+        let start = self.groups.partition_point(|g| g.family < name);
+        let end = self.groups.partition_point(|g| g.family <= name);
         // Of two ranges that hold the weight Chrome takes the one that starts later, or ends later.
         let rank = |(_, g): &(usize, &Group)| {
             let (from, to) = g.weight;
             (g.italic != italic, distance(weight, g.weight), 1000 - from, 1000 - to)
         };
-        same.enumerate().min_by_key(rank).map(|(i, _)| (start + i) as u8)
+        self.groups[start..end].iter().enumerate().min_by_key(rank).map(|(i, _)| (start + i) as u8)
     }
 
     pub fn line(&self, group: u8) -> Option<u8> {
@@ -128,21 +129,26 @@ impl PageFaces {
         })
     }
 
-    /// The face of a group that draws the character, and its glyph.
-    pub fn find(&self, c: char, group: u8) -> Option<(u8, u16)> {
-        if let Some(found) = self.found.get(&(group, c)) {
+    /// The first face of the groups that draws the character, and its glyph.
+    pub fn find(&self, c: char, groups: &[u8]) -> Option<(u8, u16)> {
+        if self.has_many_rules(groups) && let Some(found) = self.found.get(&key(groups, c)) {
             return *found;
         }
-        self.rules_for(c, group).find_map(|r| Some((r, self.face(r)?.glyph_index(c)?)))
+        groups.iter().flat_map(|&g| self.rules_for(c, g)).find_map(|r| Some((r, self.face(r)?.glyph_index(c)?)))
     }
 
-    /// The first rule of the group whose file has to be read before `find` knows the answer. Without a character it is
+    fn has_many_rules(&self, groups: &[u8]) -> bool {
+        groups.iter().map(|&g| self.groups[g as usize].rules.len()).sum::<usize>() >= MANY_RULES
+    }
+
+    /// The first rule of the groups whose file has to be read before `find` knows the answer. Without a character it is
     /// `line` that has to know.
-    pub fn wanted(&mut self, c: Option<char>, group: u8) -> Option<u8> {
-        if let Some(c) = c && self.found.contains_key(&(group, c)) {
+    fn wanted(&mut self, c: Option<char>, groups: &[u8]) -> Option<u8> {
+        let is_many = self.has_many_rules(groups);
+        if let Some(c) = c && is_many && self.found.contains_key(&key(groups, c)) {
             return None;
         }
-        let first = self.rules_for(c.unwrap_or(' '), group).find(|&r| match &self.files[r as usize] {
+        let first = groups.iter().flat_map(|&g| self.rules_for(c.unwrap_or(' '), g)).find(|&r| match &self.files[r as usize] {
             PageFace::Waiting => true,
             PageFace::Ready(face, _) => c.is_none_or(|c| face.glyph_index(c).is_some()),
             PageFace::Failed => false,
@@ -150,22 +156,27 @@ impl PageFaces {
         if let Some(rule) = first && matches!(self.files[rule as usize], PageFace::Waiting) {
             return first;
         }
-        if let Some(c) = c && self.groups[group as usize].rules.len() >= MANY_RULES {
-            let found = self.find(c, group);
-            self.found.insert((group, c), found);
+        if let Some(c) = c && is_many {
+            let found = self.find(c, groups);
+            self.found.insert(key(groups, c), found);
         }
         None
     }
 
     /// Whether `find` or `line` has an answer, when nothing is `wanted` for it. Counts the letter.
-    fn is_drawn(&mut self, c: Option<char>, group: u8) -> bool {
-        let Some(c) = c else { return self.line(group).is_some() };
-        let found = self.find(c, group);
+    fn is_drawn(&mut self, c: Option<char>, groups: &[u8]) -> bool {
+        let Some(c) = c else { return groups.iter().any(|&g| self.line(g).is_some()) };
+        let found = self.find(c, groups);
         if let Some((rule, _)) = found {
             self.letters[rule as usize] += 1;
         }
         found.is_some()
     }
+}
+
+/// For `PageFaces::found`. There are up to `MAX_PAGE_FAMILIES` groups, each of a byte.
+fn key(groups: &[u8], c: char) -> (u64, usize, char) {
+    (groups.iter().fold(0, |all, &g| all << 8 | u64::from(g)), groups.len(), c)
 }
 
 /// How far a face is from the weight that is asked for.
@@ -214,6 +225,9 @@ impl Families {
     pub const MONO: Families = Families { mono: true, ..Families::SANS };
 
     pub(crate) fn new(faces: &PageFaces, list: &[String], weight: u16, italic: bool) -> Families {
+        if let Some(known) = faces.known.get(&(weight, italic)).and_then(|lists| lists.get(list)) {
+            return *known;
+        }
         let mut out = Families::SANS;
         let mut system = None;
         for name in list {
@@ -261,6 +275,16 @@ impl crate::FontDb {
         self.page.put(at, file);
     }
 
+    /// Makes `families` fast for a list that is in the text, as each word asks for it.
+    pub fn know_families(&mut self, list: &[String], weight: u16, italic: bool) {
+        let list = crate::known_part(list);
+        let families = Families::new(&self.page, list, weight, italic);
+        let lists = self.page.known.entry((weight, italic)).or_default();
+        if !lists.contains_key(list) {
+            lists.insert(list.to_vec(), families);
+        }
+    }
+
     /// Call it when nothing in the text is `wanted`. The faces with the fewest letters, which are those of icons, can have
     /// the most steps of shaping for each word.
     pub fn end_page_text(&mut self) {
@@ -280,28 +304,22 @@ impl crate::FontDb {
             return None;
         }
         let (before, after) = font.families.groups();
-        for &group in before {
-            if let Some(rule) = self.page.wanted(c, group) {
-                return Some(rule as usize);
-            }
-            if self.page.is_drawn(c, group) {
-                return None;
-            }
+        if let Some(rule) = self.page.wanted(c, before) {
+            return Some(rule as usize);
+        }
+        if self.page.is_drawn(c, before) {
+            return None;
         }
         // Without a glyph in the font of the system the others are asked.
         let c = c?;
         if after.is_empty() || self.face(self.system_face(font)).glyph_index(c).is_some() {
             return None;
         }
-        for &group in after {
-            if let Some(rule) = self.page.wanted(Some(c), group) {
-                return Some(rule as usize);
-            }
-            if self.page.is_drawn(Some(c), group) {
-                return None;
-            }
+        let rule = self.page.wanted(Some(c), after);
+        if rule.is_none() {
+            self.page.is_drawn(Some(c), after);
         }
-        None
+        rule.map(usize::from)
     }
 }
 
@@ -571,6 +589,35 @@ mod tests {
             assert_eq!(fonts.shape(&text, &font).len(), 100_000);
             assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
         }
+    }
+
+    /// They are not looked for again.
+    #[test]
+    fn families_of_the_text_are_known() {
+        let mut fonts = faces(&["300 F", "400 G", "500 G font-weight:700"]);
+        let list = ["F", "no", "g"].map(str::to_string);
+        fonts.know_families(&list, 700, false);
+        let known = fonts.families(&list, 700, false);
+        assert_eq!(known.groups(), (&[0, 2][..], &[][..]));
+        fonts.page.groups.clear();
+        assert_eq!(fonts.families(&list, 700, false), known);
+        for (list, weight, italic) in [(&list[..], 400, false), (&list, 700, true), (&list[..1], 700, false)] {
+            assert_eq!(fonts.families(list, weight, italic).count, 0);
+        }
+    }
+
+    /// One entry for each character, and none for few rules.
+    #[test]
+    fn a_character_is_found_once_in_many_groups() {
+        let count = |names: &[&str]| {
+            let rules: Vec<String> = names.iter().map(|name| format!("300 {name} unicode-range:U+20-61")).collect();
+            let mut fonts = faces(&rules.iter().map(String::as_str).collect::<Vec<_>>());
+            let font = spec(&fonts, &names.join(","), 400, false);
+            load(&mut fonts, "abcabc", &font);
+            assert_eq!(fonts.shape("ab", &font).iter().map(|g| g.face).collect::<Vec<_>>(), [FaceId::Page(0), FaceId::Regular]);
+            fonts.page.found.len()
+        };
+        assert_eq!([count(&["A", "B", "C", "D"]), count(&["A", "B", "C", "D", "E", "F"])], [0, 3]);
     }
 
     #[test]
