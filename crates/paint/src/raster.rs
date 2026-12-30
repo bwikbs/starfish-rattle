@@ -1014,6 +1014,14 @@ mod tests {
         };
         let [seen, below] = [0.0, 41.0].map(|y| cost(&many(y), [0, 0, 40, 40], &[], &fonts(), &ImageStore::new()));
         assert!(seen > 1000 * 80 && below == 0, "{seen} {below}");
+        // A line below the area takes no steps, and what the clip cuts off no pixels.
+        let costs = |lines: Vec<[f32; 4]>, side: f32| {
+            let cmd = PaintCmd::FillPath { lines, even_odd: false, color: BLACK, clip: rect(0.0, 0.0, side, side) };
+            cost(&cmd, [0, 0, 400, 400], &[], &fonts(), &ImageStore::new())
+        };
+        let (across, beneath) = ([0.0, 0.0, 400.0, 400.0], [0.0, 500.0, 400.0, 900.0]);
+        assert_eq!(costs(vec![across, beneath], 400.0), costs(vec![across, [0.0; 4]], 400.0));
+        assert!(costs(vec![across], 40.0) * 50 < costs(vec![across], 400.0));
     }
 
     #[test]

@@ -322,7 +322,10 @@ mod tests {
         assert_eq!(parse_path("M0 0 S5 5 10 0")[1..], [Cubic((0.0, 0.0), (5.0, 5.0), (10.0, 0.0))]);
         // Nor does it go on from a quadratic one.
         assert_eq!(parse_path("M0 0 Q5 5 10 0 S15 5 20 0")[2..], [Cubic((10.0, 0.0), (15.0, 5.0), (20.0, 0.0))]);
-        assert_eq!(parse_path("M0 0 C0 5 5 5 10 0 L10 0 S15 5 20 0")[3..], [Cubic((10.0, 0.0), (15.0, 5.0), (20.0, 0.0))]);
+        for between in ["L10 0", "A5 5 0 0 1 10 0"] {
+            let path = parse_path(&format!("M0 0 C0 5 5 5 10 0 {between} S15 5 20 0"));
+            assert_eq!(path.last(), Some(&Cubic((10.0, 0.0), (15.0, 5.0), (20.0, 0.0))), "{between}");
+        }
     }
 
     #[test]
@@ -369,6 +372,7 @@ mod tests {
         let path = parse_path("M10 0 A10 10 0 0 1 0 10");
         let [_, Cubic(a, b, end)] = path[..] else { panic!("{path:?}") };
         assert!(near(a, (10.0, 5.523), 1e-3) && near(b, (5.523, 10.0), 1e-3) && end == (0.0, 10.0), "{path:?}");
+        assert_eq!(parse_path("M10 0 A-10 -10 0 0 1 0 10"), path);
     }
 
     #[test]
@@ -427,6 +431,11 @@ mod tests {
     fn empty_is_empty() {
         assert_eq!(parse_path(""), []);
         assert_eq!(parse_path("   \t\n "), []);
+    }
+
+    #[test]
+    fn a_path_is_read_up_to_the_most_lines() {
+        assert_eq!(parse_path(&("M0 0".to_string() + &"Z".repeat(MAX_LINES + 9))).len(), MAX_LINES + 1);
     }
 
     #[test]
@@ -513,8 +522,8 @@ mod tests {
     fn an_arc_with_small_radii_is_half_an_ellipse() {
         let path = parse_path("M0 20A1 2 0 0 1 40 20");
         assert!(matches!(path[..], [_, Cubic(..), Cubic(_, _, (40.0, 20.0))]), "{path:?}");
-        let Cubic(_, _, top) = path[1] else { panic!() };
-        assert!(near(top, (20.0, -20.0), 1e-4), "{top:?}");
+        let (Cubic(_, _, top), Cubic(on, _, _)) = (path[1], path[2]) else { panic!() };
+        assert!(near(top, (20.0, -20.0), 1e-4) && near(on, (31.046, -20.0), 1e-3), "{top:?} {on:?}");
     }
 
     #[test]

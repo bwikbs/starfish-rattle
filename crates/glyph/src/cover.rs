@@ -241,6 +241,20 @@ mod tests {
     }
 
     #[test]
+    fn a_long_line_ends_where_it_should() {
+        // The end of a line of thousands of pixels, in the whole and in a clip where little is before it.
+        let lines = polygon(&[(0.3, 0.2), (3999.1, 777.7), (0.3, 777.7)]);
+        let (whole, end) = (cover(&lines, [0, 0, 4000, 800], false).unwrap(), cover(&lines, [3900, 750, 4000, 800], false).unwrap());
+        let at = |c: &Coverage, x: i32, y: i32| {
+            let [left, top, right, bottom] = c.area;
+            if x < left || x >= right || y < top || y >= bottom { 0 } else { c.data[((y - top) * (right - left) + x - left) as usize] }
+        };
+        let off = |x: i32, y: i32| at(&whole, x, y).abs_diff(at(&end, x, y));
+        let most = (750..800).flat_map(|y| (3900..4000).map(move |x| (x, y))).map(|(x, y)| off(x, y)).max();
+        assert!(most <= Some(1), "{most:?}");
+    }
+
+    #[test]
     fn nothing_to_cover() {
         let square = rect(5.0, 5.0, 9.0, 9.0);
         assert_eq!(cover(&[], CLIP, false), None);
