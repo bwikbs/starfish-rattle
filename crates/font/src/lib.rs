@@ -7,7 +7,7 @@ use starfish_otl::{GlyphInfo, GlyphPosition};
 use starfish_ttf::Face;
 
 pub use starfish_glyph::GlyphBitmap;
-pub use starfish_ttf::{FaceError, PathSeg};
+pub use starfish_ttf::{Extent, FaceError, PathSeg};
 
 /// The default regular face, the file that starfish-rs embeds (md5 `6d5eb3d5b2ed190cab2be8a39e8877a5`).
 pub const DEFAULT_REGULAR_PATH: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
@@ -298,9 +298,8 @@ impl FontDb {
 
     /// The height of an `x` in px, or 0 if the face has none.
     pub fn x_height(&self, font: &FontSpec) -> f32 {
-        let id = self.face_for(font);
-        let x = self.face(id).glyph_index('x');
-        x.and_then(|x| self.glyph_box(id, false, x, font.size)).map_or(0.0, |[_, _, _, top]| top)
+        let face = self.face(self.face_for(font));
+        face.x_height() * (sane_size(font.size) / face.units_per_em() as f32)
     }
 
     /// The left, bottom, right and top of a box around the outline, in px from the pen with y up.
@@ -516,6 +515,16 @@ mod tests {
         for font in [mono(400), mono(700), FontSpec { italic: true, ..mono(400) }] {
             assert_eq!(f.advance_width("office AV", &font), 9.0 * 1233.0 / 128.0);
         }
+    }
+
+    /// Layout asks for each inline box, and the `x` of a page's font can have many points.
+    #[test]
+    fn x_height_does_not_read_the_outline_each_time() {
+        let (f, start) = (db(), std::time::Instant::now());
+        for i in 0..2_000_000 {
+            assert_eq!(f.x_height(&font(400, 16.0 * (1 + i % 2) as f32)), 8.75 * (1 + i % 2) as f32);
+        }
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 
     #[test]
