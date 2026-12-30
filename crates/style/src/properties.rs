@@ -171,6 +171,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.flex_shrink = from.flex_shrink;
             style.flex_basis = from.flex_basis;
         }
+        "order" => style.order = from.order,
         "row-gap" => style.row_gap = from.row_gap,
         "column-gap" => style.column_gap = from.column_gap,
         "gap" => {
@@ -224,7 +225,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "background-image" => style.background_image = from.background_image.clone(),
         "border-radius" => style.border_radius = from.border_radius,
         "box-shadow" => {
-            style.box_shadow = from.box_shadow;
+            style.box_shadow = from.box_shadow.clone();
             pending.shadow_is_current_color = false;
         }
         "opacity" => style.opacity = from.opacity,
@@ -403,6 +404,8 @@ pub(crate) fn apply_declaration(
             (style.flex_grow, style.flex_shrink, style.flex_basis) = (grow, shrink, basis);
             true
         }
+        // `auto` is not valid here.
+        "order" => set(&mut style.order, single(comps, z_index_of).flatten()),
         "row-gap" => set(&mut style.row_gap, single(comps, gap)),
         "column-gap" => set(&mut style.column_gap, single(comps, gap)),
         "gap" => {

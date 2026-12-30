@@ -354,6 +354,17 @@ fn z_index_values() {
 }
 
 #[test]
+fn order_values() {
+    check("order", "7", |s| s.order, &[
+        ("0", 0), ("-5", -5), ("+3", 3), ("99999999999", i32::MAX), ("-99999999999", i32::MIN), ("calc(1 + 1)", 2),
+        ("var(--no, 4)", 4),
+    ], &["1.5", "5px", "1 2", "auto", "none", "50%", "calc(1px)"]);
+    let order = |css: &str| p(&format!("div {{ order: 5 }} p {{ order: 7; {css} }}")).order;
+    assert_eq!(["", "order: inherit", "order: initial", "order: unset", "all: initial"].map(order), [7, 5, 0, 0, 0]);
+    assert_eq!(p("div { order: 5 }").order, 0);
+}
+
+#[test]
 fn numbers_too_large_for_a_float() {
     assert_eq!(p(&format!("p {{ z-index: {} }}", "9".repeat(50))).z_index, Some(i32::MAX));
 }
@@ -452,7 +463,7 @@ const ALL: &[(&str, &str)] = &[
     ("min-height", "1px"), ("max-width", "1px"), ("max-height", "1px"), ("position", "relative"), ("float", "left"),
     ("clear", "both"), ("top", "1px"), ("right", "1px"), ("bottom", "1px"), ("left", "1px"),
     ("flex-direction", "column"), ("flex-wrap", "wrap"), ("justify-content", "center"), ("align-items", "center"),
-    ("align-self", "center"), ("flex-grow", "2"), ("flex-shrink", "2"), ("flex-basis", "1px"), ("flex", "2 3 1px"),
+    ("align-self", "center"), ("flex-grow", "2"), ("flex-shrink", "2"), ("flex-basis", "1px"), ("flex", "2 3 1px"), ("order", "1"),
     ("row-gap", "1px"), ("column-gap", "1px"), ("gap", "1px 2px"), ("margin-top", "1px"), ("margin-right", "1px"),
     ("margin-bottom", "1px"), ("margin-left", "1px"), ("margin", "1px 2px 3px 4px"), ("padding-top", "1px"),
     ("padding-right", "1px"), ("padding-bottom", "1px"), ("padding-left", "1px"), ("padding", "1px 2px 3px 4px"),

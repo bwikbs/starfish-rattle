@@ -620,6 +620,18 @@ fn build_children(tree: &mut BoxTree, doc: &Document, styled: &StyledTree, paren
     }
     if in_flex {
         raw = wrap_flex_text(tree, raw, elem);
+        // Layout and paint go by the order of the children, so this is all there is to `order`. It is 0 for text,
+        // for what is out of the flow, and for what an open `<details>` shows (as in Chrome).
+        let is_details = doc.tag_name(elem) == Some("details");
+        let order = |c: &BoxId| match tree.get(*c) {
+            LayoutBox { level: Level::Block, style: BoxStyleRef::Node(n), .. } if !is_details || is_summary(n) => {
+                styled.get(*n).map_or(0, |s| s.order)
+            }
+            _ => 0,
+        };
+        if raw.iter().any(|c| order(c) != 0) {
+            raw.sort_by_key(order);
+        }
     } else {
         raw = fix_tables(tree, raw, elem, tree.get(parent).part, in_inline);
         if !in_inline {
@@ -1433,6 +1445,32 @@ mod tests {
         }
         let nested = shape("<q>a <b></b></q>", "q{display:inline-flex}");
         assert_eq!(nested, "B(InlineBlock(A('a ')B))");
+    }
+
+    #[test]
+    fn order_sorts_the_children_of_a_flex_container() {
+        let flex = "body{display:flex} .x{order:1} .y{order:-1}";
+        for (html, css, want) in [
+            // Those with the same one stay as they are.
+            ("<b class=x>a</b><b>b</b><b class=y>c</b><b>d</b><b class=y>e</b><b class=x>f</b>", flex, "cebdaf"),
+            // Text has 0, whatever its container has, also with a `<br>` in it.
+            ("a<b>b</b>", "body{display:flex;order:1}", "ab"),
+            ("a<b class=x>b</b>c<b class=y>d</b>e<br class=y>f", flex, "dacefb"),
+            // So has a positioned box, but not one that would float.
+            ("<s class=x>a</s><b>b</b><s class=y>c</s><b class=y>d</b>", flex, "dabc"),
+            ("<b>a</b><u class=y>b</u>", flex, "ba"),
+            ("<table class=x><td>a</table><q>b</q>", flex, "ba"),
+            ("<q><b class=x>a</b><b>b</b></q>", "q{display:inline-flex} .x{order:1}", "ba"),
+            // Not in what is in an item, nor outside of a flex container.
+            ("<b><p class=x>a</p><p>b</p></b>c", flex, "abc"),
+            ("<b class=x>a</b>b<p class=y>c</p>", ".x{order:1} .y{order:-1}", "abc"),
+            ("<details open><summary class=x>a</summary><b class=x>b</b><b class=y>c</b></details>", "details{display:flex} .x{order:1} .y{order:-1}", "bca"),
+            // The numbers of a list are in the order of the document.
+            ("<ol><li class=x>a<li>b<li class=y>c", "ol{display:flex} .x{order:1} .y{order:-1}", "3.c2.b1.a"),
+        ] {
+            let letters: String = shape(html, css).split('\'').skip(1).step_by(2).collect();
+            assert_eq!(letters, want, "{html}");
+        }
     }
 
     #[test]

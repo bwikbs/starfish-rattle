@@ -62,7 +62,7 @@ pub(crate) fn apply(
             let shadow = none.or_else(|| shadow_of(comps, units).map(|(s, is_current)| (Some(s), is_current)));
             let Some((shadow, is_current_color)) = shadow else { return false };
             pending.shadow_is_current_color = is_current_color;
-            style.box_shadow = shadow;
+            style.box_shadow = shadow.map(Rc::new);
             true
         }
         _ => false,
@@ -335,7 +335,7 @@ fn shadow_of(comps: &[Component], units: &Units) -> Option<(BoxShadow, bool)> {
 /// Runs after all declarations of the element.
 pub(crate) fn finish(style: &mut ComputedStyle, pending: &Pending) {
     if pending.shadow_is_current_color && let Some(shadow) = &mut style.box_shadow {
-        shadow.color = style.color;
+        Rc::make_mut(shadow).color = style.color;
     }
     if style.background_is_current_color {
         style.background_color = style.color;
@@ -351,11 +351,11 @@ mod tests {
         let color = Rgba { r: 1, g: 2, b: 3, a: 4 };
         let mut style = ComputedStyle::initial();
         let shadow = BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: style.color };
-        style.box_shadow = Some(shadow);
+        style.box_shadow = Some(Rc::new(shadow));
         style.color = color;
         finish(&mut style, &Pending::default());
-        assert_eq!(style.box_shadow, Some(shadow));
+        assert_eq!(style.box_shadow.as_deref(), Some(&shadow));
         finish(&mut style, &Pending { shadow_is_current_color: true, ..Pending::default() });
-        assert_eq!(style.box_shadow, Some(BoxShadow { color, ..shadow }));
+        assert_eq!(style.box_shadow.as_deref(), Some(&BoxShadow { color, ..shadow }));
     }
 }

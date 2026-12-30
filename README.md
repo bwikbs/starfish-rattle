@@ -16,7 +16,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   white space, in DejaVu Sans and DejaVu Sans Mono, and in the fonts of `@font-face` (TrueType, WOFF and WOFF2) by family, weight,
   style and `unicode-range`. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
-  flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, `transform` as far as it moves a box, and
+  flexbox with `order`, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, `transform` as far as it moves a box, and
   quirks mode for pages without a doctype.
 - **Painting:** colours, borders side by side, boxes of inline elements, linear gradients, rounded corners, one outer shadow,
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
@@ -34,8 +34,8 @@ background images, CFF fonts, right-to-left text,
 kerning between a letter and a space, other encodings such as EUC-KR, what is in an `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
-[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9, and [docs/PLAN-M5.md](docs/PLAN-M5.md), 1.5 and 9 list the known
-differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
+[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9, [docs/PLAN-M5.md](docs/PLAN-M5.md), 1.5 and 9, and
+[docs/PLAN-M6.md](docs/PLAN-M6.md), 9 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
 
 ## The network
 

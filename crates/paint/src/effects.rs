@@ -53,8 +53,8 @@ pub(crate) fn emit_box(
     let sides = Side::all(&shown, &style.border_color);
     let (inner, inner_corners) = inside(&outer, &corners, &edges);
 
-    if let Some(s) = style.box_shadow.filter(|s| s.color.a != 0) {
-        emit_shadow(&s, outer, corners, b.ends, clip, out);
+    if let Some(s) = style.box_shadow.as_deref().filter(|s| s.color.a != 0) {
+        emit_shadow(s, outer, corners, b.ends, clip, out);
     }
     if matches!(b.part, Some(TablePart::Group | TablePart::Row)) {
         emit_cells(tree, b, style, out);

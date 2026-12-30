@@ -393,6 +393,30 @@ fn inline_flex_lays_out_children() {
     assert_eq!(b.width, 100.0);
 }
 
+const ORDERED: &str = "<div id=a style='order:2;width:10px;height:5px'></div>\
+    <div id=p style='order:-5;position:absolute'></div>\
+    <div id=b style='width:20px;height:5px'></div>\
+    <div id=d style='width:5px;height:5px'></div>\
+    <div id=c style='order:-1;width:30px;height:5px'></div>";
+
+#[test]
+fn order_sorts_items_stably_along_the_main_axis() {
+    for (css, want) in [
+        ("", [[0.0, 0.0], [30.0, 0.0], [50.0, 0.0], [55.0, 0.0]]),
+        ("flex-direction:row-reverse", [[270.0, 0.0], [250.0, 0.0], [245.0, 0.0], [235.0, 0.0]]),
+        ("flex-direction:column", [[0.0, 0.0], [0.0, 5.0], [0.0, 10.0], [0.0, 15.0]]),
+        ("flex-direction:column-reverse", [[0.0, 15.0], [0.0, 10.0], [0.0, 5.0], [0.0, 0.0]]),
+        ("flex-wrap:wrap;width:50px", [[0.0, 0.0], [30.0, 0.0], [0.0, 5.0], [5.0, 5.0]]),
+    ] {
+        let page = build(&format!("<div style='display:flex;{css}'>{ORDERED}</div>"), "body{margin:0}");
+        assert_eq!(["c", "b", "d", "a"].map(|id| [page.content(id).x, page.content(id).y]), want, "{css}");
+        // One out of the flow is where a sole item would be.
+        let reversed = [css.contains("row-reverse"), css.contains("column-reverse")];
+        let p = page.content("p");
+        assert_eq!([p.x, p.y], [if reversed[0] { 300.0 } else { 0.0 }, if reversed[1] { 20.0 } else { 0.0 }], "{css}");
+    }
+}
+
 #[test]
 fn flex_no_regression_normal_block() {
     // A normal block/inline doc lays out identically regardless of the flex

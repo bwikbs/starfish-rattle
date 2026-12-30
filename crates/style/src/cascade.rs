@@ -363,10 +363,10 @@ mod tests {
         let mut style = ComputedStyle::initial();
         style.color = color;
         style.text_decoration_line = TextDecorationLine::UNDERLINE;
-        style.box_shadow = Some(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other });
+        style.box_shadow = Some(Rc::new(BoxShadow { offset_x: 1.0, offset_y: 1.0, blur: 0.0, spread: 0.0, color: other }));
         finish(&mut style, &Pending { shadow_is_current_color: true, ..Pending::default() }, false);
         assert_eq!(style.border_color, [color; 4]);
-        assert_eq!(style.box_shadow.map(|s| s.color), Some(color));
+        assert_eq!(style.box_shadow.as_ref().map(|s| s.color), Some(color));
         assert_eq!(style.decorations.as_ref().map(|d| d[0].color), Some(color));
 
         // The decorations of the box around an atomic inline stay outside, but not of a flex item.

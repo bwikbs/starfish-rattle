@@ -64,14 +64,15 @@ fn style_fields(s: &ComputedStyle) -> String {
         VerticalAlign::Length(l) => length(l),
         word => format!("{word:?}"),
     };
-    let shadow = s.box_shadow.map(|b| {
+    let shadow = s.box_shadow.as_deref().map(|b| {
         let sizes = [b.offset_x, b.offset_y, b.blur, b.spread].map(bits).join(",");
         format!("{sizes},{}", color(b.color))
     });
     let decorations: Option<Vec<String>> = s.decorations.as_deref().map(|all| {
         all.iter().map(|d| format!("{:?}/{}/{}", d.line, color(d.color), bits(d.font_size))).collect()
     });
-    // Told only if there is one, so that the lists of pages without it are what they were.
+    // These are told only if there is one, so that the lists of pages without it are what they were.
+    let order = if s.order == 0 { String::new() } else { format!(" order={}", s.order) };
     let translate = s.translate().map_or(String::new(), |[x, y]| format!(" translate={},{}", length(x), length(y)));
     [
         format!("display={:?}", s.display),
@@ -111,6 +112,7 @@ fn style_fields(s: &ComputedStyle) -> String {
         format!("border-spacing={}", s.border_spacing.map(bits).join(",")),
     ]
     .join(" ")
+        + &order
         + &translate
 }
 
@@ -340,10 +342,10 @@ mod tests {
             assert!(fields.contains(field), "{field}: {fields}");
         }
         assert!(style_fields(&ComputedStyle::initial()).contains("vertical-align=Baseline z-index=auto"));
-        // Nothing new for a page without a `transform`.
+        // Nothing new for a page without `order` and `transform`.
         assert!(style_fields(&s).ends_with(" border-spacing=3f800000,40000000"));
-        let styles = dump(DumpStage::Style, "<p>", Some("p { transform: translate(1px, 2%) }"), 800.0, None, &mut fonts);
-        assert!(styles.ends_with(" translate=3f800000px,40000000%\n"), "{styles}");
+        let styles = dump(DumpStage::Style, "<p>", Some("p { transform: translate(1px, 2%); order: -3 }"), 800.0, None, &mut fonts);
+        assert!(styles.ends_with(" order=-3 translate=3f800000px,40000000%\n"), "{styles}");
         let stop = |pos| starfish_style::GradientStop { color: Rgba { r: 1, g: 2, b: 3, a: 4 }, pos };
         let line = GradientLine::Corner { right: true, bottom: false };
         let g = LinearGradient { line, stops: vec![stop(None), stop(Some(Length::Px(1.0)))] };
