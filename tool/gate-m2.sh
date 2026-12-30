@@ -1,6 +1,6 @@
 #!/bin/bash
 # tool/gate-m2.sh [NAME..]
-# Draws pages of m2-pages.txt, m2b-pages.txt, m3-pages.txt, m4-pages.txt and m5-pages.txt (default: all) and checks each picture against its golden, by its criterion there,
+# Draws pages of m2-pages.txt, m2b-pages.txt, m3-pages.txt, m4-pages.txt, m5-pages.txt and m6-pages.txt (default: all) and checks each picture against its golden, by its criterion there,
 # and each display list against its vector, and for a page with `cut` also whether it is near starfish-rs's. A page
 # passes with all of them, each within $TEST_SECONDS (60).
 # It builds with cargo, or takes the program $STARFISH. What failed is left in out/gate-m2: NAME.png, NAME.ppm (the
@@ -13,7 +13,7 @@ set -euo pipefail
 [[ ${1:-} != -* ]] || { sed -n '2s/^# /usage: /p' "$0" >&2; exit 2; }
 [ -z "${STARFISH:-}" ] || STARFISH=$(realpath -e "$STARFISH")
 cd "$(dirname "$(realpath "$0")")/.."
-pages=$(cat tool/m2-pages.txt tool/m2b-pages.txt tool/m3-pages.txt tool/m4-pages.txt tool/m5-pages.txt) || exit 2
+pages=$(cat tool/m2-pages.txt tool/m2b-pages.txt tool/m3-pages.txt tool/m4-pages.txt tool/m5-pages.txt tool/m6-pages.txt) || exit 2
 pages=$(grep -v '^#' <<< "$pages") || true
 
 if [ -z "${STARFISH:-}" ]; then
@@ -47,6 +47,7 @@ check() {
   [[ $html != */m3/* ]] || golden=tests/golden/m3/$name.png
   [[ $html != */m4/* ]] || golden=tests/golden/m4/$name.png
   [[ $html != */m5/* ]] || golden=tests/golden/m5/$name.png
+  [[ $html != */m6/* ]] || golden=tests/golden/m6/$name.png
   # M1's page has its files where M1 put them.
   [ "$name" != demo ] || golden=tests/golden/demo.png vector=tests/vectors/demo-display.txt
   [[ $from != @(chrome|picture) ]] || vector=
@@ -86,10 +87,10 @@ check() {
 
 names=("$@")
 [ $# != 0 ] || mapfile -t names < <(awk '$5 != "skip" { print $1 }' <<< "$pages")
-[ "$pages" ] || { echo "error: no page in tool/m2-pages.txt, tool/m2b-pages.txt, tool/m3-pages.txt, tool/m4-pages.txt and tool/m5-pages.txt" >&2; exit 2; }
+[ "$pages" ] || { echo "error: no page in tool/m2-pages.txt, tool/m2b-pages.txt, tool/m3-pages.txt, tool/m4-pages.txt, tool/m5-pages.txt and tool/m6-pages.txt" >&2; exit 2; }
 passed=0 waiting=0
 for name in "${names[@]}"; do
-  line=$(grep "^$name " <<< "$pages") || { echo "error: no page $name in tool/m2-pages.txt, tool/m2b-pages.txt, tool/m3-pages.txt, tool/m4-pages.txt and tool/m5-pages.txt" >&2; exit 2; }
+  line=$(grep "^$name " <<< "$pages") || { echo "error: no page $name in tool/m2-pages.txt, tool/m2b-pages.txt, tool/m3-pages.txt, tool/m4-pages.txt, tool/m5-pages.txt and tool/m6-pages.txt" >&2; exit 2; }
   read -ra page <<< "$line"
   [ "${page[4]:-}" != skip ] || { echo "error: $name has no criterion; it is only for chrome-diff.sh" >&2; exit 2; }
   why=$(check "${page[@]}")

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- docs/PLAN-M6.md, 1.6: the items of flex containers by their `order`: red, green, blue, yellow in the document -->
+<style>
+body{margin:0;background:#fff;line-height:0}
+section{position:relative;display:flex;margin-bottom:10px;background:#eee}
+div,b,i,u,s{display:block;flex:none;height:20px}
+i{width:20px;background:#c44}
+b{width:30px;background:#4a4}
+u{width:40px;background:#46c}
+s{width:50px;background:#db3}
+.f{display:flex;height:auto}
+.o{margin-right:-15px}
+.p{position:relative}
+.a{position:absolute}
+.o1{order:1}
+.o2{order:2}
+.m1{order:-1}
+.r{flex-direction:row-reverse}
+.c{flex-direction:column;align-items:flex-start}
+.q::before{content:"";width:10px;order:3;background:#222}
+.q::after{content:"";width:10px;order:-3;background:#888}
+</style>
+<!-- Those with the same one stay in the order of the document. -->
+<section><i class="o1"></i><b></b><u class="m1"></u><s></s><i class="m1"></i><b class="o1"></b></section>
+<section class="r"><i class="o1"></i><b></b><u class="m1"></u><s></s></section>
+<section class="c"><i class="o1"></i><b></b><u class="m1"></u><s></s></section>
+<section style="flex-direction:column-reverse;align-items:flex-end"><i class="o1"></i><b></b><u class="m1"></u><s></s></section>
+<!-- The lines are made of the sorted items. -->
+<section style="flex-wrap:wrap;width:100px"><i class="o1"></i><b></b><u class="m1"></u><s></s><i class="o2"></i></section>
+<section class="c" style="flex-wrap:wrap;height:50px"><i class="o1"></i><b></b><u class="m1"></u><s></s></section>
+<!-- Which is above. A `z-index` counts more, and an `absolute` box has 0. -->
+<section><i class="o o1"></i><b class="o"></b><u class="o m1"></u><s class="o"></s></section>
+<section><i class="o o1 p"></i><b class="o p"></b><u class="o m1 p"></u><s class="o p"></s></section>
+<section><i class="o o1" style="z-index:0"></i><b class="o" style="z-index:0"></b><u class="o m1" style="z-index:1"></u><s class="o" style="z-index:-1"></s></section>
+<section><i class="a o2" style="left:20px;top:5px"></i><b class="p o1"></b><u class="p m1"></u><s class="a m1" style="left:60px;top:-5px"></s></section>
+<!-- What is in the container but no element, and how the room is shared. -->
+<section class="q"><i class="o1"></i><b></b><u class="m1" style="flex:1"></u><s style="margin-left:auto"></s></section>
+<!-- Values: the first and the last ones, a sum, a variable, and four that are not valid. -->
+<section><i style="order:99999999999"></i><b style="order:-99999999999"></b><u style="order:calc(1 + 1)"></u><s style="--x:1;order:var(--x)"></s></section>
+<section><i style="order:1;order:1.5"></i><b style="order:-1;order:2px"></b><u style="order:1;order:auto"></u><s style="order:-2;order:1 2"></s></section>
+<!-- One in another, `inherit`, and where there are no items. -->
+<section><div class="f o1"><i></i><b class="m1"></b><s style="order:inherit"></s><u></u></div><div class="f c"><b class="o1"></b><u></u></div></section>
+<section style="display:block"><i class="o1"></i><b></b><u class="m1"></u></section>
+<section><div><i class="o1"></i><b></b></div><u class="m1" style="float:right"></u></section>

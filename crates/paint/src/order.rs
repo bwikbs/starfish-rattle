@@ -409,6 +409,18 @@ mod tests {
     }
 
     #[test]
+    fn order_sets_paint_order_and_abs_children_count_as_zero() {
+        let items = "<div id=a style='order:2'></div><div id=p style='order:-5;position:absolute'></div>\
+                     <div id=b></div><div id=c style='order:-1'></div>";
+        let html = format!("<div id=f style='display:flex'>{items}</div>");
+        assert_eq!(order(&html, ""), "#f #c #b #a #p");
+        assert_eq!(order(&html, "#a,#b,#c{position:relative}"), "#f #c #p #b #a");
+        // `z-index` counts more.
+        assert_eq!(order(&html, "#a,#b{z-index:0} #c{z-index:1}"), "#f #p #b #a #c");
+        assert_eq!(order(&html, "#a{z-index:-1}"), "#a #f #c #b #p");
+    }
+
+    #[test]
     fn the_box_of_an_image_is_painted_with_its_kind() {
         // That of a block is among the blocks, and its picture in the line.
         let html = "<img id=a src=x style='display:block'><img id=b src=x style='float:left'>one\

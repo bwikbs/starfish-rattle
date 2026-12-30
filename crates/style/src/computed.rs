@@ -387,6 +387,7 @@ pub struct ComputedStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Length,
+    pub order: i32,
     pub row_gap: Length,
     pub column_gap: Length,
 
@@ -535,6 +536,7 @@ impl ComputedStyle {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
+            order: 0,
             row_gap: Length::Px(0.0),
             column_gap: Length::Px(0.0),
             margin_top: Length::Px(0.0),
@@ -663,6 +665,7 @@ mod tests {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
+            order: 0,
             row_gap: zero,
             column_gap: zero,
             margin_top: zero,
@@ -742,6 +745,7 @@ mod tests {
         let want = parent.clone();
         parent.vertical_align = VerticalAlign::Length(length);
         parent.z_index = Some(1);
+        parent.order = 1;
         parent.overflow = Overflow::Hidden;
         parent.table_fixed = true;
         parent.native = true;
