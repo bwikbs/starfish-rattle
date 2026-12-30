@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- Fonts in WOFF2 files. The letters are boxes as wide as in faces.html, and those of `Parts` are made of others or have many contours. -->
+<style>
+@font-face{font-family:Two;src:url(fonts/300.woff2) format("woff2")}
+@font-face{font-family:Two;src:url(fonts/700.woff2) format("woff2");font-weight:700}
+@font-face{font-family:Again;src:url(fonts/300.woff2)}
+@font-face{font-family:Again;src:url(fonts/700.woff2);unicode-range:U+6E-7A}
+@font-face{font-family:Typo;src:url(fonts/typo.woff2) format(woff2)}
+@font-face{font-family:Plain;src:url(fonts/plain.woff2) format("woff2")}
+@font-face{font-family:Name;src:url(fonts/300.woff2) format("truetype")}
+@font-face{font-family:Other;src:url(fonts/300.ttf) format("woff2")}
+@font-face{font-family:Cut;src:url(fonts/cut.woff2) format("woff2"),url(fonts/300.woff2) format("woff2-variations")}
+@font-face{font-family:Icons;src:url(fonts/icon.woff2) format("woff2")}
+@font-face{font-family:Parts;src:url(fonts/parts.woff2) format("woff2")}
+body{margin:8px;font-size:20px;color:#246;background:#fff}
+p{margin:0 0 4px}
+span{background:#cde;margin-right:6px}
+i{font-style:normal;font-family:Icons;color:#c30}
+/* At 20 px FreeType would make its letters a bit higher, as it does with letters of several heights. */
+.parts{font:100px/1.25 Parts}
+</style>
+<p style="font-family:Two"><span>wide</span><span style="font-weight:700">wide</span>
+<p style="font-family:Again"><span>labels and zebra</span>
+<p style="font-family:Typo"><span>typo</span><br><span>typo</span>
+<p style="font-family:Plain"><span>without a transform</span>
+<p style="font-family:Name"><span>called something else</span>
+<p style="font-family:Other"><span>not what it is called</span>
+<p style="font-family:Cut"><span>after one that is cut</span>
+<p style="font-family:Two"><i>&#xE001;</i><span> icon </span><i>&#xF015;</i>
+<p class="parts"><u>bcd</u>
+<p class="parts"><span>ea</span>

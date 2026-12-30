@@ -2,3 +2,4 @@
 # The letters are boxes of whole pixels, by tool/make-fonts.py.
 faces tests/fixtures/m5/faces.html 400 chrome
 sources tests/fixtures/m5/sources.html 400 chrome
+woff2 tests/fixtures/m5/woff2.html 400 chrome

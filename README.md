@@ -13,7 +13,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
 ## What it draws
 
 - **Text:** wrapping, alignment, bold, italic, monospaced, underline, overline and line-through, letter spacing, preserved
-  white space, in DejaVu Sans and DejaVu Sans Mono, and in the fonts of `@font-face` (TrueType and WOFF 1) by family, weight,
+  white space, in DejaVu Sans and DejaVu Sans Mono, and in the fonts of `@font-face` (TrueType, WOFF and WOFF2) by family, weight,
   style and `unicode-range`. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
   flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, and quirks mode for pages without a
@@ -30,7 +30,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, WOFF2 and CFF fonts, right-to-left text, kerning between a letter and a space, other encodings such as EUC-KR, what is in an
+background images, CFF fonts, right-to-left text, kerning between a letter and a space, other encodings such as EUC-KR, what is in an
 `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,

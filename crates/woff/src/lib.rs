@@ -1,4 +1,6 @@
-//! Takes a TrueType file out of its WOFF 1 (<https://www.w3.org/TR/WOFF/>). What is refused is as measured in Chrome.
+//! Takes a TrueType file out of its WOFF 1 (<https://www.w3.org/TR/WOFF/>) or WOFF2. What is refused is as measured in Chrome.
+
+mod woff2;
 
 use starfish_inflate::{End, inflate};
 
@@ -7,10 +9,13 @@ pub const MAX_FONT: usize = 16 * 1024 * 1024;
 /// As many as the reader of the font takes. Each is compared with all others.
 const MAX_TABLES: usize = 64;
 
-/// The TrueType file in a WOFF, or `data` itself if it is none. `left` is how many bytes all fonts of a page may still
-/// have. It goes down by what the file says that it has, also for one that is refused then. `None` for a file that is
-/// damaged or too large.
+/// The TrueType file in a WOFF or WOFF2, or `data` itself if it is none. `left` is how many bytes all fonts of a page may
+/// still have. It goes down by what the file says that it has, also for one that is refused then. `None` for a file that
+/// is damaged or too large.
 pub fn to_sfnt(data: Vec<u8>, left: &mut usize) -> Option<Vec<u8>> {
+    if data.starts_with(b"wOF2") {
+        return woff2::to_sfnt(&data, left);
+    }
     if !data.starts_with(b"wOFF") {
         *left = left.checked_sub(data.len())?;
         return Some(data);
