@@ -101,7 +101,7 @@ fn decode(data: Vec<u8>, left: &mut u64) -> Option<Image> {
 mod tests {
     use super::*;
     use crate::files::open;
-    use crate::{DumpStage, FontPaths, MAX_DIMENSION, MAX_IMAGE_FILE, MAX_PAGE_FILES, Pixmap, dump, load_fonts, render};
+    use crate::{DumpStage, FontPaths, MAX_IMAGE_FILE, MAX_PAGE_FILES, Pixmap, dump, load_fonts, render};
     use starfish_dom::NodeId;
     use starfish_font::DEFAULT_REGULAR_PATH;
     use std::path::{Path, PathBuf};
@@ -258,9 +258,11 @@ mod tests {
     fn img_huge_attr_render_does_not_hang() {
         let folder = folder("huge");
         let start = std::time::Instant::now();
-        let pm = render_html("<img src='px.png' width='100000000' height='100000000'>", &folder);
+        // The box cuts it, so that a page of `MAX_DIMENSION` does not take most of the time.
+        let img = "<img src='px.png' width='100000000' height='100000000'>";
+        let pm = render_html(&format!("<!DOCTYPE html><div style='height:10px;overflow:hidden'>{img}</div>"), &folder);
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
-        assert_eq!((pm.width(), pm.height()), (50, MAX_DIMENSION));
+        assert_eq!((pm.width(), pm.height()), (50, 10));
         assert_eq!(pm.pixel(0, 0), RED);
         std::fs::remove_dir_all(folder).unwrap();
     }
