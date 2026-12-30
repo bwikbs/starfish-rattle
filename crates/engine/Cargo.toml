@@ -17,4 +17,6 @@ starfish_paint = { path = "../paint" }
 starfish_png = { path = "../png" }
 starfish_jpeg = { path = "../jpeg" }
 starfish_url = { path = "../url" }
+starfish_ttf = { path = "../ttf" }
+starfish_woff = { path = "../woff" }
 starfish_http = { path = "../http" }

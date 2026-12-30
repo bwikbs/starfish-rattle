@@ -23,7 +23,7 @@ mod text;
 use std::collections::BTreeSet;
 
 use starfish_dom::{Document, NodeKind};
-use starfish_style::{Display, StyledTree};
+use starfish_style::{ComputedStyle, Display, StyledTree};
 
 use absolute::{layout_absolutes, move_relative};
 use block::{Given, layout_block};
@@ -98,6 +98,22 @@ pub(crate) struct Cx<'a, M: TextMeasurer> {
     pub holders: &'a BTreeSet<usize>,
 }
 
+fn shown_root(doc: &Document, styled: &StyledTree) -> Option<NodeId> {
+    root_element(doc).filter(|n| styled.get(*n).is_none_or(|s| s.display != Display::None))
+}
+
+/// Calls `f` with the style of each box that is in a line or has lines, and with the text in it: all that `layout` will
+/// measure with a font. A soft hyphen in it can become a `\u{2010}`.
+pub fn for_texts(doc: &Document, styled: &StyledTree, mut f: impl FnMut(&ComputedStyle, &str)) {
+    let Some(root) = shown_root(doc, styled) else { return };
+    let tree = boxtree::build_box_tree(doc, styled, root);
+    for b in tree.preorder().into_iter().map(|id| tree.get(id)) {
+        if b.is_inline_level() || b.text.is_some() || b.children.iter().any(|c| tree.get(*c).is_inline_level()) {
+            f(&boxtree::style_of(styled, b.style), b.text.as_deref().unwrap_or(""));
+        }
+    }
+}
+
 /// Build the box tree and lay it out in the initial containing block, whose top left is `(0, 0)`.
 /// Without a root element, or one that is shown, the tree is a single box `Anonymous(doc.root())`
 /// of size 0.
@@ -108,8 +124,7 @@ pub fn layout<M: TextMeasurer>(
     images: &ImageSizes,
     measurer: &M,
 ) -> BoxTree {
-    let shown = |n: &NodeId| styled.get(*n).is_none_or(|s| s.display != Display::None);
-    let Some(root_el) = root_element(doc).filter(shown) else {
+    let Some(root_el) = shown_root(doc, styled) else {
         let style = BoxStyleRef::Anonymous(doc.root());
         return BoxTree::with_root(LayoutBox::new(BoxKind::BlockContainer, style));
     };

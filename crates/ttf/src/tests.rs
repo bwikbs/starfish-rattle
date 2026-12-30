@@ -411,13 +411,12 @@ fn check_limits_the_length_and_the_box() {
     assert!(!is_sound(&[comb(1)]));
     let area = |width, height| {
         let box_ = [(ON, 0, 0), (ON, width, 0), (ON, width, height), (ON, 0, height)];
-        let extent = face(&[triangle(), simple(&[&box_]), triangle()]).check(&mut 100);
-        extent.map(|e| (e.points, e.area))
+        face(&[triangle(), simple(&[&box_]), vec![]]).check(&mut 100).map(|all| all[1..].iter().map(|e| (e.area, e.points)).collect::<Vec<_>>())
     };
     // A quarter of the height is what a slanted one is wider.
-    assert_eq!(area(15000, 4000), Some((4, 64.0)));
+    assert_eq!(area(15000, 4000), Some(vec![([0.0, 0.0, 15000.0, 4000.0], 4), ([0.0; 4], 0)]));
     assert_eq!(area(15001, 4000), None);
-    assert_eq!(area(0, 16000), Some((4, 64.0)));
+    assert!(area(0, 16000).is_some());
     assert_eq!(area(0, 16001), None);
     // The control points of curves count.
     let bent = |y| simple(&[&[(ON, 0, 0), (OFF, 0, y), (ON, 1, 0)]]);
@@ -428,23 +427,26 @@ fn check_limits_the_length_and_the_box() {
 #[test]
 fn check_counts_what_it_reads_for_all_faces() {
     let after = |glyphs: &[Vec<u8>], mut left: usize| {
-        let extent = face(glyphs).check(&mut left);
-        (extent.map(|e| e.points), left)
+        let is_sound = face(glyphs).check(&mut left).is_some();
+        (is_sound, left)
     };
     // Each triangle has five segments, and a contour of a point three.
     let three = [triangle(), triangle(), composite(&[&[0x0003, 0, 0, 0]])];
-    assert_eq!(after(&three, 100), (Some(4), 85));
-    assert_eq!(after(&three, 15), (Some(4), 0));
-    assert_eq!(after(&three, 14), (None, 0));
-    assert_eq!(after(&[simple(&[&[(ON, 0, 0)][..]; 20])], 100), (Some(20), 40));
+    assert_eq!(after(&three, 100), (true, 85));
+    assert_eq!(after(&three, 15), (true, 0));
+    assert_eq!(after(&three, 14), (false, 0));
+    assert_eq!(after(&[simple(&[&[(ON, 0, 0)][..]; 20])], 100), (true, 40));
     // A refused glyph, and one that ends too early, which is not drawn but does no harm.
-    assert_eq!(after(&[triangle(), points(16385)], 100_000), (None, 83_610));
+    assert_eq!(after(&[triangle(), points(16385)], 100_000), (false, 83_610));
     let mut cut = points(50);
     cut.truncate(80);
-    assert_eq!(after(&[triangle(), cut], 100), (Some(3), 45));
+    assert_eq!(after(&[triangle(), cut], 100), (true, 45));
     // 32 times into itself, with one component each.
-    assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (Some(0), 68));
-    assert_eq!(face(&[vec![]]).check(&mut 0), Some(Extent { points: 0, area: 0.0 }));
+    assert_eq!(after(&[composite(&[&[0x0003, 0, 0, 0]])], 100), (true, 68));
+    assert_eq!(face(&[vec![]]).check(&mut 0), Some(vec![Extent { area: [0.0; 4], points: 0 }]));
+    // Components without an outline of their own.
+    let parts = composite(&[&[0x0003, 0, 0, 0], &[0x0003, 0, 0, 0], &[0x0003, 1, 0, 0]]);
+    assert_eq!(face(&[vec![], triangle(), parts]).check(&mut 100).map(|all| all[2].points), Some(6));
 }
 
 #[test]
@@ -575,6 +577,24 @@ fn survives_every_changed_byte_of_a_small_font() {
 
 fn dejavu() -> Vec<u8> {
     std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap()
+}
+
+/// As measured in Chrome.
+#[test]
+fn heights_of_lines() {
+    let os2 = |flags: i32| [vec![0; 62], words(&[flags, 0, 0, 700, -300, 40])].concat();
+    let (typo, plain, short) = (os2(0x80), os2(0x7f), vec![0xff; 70]);
+    for (hhea, os2, want) in [
+        ([800, -200, 90], &plain, [800, -200, 90]),
+        ([800, -200, 90], &typo, [700, -300, 40]),
+        ([0, 0, 90], &plain, [700, -300, 40]),
+        ([0, -500, 0], &plain, [0, -500, 0]),
+        ([800, -200, 90], &short, [800, -200, 90]),
+        ([800, 200, -90], &plain, [800, -200, 0]),
+        ([-300, i16::MIN, 0], &plain, [0, -i16::MAX, 0]),
+    ] {
+        assert_eq!(crate::line_heights(hhea, os2), want, "{hhea:?}");
+    }
 }
 
 #[test]

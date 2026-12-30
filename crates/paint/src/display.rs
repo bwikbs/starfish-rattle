@@ -188,7 +188,7 @@ fn emit_text(b: &LayoutBox, style: &ComputedStyle, opacity: f32, fonts: &FontDb,
         return;
     }
     let content = b.dimensions.content;
-    let font = font_of(style);
+    let font = font_of(style, fonts);
     out.push(PaintCmd::GlyphRun {
         origin: (content.x, content.y),
         text: text.to_string(),
@@ -307,7 +307,7 @@ mod tests {
         let cmds = list("<code>a</code>", "code{font:italic bold 18.725px Foo,Consolas;letter-spacing:2px}");
         let [PaintCmd::GlyphRun { font, .. }] = &cmds[..] else { panic!("{cmds:?}") };
         // The size is not cut, as that of what is measured.
-        let want = FontSpec { mono: true, weight: 700, italic: true, size: 18.725, letter_spacing: 2.0 };
+        let want = FontSpec { families: starfish_font::Families::MONO, weight: 700, italic: true, size: 18.725, letter_spacing: 2.0 };
         assert_eq!(*font, want);
     }
 

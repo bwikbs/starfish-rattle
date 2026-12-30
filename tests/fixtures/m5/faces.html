@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- Which face draws. The letters of a font are boxes as wide in 1/1000 em as its name says. At 20 px all is in whole pixels. -->
+<style>
+@font-face{font-family:Five;src:url(fonts/300.ttf);font-weight:300}
+@font-face{font-family:Five;src:url(fonts/900.ttf);font-weight:900}
+@font-face{font-family:Five;src:url(fonts/500.ttf);font-weight:500}
+@font-face{font-family:Five;src:url(fonts/400.ttf)}
+@font-face{font-family:Five;src:url(fonts/700.ttf);font-weight:bold}
+@font-face{font-family:Two;src:url(fonts/300.ttf);font-weight:300}
+@font-face{font-family:Two;src:url(fonts/700.ttf);font-weight:700}
+@font-face{font-family:High;src:url(fonts/500.ttf);font-weight:500}
+@font-face{font-family:High;src:url(fonts/700.ttf);font-weight:700}
+@font-face{font-family:Range;src:url(fonts/300.ttf);font-weight:100 900}
+@font-face{font-family:Range;src:url(fonts/500.ttf);font-weight:700}
+@font-face{font-family:Lean;src:url(fonts/400.ttf);font-style:italic}
+@font-face{font-family:Lean;src:url(fonts/700.ttf);font-weight:700}
+@font-face{font-family:Again;src:url(fonts/300.ttf)}
+@font-face{font-family:Again;src:url(fonts/500.ttf);unicode-range:U+6E-7A}
+@font-face{font-family:Again;src:url(fonts/a.ttf)}
+@font-face{font-family:Lost;src:url(fonts/a.ttf);font-weight:700}
+@font-face{font-family:Lost;src:url(fonts/300.ttf)}
+@font-face{font-family:Next;src:url(fonts/600.ttf);font-weight:100 900}
+@font-face{font-family:OnlyA;src:url(fonts/a.ttf);unicode-range:U+61}
+@font-face{font-family:Typo;src:url(fonts/typo.ttf)}
+@font-face{font-family:Zero;src:url(fonts/zero.ttf)}
+@font-face{font-family:'DejaVu Sans';src:url(fonts/300.ttf)}
+@font-face{font-family:Bad;src:url(fonts/500.ttf);unicode-range:U+0-;font-weight:heavy}
+@media print{@font-face{font-family:Next;src:url(fonts/900.ttf)}}
+body{margin:8px;font-size:20px;color:#246;background:#fff}
+p{margin:0 0 4px}
+span{background:#cde;margin-right:6px}
+b{font-weight:inherit}
+.none{color:transparent}
+</style>
+<p style="font-family:Five"><span style="font-weight:100">wide</span><span style="font-weight:350">wide</span><span>wide</span><span style="font-weight:450">wide</span><span style="font-weight:500">wide</span><span style="font-weight:550">wide</span><span style="font-weight:700">wide</span><span style="font-weight:800">wide</span><span style="font-weight:900">wide</span>
+<p style="font-family:Two"><span>wide</span><span style="font-weight:500">wide</span><span style="font-weight:550">wide</span><span style="font-weight:700">wide</span>
+<p style="font-family:High"><span style="font-weight:100">wide</span><span style="font-weight:600">wide</span>
+<p style="font-family:Range"><span>wide</span><span style="font-weight:699">wide</span><span style="font-weight:700">wide</span>
+<p style="font-family:Lean"><span style="font-style:italic">wide</span><span style="font-style:italic;font-weight:500">wide</span><span>wide</span>
+<p style="font-family:Again"><span>labels and zebra</span>
+<p style="font-family:Lost,Next"><span style="font-weight:700">x a x</span><span>x a x</span>
+<p style="font-family:'dejavu SANS'"><span>the name of a font of the system</span>
+<p style="font-family:Bad"><span>of no use but for its file</span>
+<!-- How high the lines are. -->
+<p style="font-family:Range,OnlyA"><span>no letter</span>
+<p style="font-family:OnlyA,Range"><span>none here</span><br><span>at last</span><br><span>none</span>
+<p style="font-family:OnlyA,Range;line-height:20px"><span>at last</span><br><span>none</span>
+<p style="font-family:Typo"><span>typo</span><br><span>typo</span>
+<p style="font-family:Zero"><span>zero</span><br><span>zero</span>
+<p style="font-family:Range"><span class="none" style="font-family:monospace">x</span><span style="font-family:Typo">two</span>
+<p style="font-family:Again;background:#eed"><b style="display:inline-block;width:20px;height:10px;background:#c96"></b><br><br>

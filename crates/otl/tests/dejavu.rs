@@ -25,9 +25,9 @@ fn table(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
 fn shape(tables: &Tables, ids: &[u16]) -> Vec<(u16, u32, i32)> {
     let mut glyphs: Vec<GlyphInfo> =
         ids.iter().enumerate().map(|(i, id)| GlyphInfo { glyph_id: *id, cluster: i as u32 }).collect();
-    substitute(&tables.gsub, &mut glyphs);
+    substitute(&tables.gsub, &mut glyphs, false);
     let mut positions = vec![GlyphPosition::default(); glyphs.len()];
-    position(&tables.gpos, &glyphs, &mut positions);
+    position(&tables.gpos, &glyphs, &mut positions, false);
     glyphs.iter().zip(&positions).map(|(g, p)| (g.glyph_id, g.cluster, p.x_advance)).collect()
 }
 

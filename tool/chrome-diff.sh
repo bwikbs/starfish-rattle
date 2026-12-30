@@ -1,6 +1,6 @@
 #!/bin/bash
 # tool/chrome-diff.sh [--write] NAME..
-# Takes a screenshot of pages of m2-pages.txt, m2b-pages.txt, m3-pages.txt and m4-pages.txt with Chrome, and says how far the golden and our own picture are from it.
+# Takes a screenshot of pages of m2-pages.txt, m2b-pages.txt, m3-pages.txt, m4-pages.txt and m5-pages.txt with Chrome, and says how far the golden and our own picture are from it.
 # With --write the screenshot becomes the golden, which is only for the pages where starfish-rs is wrong.
 # Chrome is $CHROME (google-chrome), and ours is $STARFISH (the release build of cargo, skipped if there is none).
 # The goldens hang on the hinting that fontconfig is set to, as it changes the widths of the texts.
@@ -21,7 +21,7 @@ mkdir -p "$out"
 
 chrome() {
   "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
-    --force-color-profile=srgb --no-first-run --disable-background-networking --allow-file-access-from-files \
+    --force-color-profile=srgb --disable-lcd-text --virtual-time-budget=2000 --no-first-run --disable-background-networking --allow-file-access-from-files \
     --user-data-dir="$out/profile" "$@" 2> "$out/chrome.log"
 }
 
@@ -31,7 +31,7 @@ page_height() {
 import pathlib, sys
 page, width, frame = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
 pathlib.Path(frame).write_text(f"""<iframe style="width:{width}px;height:1px;border:0" src="{page.as_uri()}"></iframe>
-<script>onload = () => document.title = "height " + frames[0].document.documentElement.scrollHeight</script>""")
+<script>onload = () => frames[0].document.fonts.ready.then(() => document.title = "height " + frames[0].document.documentElement.scrollHeight)</script>""")
 EOF
   chrome --dump-dom "file://$out/frame.html" | sed -n 's/.*<title>height \([0-9]*\)<.*/\1/p'
 }
@@ -62,12 +62,13 @@ compare() {
 
 failed=0
 for wanted; do
-  line=$(grep -h "^$wanted " tool/m2-pages.txt tool/m2b-pages.txt tool/m3-pages.txt tool/m4-pages.txt) || { echo "error: no page $wanted in the lists" >&2; exit 2; }
+  line=$(grep -h "^$wanted " tool/m2-pages.txt tool/m2b-pages.txt tool/m3-pages.txt tool/m4-pages.txt tool/m5-pages.txt) || { echo "error: no page $wanted in the lists" >&2; exit 2; }
   read -r name html width from _ <<< "$line"
   golden=tests/golden/m2/$name.png
   [[ $html != */m2b/* ]] || golden=tests/golden/m2b/$name.png
   [[ $html != */m3/* ]] || golden=tests/golden/m3/$name.png
   [[ $html != */m4/* ]] || golden=tests/golden/m4/$name.png
+  [[ $html != */m5/* ]] || golden=tests/golden/m5/$name.png
   [ "$name" != demo ] || golden=tests/golden/demo.png
   options=()
   if [ "$write" ]; then
