@@ -463,7 +463,8 @@ pub struct ComputedStyle {
     /// Across and down.
     pub border_spacing: [f32; 2],
     pub custom: Option<Rc<CustomProps>>,
-    /// What the element itself declares of the properties of SVG. Not inherited: who draws does that.
+    /// What the element itself declares of the properties of SVG, and of `transform`. Not inherited: who draws does
+    /// that.
     pub svg: Option<Rc<SvgStyle>>,
 
     // the rest, not inherited
@@ -591,6 +592,11 @@ impl ComputedStyle {
             control: Control::None,
             quirky_margins: [false; 2],
         }
+    }
+
+    /// `Some` for any `transform` but `none`: how far its translations move the box, up to what turns or scales it.
+    pub fn translate(&self) -> Option<[Length; 2]> {
+        self.svg.as_deref()?.translate
     }
 
     /// Produce a fresh child style: inherited properties copied from `self`,

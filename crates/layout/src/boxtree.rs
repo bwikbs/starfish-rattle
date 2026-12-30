@@ -342,12 +342,22 @@ impl BoxTree {
     }
 }
 
-/// The lowest bottom edge of the root's margin box and of all border boxes that are not empty.
-/// Those in a `fixed` box do not count, and those in an `absolute` one without a positioned
+/// The `ComputedStyle::translate()` of the element that the box is of, `None` if its `transform` does not apply to
+/// it. With one it is the containing block of all boxes in it that are out of the flow, and a stacking context.
+pub fn transform_of(kind: BoxKind, style: BoxStyleRef, styled: &StyledTree) -> Option<[Length; 2]> {
+    match (kind, style) {
+        (BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image, BoxStyleRef::Node(node)) => {
+            styled.get(node)?.translate()
+        }
+        _ => None,
+    }
+}
+
+/// The lowest bottom edge of `root`, the root's margin box in the flow, and of all border boxes that are not empty.
+/// Those in a `fixed` box that goes by the viewport do not count, and those in an `absolute` one without a positioned
 /// ancestor only if one of them reaches over the left edge of the page (as measured in Chrome).
 /// What `overflow` cuts off does not count.
-pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
-    let root = tree.get(tree.root()).dimensions.margin_box();
+pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree, root: Rect) -> f32 {
     let mut lowest = root.y + root.height;
     // Of each of the `holders`: whether it is clipped.
     let mut holders = BTreeMap::new();
@@ -356,9 +366,10 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
     while let Some(group) = groups.pop() {
         let (mut right, mut bottom) = (0.0f32, lowest);
         // With whether there is a positioned box from its ancestors down to it, whether it is in
-        // one that clips it, and whether an absolute box in it would be.
-        let mut stack = vec![(group, false, false, false)];
-        while let Some((id, held, mut clipped, mut clips_absolute)) = stack.pop() {
+        // one that clips it, whether an absolute box in it would be, and a fixed one, `None` if that
+        // goes by the viewport.
+        let mut stack = vec![(group, false, false, false, None)];
+        while let Some((id, held, mut clipped, mut clips_absolute, mut clips_fixed)) = stack.pop() {
             let b = tree.get(id);
             let position = match b.kind {
                 BoxKind::BlockContainer | BoxKind::InlineBlock | BoxKind::Image => styled
@@ -367,17 +378,19 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
                 // Their style is that of another box.
                 _ => Position::Static,
             };
+            let is_transformed = transform_of(b.kind, b.style, styled).is_some();
             if b.level == Level::Positioned && id != group {
-                if position == Position::Fixed {
-                    continue;
-                }
                 let holder = tree.holder(b.style.node());
-                if !held && holder.is_none() {
+                clipped = if position == Position::Fixed {
+                    let Some(clips) = clips_fixed else { continue };
+                    clips
+                } else if !held && holder.is_none() {
                     groups.push(id);
                     continue;
-                }
-                let clips_holder = holder.and_then(|n| holders.get(&n.index()).copied());
-                clipped = clips_holder.unwrap_or(clips_absolute);
+                } else {
+                    let clips_holder = holder.and_then(|n| holders.get(&n.index()).copied());
+                    clips_holder.unwrap_or(clips_absolute)
+                };
             }
             if b.kind == BoxKind::InlineBox {
                 holders.insert(b.style.node().index(), clipped);
@@ -387,17 +400,20 @@ pub(crate) fn page_bottom(tree: &BoxTree, styled: &StyledTree) -> f32 {
                 right = right.max(r.x + r.width);
                 bottom = bottom.max(r.y + r.height);
             }
-            let held = held || position != Position::Static;
+            let holds = position != Position::Static || is_transformed;
             clipped |= clips(tree, id, styled);
-            if position != Position::Static {
+            if holds {
                 clips_absolute = clipped;
+            }
+            if is_transformed {
+                clips_fixed = Some(clipped);
             }
             stack.extend(
                 // In document order, as a holder comes before what goes by it.
                 b.children
                     .iter()
                     .rev()
-                    .map(|c| (*c, held, clipped, clips_absolute)),
+                    .map(|c| (*c, held || holds, clipped, clips_absolute, clips_fixed)),
             );
         }
         if right > 0.0 || group == tree.root() {
@@ -425,6 +441,14 @@ fn find_held(doc: &Document, styled: &StyledTree) -> BTreeMap<usize, NodeId> {
                 break;
             }
             next = doc.parent(n);
+            let is_flex = |s: &ComputedStyle| matches!(s.display, Display::Flex | Display::InlineFlex);
+            let in_flex = || next.and_then(of).is_some_and(is_flex);
+            if s.translate().is_some()
+                && let Some((kind, ..)) = box_type(doc, styled, n, in_flex())
+                && transform_of(kind, BoxStyleRef::Node(n), styled).is_some()
+            {
+                break;
+            }
         }
     }
     held

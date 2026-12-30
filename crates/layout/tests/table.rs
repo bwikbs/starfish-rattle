@@ -1429,3 +1429,18 @@ fn joined_borders_move_with_their_row_group() {
     let html = "<div style='display:table;border-collapse:collapse' class=m id=t><div style='display:table-row'><p style='display:table-cell;border:4px solid;width:20px;height:20px;margin:0'></div></div>";
     assert_eq!(lines(html).0[0], still.0[0]);
 }
+
+#[test]
+fn a_cell_with_a_transform_is_above_the_joined_borders() {
+    let raised = |css: &str| {
+        let html = "<table><tbody id=b><tr id=r><td id=d>x<td>x</table>";
+        let css = format!("table{{border-collapse:collapse}} td{{border:1px solid}} {css}");
+        let tree = page(html, &css, 400.0).tree;
+        let cells = tree.preorder().into_iter().map(|id| tree.get(id)).filter(|b| b.part == Some(TablePart::Cell));
+        cells.map(|b| b.borders.as_ref().unwrap().is_raised).collect::<Vec<_>>()
+    };
+    assert_eq!(raised(""), [false, false]);
+    assert_eq!(raised("#d{transform:translate(0)}"), [true, false]);
+    assert_eq!(raised("#r{transform:translate(0)}"), [true, true]);
+    assert_eq!(raised("#b{transform:translate(0)}"), [true, true]);
+}

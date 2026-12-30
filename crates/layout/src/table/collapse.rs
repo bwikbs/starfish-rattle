@@ -8,7 +8,7 @@ use starfish_style::{ComputedStyle, Display, Length, Overflow, Position, Rgba};
 
 use super::grid::{Col, Grid};
 use crate::Cx;
-use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, CellBorders, Line, TablePart};
+use crate::boxtree::{BoxId, BoxStyleRef, BoxTree, CellBorders, Line, TablePart, transform_of};
 use crate::dimensions::Rect;
 use crate::measure::TextMeasurer;
 
@@ -213,7 +213,9 @@ fn trim<M: TextMeasurer>(grid: &mut Grid, tree: &BoxTree, table: BoxId, cx: &Cx<
 
 /// Whether what is in the box `id` is painted above the lines of its table.
 fn is_raised<M: TextMeasurer>(tree: &BoxTree, id: BoxId, cx: &Cx<M>) -> bool {
-    own_style(tree, id, cx).is_some_and(|s| s.position != Position::Static || s.opacity < 1.0)
+    let b = tree.get(id);
+    transform_of(b.kind, b.style, cx.styled).is_some()
+        || own_style(tree, id, cx).is_some_and(|s| s.position != Position::Static || s.opacity < 1.0)
 }
 
 /// Chrome paints one that cuts its content like one that is raised.

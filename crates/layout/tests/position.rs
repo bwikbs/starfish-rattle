@@ -568,3 +568,139 @@ fn halves_are_cut() {
         assert_eq!(got, want, "{div} {inside}");
     }
 }
+
+#[test]
+fn a_transform_moves_a_box_by_its_own_size() {
+    check(&[
+        // Percentages are of the border box, and the next box is where it was.
+        (
+            "<margin-left:150px;width:80px;height:20px;padding:5px;border:12px solid;transform:translate(calc(-100% - 8px),50%)></><height:9px></>",
+            &[(28, 27, 114, 54), (0, 54, 400, 9)],
+        ),
+        // It takes what is in it along, which moves on by its own.
+        (
+            "<width:50px;height:40px;transform:translate(10px,5px)><width:20px;height:10px;transform:translate(-100%,100%)><abs;left:0;width:5px;height:6px></></></>",
+            &[(10, 5, 50, 40), (-10, 15, 20, 10), (-10, 15, 5, 6)],
+        ),
+        // Also with a place that another property gave.
+        (
+            "<position:relative;left:20px;width:50px;height:40px;transform:translate(1px,2px)></><abs;top:50%;left:50%;width:100px;height:60px;transform:translate(-50%,-50%)></>",
+            &[(21, 2, 50, 40), (150, 120, 100, 60)],
+        ),
+        ("<position:fixed;top:0;bottom:0;width:240px;transform:translateX(-100%)></>", &[(-240, 0, 240, 300)]),
+        ("<float:right;width:50px;height:40px;transform:translate(-9px)></>", &[(341, 0, 50, 40)]),
+    ]);
+}
+
+#[test]
+fn what_a_transform_moves() {
+    // Where `#a` is without and with it.
+    let at = |html: &str, css: &str| {
+        let css = format!("html,body{{margin:0}} table{{border-spacing:0}} td{{padding:0;height:9px}} {css}");
+        let [a, b] = ["", "#a{transform:translate(50px,30px)}"].map(|more| areas(html, &format!("{css} {more}"), "a")[2]);
+        (b.x - a.x, b.y - a.y)
+    };
+    for (html, css) in [
+        ("<div id=a>", ""),
+        ("<b id=a>x</b>", "b{display:inline-block}"),
+        ("<b id=a>x</b>", "b{float:left}"),
+        ("<p><b id=a>x</b></p>", "p{display:flex}"),
+        ("<img id=a src=x>", ""),
+        ("<table><tr><td id=a>x</table>", ""),
+        ("<table><tr id=a><td>x</table>", ""),
+        ("<table><tbody id=a><tr><td>x</table>", ""),
+        ("<table><caption id=a>x</caption></table>", ""),
+        ("<table id=a><tr><td>x</table>", ""),
+        ("<ul><li id=a>x</ul>", ""),
+        ("<body id=a>x", ""),
+        ("<html id=a><body>x", ""),
+    ] {
+        assert_eq!(at(html, css), (50.0, 30.0), "{html} {css}");
+    }
+    // Not an inline element, whatever is in it, and not an `<svg>`, whose picture paint moves.
+    for (html, css) in [
+        ("<b id=a>x</b>", "b{background:red}"),
+        ("<svg id=a></svg>", ""),
+    ] {
+        assert_eq!(at(html, css), (0.0, 0.0), "{html} {css}");
+    }
+    assert_eq!(areas("<b><i id=i>x</i></b>", "body{margin:0} b{transform:translate(50px)} i{display:block}", "i")[2].x, 0.0);
+    // Nor a table that is made for the cells in one.
+    let (_, tree) = page("<b><i>x</i></b>", "body{margin:0} b{transform:translate(50px)} i{display:table-cell}", 300.0);
+    assert!(tree.preorder().into_iter().any(|id| tree.get(id).kind == BoxKind::InlineBlock));
+    assert!(tree.preorder().into_iter().all(|id| tree.get(id).dimensions.content.x == 0.0));
+}
+
+#[test]
+fn a_transform_makes_a_containing_block() {
+    // An absolute and a fixed box at the lower right of a padding box, here (25, 25, 60, 40).
+    let pages = |css: &str| format!("<width:50px;height:30px;margin:20px;border:5px solid;padding:5px;{css}><><abs;right:0;bottom:0;width:9px;height:8px></><position:fixed;right:0;bottom:0;width:7px;height:6px></></></>");
+    let outer = (20, 20, 70, 50);
+    for css in ["transform:translate(0)", "transform:scale(1)", "transform:rotate(9deg)"] {
+        check(&[(&pages(css), &[outer, (76, 57, 9, 8), (78, 59, 7, 6)])]);
+    }
+    for css in ["transform:none", "transform:translate(5)"] {
+        check(&[(&pages(css), &[outer, (391, 292, 9, 8), (393, 294, 7, 6)])]);
+    }
+    check(&[
+        // With percentages of it, and after it has moved.
+        (
+            "<width:50px;height:30px;transform:translate(9px,8px)><position:fixed;left:50%;height:50%;width:50%></></>",
+            &[(9, 8, 50, 30), (34, 8, 25, 15)],
+        ),
+        // A relative box in it holds only the absolute one.
+        (
+            "<width:50px;height:30px;transform:translate(0)><position:relative;height:9px><abs;bottom:0;width:4px;height:4px></><position:fixed;bottom:0;width:3px;height:3px></></></>",
+            &[(0, 0, 50, 30), (0, 0, 50, 9), (0, 5, 4, 4), (0, 27, 3, 3)],
+        ),
+        // Not an inline element: the box around it does, also an inline one.
+        (
+            "<@><s transform:translate(0)><abs;right:0;width:9px;height:8px></></s></>",
+            &[(0, 0, 200, 100), (191, 0, 9, 8)],
+        ),
+        (
+            "<s position:relative><i ><s transform:translate(0)><abs;right:0;bottom:0;width:9px;height:8px></></s></s>",
+            &[(0, 0, 40, 20), (31, 12, 9, 8)],
+        ),
+        // But one that floats or is in a flex container is a block, and it is nearer.
+        (
+            "<s position:relative><i ><s float:left;width:30px;height:9px;transform:translate(0)><abs;right:0;bottom:0;width:9px;height:8px></></s></s>",
+            &[(30, 0, 40, 20), (0, 0, 30, 9), (21, 1, 9, 8)],
+        ),
+        (
+            "<s position:relative><i ><s display:inline-flex><s width:30px;height:9px;transform:translate(0)><abs;right:0;bottom:0;width:9px;height:8px></></s></s><i ></s>",
+            &[(0, 0, 40, 20), (40, 11, 30, 9), (40, 11, 30, 9), (61, 12, 9, 8), (70, 0, 40, 20)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_menu_is_hidden_by_a_variable() {
+    let css = ":root{--w:calc(200px + 2rem);--gap:8px} nav{position:fixed;left:0;top:0;width:var(--w);height:9px}";
+    for (value, x) in [("-1 * var(--w)", -232.0), ("-1 * (var(--w) + 8px)", -240.0), ("-100% - var(--gap)", -240.0)] {
+        let css = format!("{css} nav{{transform:translateX(calc({value}))}}");
+        let menu = areas("<section><div><div><nav id=n></nav></div></div></section>", &css, "n")[0];
+        assert_eq!((menu.x, menu.width), (x, 232.0), "{value}");
+    }
+}
+
+#[test]
+fn a_transform_with_huge_numbers_ends() {
+    // With whether the page gets higher by it.
+    for (value, is_down) in [
+        ("1e39px", true),
+        ("calc(1px / 0)", true),
+        ("1e39%", true),
+        ("-1e39px", false),
+        ("calc(0px / 0)", false),
+        ("calc(1e39% - 1e39px)", false),
+        ("calc(-1e39% + 1e39px)", true),
+    ] {
+        let css = format!("div{{height:20px;transform:translate({value},{value})}}");
+        for inside in ["x", "<p style='position:fixed;left:50%'>x</p>"] {
+            let (_, tree) = page(&format!("{}{inside}", "<div>".repeat(400)), &css, 300.0);
+            let height = tree.page_height();
+            assert!(height.is_finite() && (height > 1e9) == is_down, "{value} {height}");
+        }
+    }
+}

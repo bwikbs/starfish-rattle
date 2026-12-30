@@ -51,6 +51,8 @@ pub struct SvgStyle {
     pub miter_limit: Option<f32>,
     /// Not inherited.
     pub transform: Option<Matrix>,
+    /// `ComputedStyle::translate`. Here, as few elements have one, and a style is to be small.
+    pub(crate) translate: Option<[Length; 2]>,
 }
 
 impl SvgStyle {
@@ -67,6 +69,7 @@ impl SvgStyle {
             join: Some(LineJoin::Miter),
             miter_limit: Some(4.0),
             transform: None,
+            translate: None,
         }
     }
 }
@@ -104,7 +107,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, name: &str, value: &Value, units:
             set(&mut own.join, one_of(comps, &words).map(Some))
         }
         "stroke-miterlimit" => set(&mut own.miter_limit, single(comps, positive_number).map(Some)),
-        "transform" => set(&mut own.transform, transform_of(value, units)),
+        "transform" | "-webkit-transform" => {
+            let Some((translate, matrix)) = transform_of(value, units) else { return false };
+            own.translate = translate;
+            // shortcut: an `<svg>` and what is in it do not heed the one with the prefix; upgrade if a page needs it.
+            own.transform = matrix.filter(|_| name == "transform").unwrap_or(own.transform);
+            true
+        }
         _ => false,
     };
     if taken {
@@ -118,7 +127,7 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, 
     let mut from = from.svg.as_deref().copied().unwrap_or_default();
     if is_parent {
         // Who draws knows what the others are there.
-        from = SvgStyle { transform: from.transform, ..SvgStyle::default() };
+        from = SvgStyle { transform: from.transform, translate: from.translate, ..SvgStyle::default() };
     }
     let mut own = style.svg.as_deref().copied().unwrap_or_default();
     match name {
@@ -131,7 +140,8 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, 
         "stroke-linecap" => own.cap = from.cap,
         "stroke-linejoin" => own.join = from.join,
         "stroke-miterlimit" => own.miter_limit = from.miter_limit,
-        _ => own.transform = from.transform,
+        "transform" => (own.transform, own.translate) = (from.transform, from.translate),
+        _ => own.translate = from.translate,
     }
     style.svg = (own != SvgStyle::default()).then(|| Rc::new(own));
 }
@@ -186,47 +196,108 @@ fn rotation(degrees: f32) -> [f64; 6] {
 /// The most functions of a `transform` of a sheet.
 const MAX_FUNCTIONS: usize = 16;
 
-/// The property `transform`. `None` inside is that of `none`.
-// shortcut: a percentage and the functions that are not here make all of it invalid; add them when a page needs it.
-fn transform_of(value: &Value, units: &Units) -> Option<Option<Matrix>> {
+/// What one function of a `transform` does: how far it moves an HTML box if it does nothing else, and its matrix if an
+/// `<svg>` heeds it.
+type Step = (Option<[Length; 2]>, Option<[f64; 6]>);
+
+const ZERO: Length = Length::Px(0.0);
+
+/// The property `transform`: `ComputedStyle::translate`, and what an `<svg>` has of it, `None` if it does not heed it.
+/// `None` inside these is that of `none`.
+// shortcut: a percentage and the functions without a matrix in `step_of` are not for an `<svg>`; add them when a page
+// needs it.
+#[allow(clippy::type_complexity)]
+fn transform_of(value: &Value, units: &Units) -> Option<(Option<[Length; 2]>, Option<Option<Matrix>>)> {
     let comps = &value.components[..];
     if single(comps, |c| is_word(c, "none").then_some(())).is_some() {
-        return Some(None);
+        return Some((None, Some(None)));
     }
     // Each element that the declaration applies to reads it again.
     // shortcut: a longer list is not read; raise it if a page needs more.
     if comps.is_empty() || comps.len() > MAX_FUNCTIONS || value.raw.len() > MAX_SVG_VALUE {
         return None;
     }
-    let px = |c: &Component| match length(c, units)? {
-        Length::Px(px) => Some(px as f64),
-        _ => None,
-    };
+    let mut all = Some(IDENTITY);
+    // The percentages and the px, across and down.
+    let mut sum = [(0.0, 0.0); 2];
+    let mut only_moves = true;
+    for c in comps {
+        let (by, matrix) = step_of(c, units)?;
+        all = all.zip(matrix).map(|(all, next)| multiply(all, next));
+        let by = by.or_else(|| match matrix? {
+            [1.0, 0.0, 0.0, 1.0, x, y] => Some([x, y].map(|v| Length::Px(v as f32))),
+            _ => None,
+        });
+        // shortcut: it stops at the first that turns or scales the box; that needs a layer in paint.
+        only_moves &= by.is_some();
+        for (sum, by) in sum.iter_mut().zip(by.filter(|_| only_moves).into_iter().flatten()) {
+            let (percent, px) = match by {
+                Length::Px(px) => (0.0, px),
+                Length::Percent(percent) => (percent, 0.0),
+                Length::Calc { percent, px } => (percent, px),
+                Length::Auto => (0.0, 0.0),
+            };
+            *sum = (in_range(sum.0 + percent), in_range(sum.1 + px));
+        }
+    }
+    let translate = sum.map(|sum| match sum {
+        (0.0, px) => Length::Px(px),
+        (percent, 0.0) => Length::Percent(percent),
+        (percent, px) => Length::Calc { percent, px },
+    });
+    Some((Some(translate), all.map(|m| Some(m.map(|v| v as f32)))))
+}
+
+fn step_of(c: &Component, units: &Units) -> Option<Step> {
+    let Component::Function { name, raw_args } = c else { return None };
+    let args = parse_components(raw_args);
+    let args: Option<Vec<&Component>> = args.split(|c| *c == Component::Comma).map(|arg| single(arg, |_| arg.first())).collect();
     let factor = |c: &Component| match c {
         Component::Dimension { value, unit } if unit == "%" => Some(in_range(*value) as f64 / 100.0),
         _ => number(c).map(f64::from),
     };
-    let mut all = IDENTITY;
-    for c in comps {
-        let Component::Function { name, raw_args } = c else { return None };
-        let args = parse_components(raw_args);
-        let args: Option<Vec<&Component>> = args.split(|c| *c == Component::Comma).map(|arg| single(arg, |_| arg.first())).collect();
-        let next = match (name.as_str(), &args?[..]) {
-            ("matrix", [a, b, c, d, e, f]) => {
-                let of = |c: &Component| number(c).map(f64::from);
-                [of(a)?, of(b)?, of(c)?, of(d)?, of(e)?, of(f)?]
-            }
-            ("translate" | "translatex", [x]) => translation(px(x)?, 0.0),
-            ("translatey", [y]) => translation(0.0, px(y)?),
-            ("translate", [x, y]) => translation(px(x)?, px(y)?),
-            ("scale", [s]) => [factor(s)?, 0.0, 0.0, factor(s)?, 0.0, 0.0],
-            ("scale", [x, y]) => [factor(x)?, 0.0, 0.0, factor(y)?, 0.0, 0.0],
-            ("rotate", [angle]) => rotation(angle_of(angle)?),
-            _ => return None,
-        };
-        all = multiply(all, next);
-    }
-    Some(Some(all.map(|v| v as f32)))
+    let px = |l: Length| match l {
+        Length::Px(px) => Some(px as f64),
+        _ => None,
+    };
+    let moves = |x: Length, y: Length| (Some([x, y]), px(x).zip(px(y)).map(|(x, y)| translation(x, y)));
+    let still = |is_still: bool| (is_still.then_some([ZERO; 2]), None);
+    Some(match (name.as_str(), &args?[..]) {
+        ("matrix", [a, b, c, d, e, f]) => {
+            let of = |c: &Component| number(c).map(f64::from);
+            (None, Some([of(a)?, of(b)?, of(c)?, of(d)?, of(e)?, of(f)?]))
+        }
+        ("translate" | "translatex", [x]) => moves(length(x, units)?, ZERO),
+        ("translatey", [y]) => moves(ZERO, length(y, units)?),
+        ("translate", [x, y]) => moves(length(x, units)?, length(y, units)?),
+        ("translate3d", [x, y, z]) => {
+            px(length(z, units)?)?;
+            (Some([length(x, units)?, length(y, units)?]), None)
+        }
+        ("translatez", [z]) => {
+            px(length(z, units)?)?;
+            still(true)
+        }
+        ("scale", [s]) => (None, Some([factor(s)?, 0.0, 0.0, factor(s)?, 0.0, 0.0])),
+        ("scale", [x, y]) => (None, Some([factor(x)?, 0.0, 0.0, factor(y)?, 0.0, 0.0])),
+        ("scalex" | "scaley" | "scalez", [s]) => still(factor(s)? == 1.0),
+        ("scale3d", [x, y, z]) => still([factor(x)?, factor(y)?, factor(z)?] == [1.0; 3]),
+        ("rotate", [a]) => (None, Some(rotation(angle_of(a)?))),
+        ("rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy", [a]) => still(angle_of(a)? == 0.0),
+        ("skew", [a, b]) => still([angle_of(a)?, angle_of(b)?] == [0.0; 2]),
+        ("rotate3d", [x, y, z, a]) => {
+            (number(x)?, number(y)?, number(z)?);
+            still(angle_of(a)? == 0.0)
+        }
+        ("matrix3d", all) if all.len() == 16 && all.iter().all(|c| number(c).is_some()) => still(false),
+        // It does nothing to a box that is not turned.
+        ("perspective", [c]) if is_word(c, "none") => still(true),
+        ("perspective", [c]) => {
+            px(positive_length(c, units)?)?;
+            still(true)
+        }
+        _ => return None,
+    })
 }
 
 /// The attribute `transform`, whose grammar is another one: numbers without units, and commas that can be left out.
@@ -572,7 +643,7 @@ mod tests {
         assert_eq!(both("g { transform: scale(3) bogus }"), Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]));
         // Unlike the others, this is not inherited, so `inherit` is known here.
         let css = "svg { transform: scale(3); fill: red } g { transform: inherit; fill: inherit }";
-        assert_eq!(own("<svg><g>", css), SvgStyle { transform: Some([3.0, 0.0, 0.0, 3.0, 0.0, 0.0]), ..SvgStyle::default() });
+        assert_eq!(own("<svg><g>", css), SvgStyle { transform: Some([3.0, 0.0, 0.0, 3.0, 0.0, 0.0]), translate: Some([ZERO; 2]), ..SvgStyle::default() });
         assert_eq!(own("<svg><g>", "svg { transform: scale(3) }"), SvgStyle::default());
     }
 

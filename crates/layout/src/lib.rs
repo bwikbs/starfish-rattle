@@ -31,7 +31,7 @@ use float::FloatContext;
 
 pub use boxtree::{
     BoxId, BoxKind, BoxStyleRef, BoxTree, CellBorders, LayoutBox, Level, Line, TablePart,
-    marker_symbol,
+    marker_symbol, transform_of,
 };
 pub use dimensions::{Dimensions, EdgeSizes, Rect};
 pub use measure::{DefaultMeasurer, FontQuery, LineMetrics, TextMeasurer};
@@ -155,8 +155,10 @@ pub fn layout<M: TextMeasurer>(
         &cx,
     );
     move_relative(&mut tree, root, viewport.width, given.cb_height, styled);
+    // Its `transform` does not take the end of the flow along.
+    let root_box = tree.get(root).dimensions.margin_box();
     layout_absolutes(&mut tree, &cx);
-    tree.page_height = boxtree::page_bottom(&tree, styled);
+    tree.page_height = boxtree::page_bottom(&tree, styled, root_box);
     tree
 }
 
@@ -1566,6 +1568,52 @@ mod tests {
                 "p{position:absolute;height:5px} b{position:fixed;height:90px;width:9px}
                  i{position:absolute;height:99px;width:9px}",
                 5.0,
+            ),
+            // Where a `transform` puts a box counts, but it does not make the flow shorter, that of the root neither.
+            ("<p></p>", "p{transform:translateY(70px)}", 100.0),
+            ("<p></p>", "p{transform:translateY(-20px)}", 30.0),
+            ("<div><p></p></div>", "div{height:10px} p{transform:translateY(-15px)}", 15.0),
+            ("<p></p>", "html{transform:translateY(-20px)}", 30.0),
+            ("<p></p>", "html{transform:translateY(20px)}", 50.0),
+            ("<p></p>", "p{transform:translateY(70px);height:0}", 0.0),
+            ("<p></p>", "p{position:absolute;transform:translateX(-100%)}", 0.0),
+            // A fixed box in a transformed one counts, unless that is in a fixed one.
+            ("<p></p>", "p{position:fixed;transform:translateY(70px)}", 0.0),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;transform:scale(1)} p{position:fixed;top:40px}",
+                70.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;transform:scale(1)} p{position:absolute;top:40px;margin-left:-60px}",
+                70.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;position:fixed;transform:scale(1)} p{position:fixed;top:40px}",
+                0.0,
+            ),
+            // What is cut off does not, and it is cut as where it goes by.
+            (
+                "<div><p></p></div>",
+                "div{height:10px;overflow:hidden} p{transform:translateY(70px)}",
+                10.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;overflow:hidden;transform:scale(1)} p{position:fixed;top:40px}",
+                10.0,
+            ),
+            (
+                "<div><p></p></div>",
+                "div{height:10px;overflow:hidden;transform:scale(1)} p{position:absolute;top:40px}",
+                10.0,
+            ),
+            (
+                "<div><b><p></p></b></div>",
+                "div{height:10px;transform:scale(1)} b{display:block;height:9px;overflow:hidden} p{position:fixed;top:40px}",
+                70.0,
             ),
         ] {
             let reset =

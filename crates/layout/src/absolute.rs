@@ -7,13 +7,14 @@ use starfish_style::{ComputedStyle, Length, Position, StyledTree};
 
 use crate::Cx;
 use crate::block::{Given, layout_fitted};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, translate};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, style_of, transform_of, translate};
 use crate::dimensions::{Dimensions, Rect};
 use crate::measure::TextMeasurer;
-use crate::sizes::{cut, height_limits, resolve, resolve_if_known, width_limits};
+use crate::sizes::{cut, height_limits, resolve, resolve_if_known, resolve_or_zero, width_limits};
 
 /// Lay out the `Level::Positioned` boxes, in document order, once the flow is laid out. Until then
 /// the `content` of such a box is `(static x, static y, 0, 0)`. One inside another is met here, too.
+/// Then `move_transformed`, if there is a `transform`.
 pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) {
     let viewport = Rect {
         width: cx.viewport.width,
@@ -22,9 +23,11 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
     };
     let mut holders = BTreeMap::new();
     find_parts(tree, tree.root(), &mut holders);
-    // Each with the padding box of the nearest positioned box around it (CSS 2.1 §10.1).
-    let mut stack = vec![(tree.root(), viewport)];
-    while let Some((id, around)) = stack.pop() {
+    let mut any_transform = false;
+    // Each with the padding boxes that an absolute and a fixed box in it go by: of the nearest box around
+    // it that is positioned or transformed (CSS 2.1 §10.1), and of the nearest transformed one.
+    let mut stack = vec![(tree.root(), viewport, viewport)];
+    while let Some((id, around, fixed_around)) = stack.pop() {
         let b = tree.get(id);
         // The style of the other kinds is that of another box.
         let position = match b.kind {
@@ -34,10 +37,9 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
             _ => Position::Static,
         };
         if b.level == Level::Positioned {
-            let fixed = position == Position::Fixed;
             let holder = tree.holder(b.style.node());
             let cb = match holder.and_then(|n| holders.get(&n.index())) {
-                _ if fixed => viewport,
+                _ if position == Position::Fixed => fixed_around,
                 Some(parts) => between(tree, *parts),
                 None => around,
             };
@@ -45,12 +47,34 @@ pub(crate) fn layout_absolutes<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) 
             find_parts(tree, id, &mut holders);
         }
         let b = tree.get(id);
-        let around = if position == Position::Static {
-            around
-        } else {
-            b.dimensions.padding_box()
-        };
-        stack.extend(b.children.iter().rev().map(|c| (*c, around)));
+        let is_transformed = transform_of(b.kind, b.style, cx.styled).is_some();
+        any_transform |= is_transformed;
+        let own = b.dimensions.padding_box();
+        let holds = is_transformed || position != Position::Static;
+        let (around, fixed_around) = (if holds { own } else { around }, if is_transformed { own } else { fixed_around });
+        stack.extend(b.children.iter().rev().map(|c| (*c, around, fixed_around)));
+    }
+    if any_transform {
+        move_transformed(tree, cx);
+    }
+}
+
+/// Move each box by its own `transform` and by those around it, when all are in their places. But not an
+/// `<svg>` by its own: paint moves its picture, and only that.
+fn move_transformed<M: TextMeasurer>(tree: &mut BoxTree, cx: &Cx<M>) {
+    let mut stack = vec![(tree.root(), 0.0, 0.0)];
+    while let Some((id, mut dx, mut dy)) = stack.pop() {
+        let b = tree.get_mut(id);
+        if let Some([x, y]) = transform_of(b.kind, b.style, cx.styled)
+            && cx.doc.tag_name(b.style.node()) != Some("svg")
+        {
+            let size = b.dimensions.border_box();
+            dx += resolve_or_zero(x, size.width);
+            dy += resolve_or_zero(y, size.height);
+        }
+        b.dimensions.content.x += dx;
+        b.dimensions.content.y += dy;
+        stack.extend(b.children.iter().map(|c| (*c, dx, dy)));
     }
 }
 
@@ -248,6 +272,7 @@ pub(crate) fn move_relative(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxtree::{BoxStyleRef, LayoutBox};
 
     #[test]
     fn room_and_place_along_an_axis() {
@@ -276,6 +301,31 @@ mod tests {
         ] {
             assert_eq!((axis.room(), axis.place(20.0)), (room, place));
         }
+    }
+
+    #[test]
+    fn a_transform_in_each_of_many_nested_boxes() {
+        let doc = starfish_html::parse("<b>x</b>");
+        let css = starfish_css::parse_stylesheet("b{transform:translate(1px,-1px)}");
+        let styled = starfish_style::style_tree(&doc, &[css]);
+        let is_b = |n: &crate::NodeId| doc.tag_name(*n) == Some("b");
+        let node = (0..doc.len()).map(crate::NodeId::from_index).find(is_b).unwrap();
+        let new = || LayoutBox::new(BoxKind::BlockContainer, BoxStyleRef::Node(node));
+        let mut tree = BoxTree::with_root(new());
+        let mut last = tree.root();
+        for _ in 1..100_000 {
+            let id = tree.push(new());
+            tree.get_mut(last).children.push(id);
+            last = id;
+        }
+        let (viewport, images) = (crate::Viewport::from_width(9.0), crate::ImageSizes::new());
+        let holders = Default::default();
+        let m = &crate::DefaultMeasurer;
+        let start = std::time::Instant::now();
+        layout_absolutes(&mut tree, &Cx { doc: &doc, styled: &styled, images: &images, viewport, m, holders: &holders });
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let at = |id: BoxId| (tree.get(id).dimensions.content.x, tree.get(id).dimensions.content.y);
+        assert_eq!((at(tree.root()), at(last)), ((1.0, -1.0), (100_000.0, -100_000.0)));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use starfish_dom::{Document, NodeId};
-use starfish_layout::{BoxId, BoxKind, BoxTree, Rect};
+use starfish_layout::{BoxId, BoxKind, BoxTree, Rect, transform_of};
 use starfish_style::{Overflow, Position, StyledTree};
 
 use crate::display::{Corners, PaintCmd};
@@ -35,9 +35,10 @@ struct Cut {
 /// A box to look at.
 struct Spot {
     id: BoxId,
-    /// What cuts it in the flow, and as an `absolute` box.
+    /// What cuts it in the flow, and as an `absolute` and a `fixed` box.
     flow: Option<BoxId>,
     absolute: Option<BoxId>,
+    fixed: Option<BoxId>,
     /// What cuts the content of the nearest `<li>`.
     item: Option<BoxId>,
 }
@@ -57,15 +58,15 @@ impl Clips {
 
         // What cuts the inline elements that are containing blocks, by their index.
         let mut holders = BTreeMap::new();
-        let mut stack = vec![Spot { id: root, flow: None, absolute: None, item: None }];
-        while let Some(Spot { id, flow, absolute, item }) = stack.pop() {
+        let mut stack = vec![Spot { id: root, flow: None, absolute: None, fixed: None, item: None }];
+        while let Some(Spot { id, flow, absolute, fixed, item }) = stack.pop() {
             let b = tree.get(id);
             let style = own_style(b, styled);
             let position = style.map_or(Position::Static, |s| s.position);
             let by = match position {
                 // Layout puts it into the first block of its item, which may cut.
                 _ if b.kind == BoxKind::Marker => item,
-                Position::Fixed => None,
+                Position::Fixed => fixed,
                 Position::Absolute => {
                     let holder = tree.holder(b.style.node());
                     holder.and_then(|n| holders.get(&n.index()).copied()).unwrap_or(absolute)
@@ -93,11 +94,13 @@ impl Clips {
                 clips.cuts.insert(id.index(), cut);
                 inside = Some(id);
             }
-            let absolute = if position != Position::Static { inside } else { absolute };
+            let is_transformed = transform_of(b.kind, b.style, styled).is_some();
+            let absolute = if is_transformed || position != Position::Static { inside } else { absolute };
+            let fixed = if is_transformed { inside } else { fixed };
             let is_item = style.is_some() && doc.tag_name(b.style.node()) == Some("li");
             let item = if is_item { inside } else { item };
             // In document order, as an inline element comes before what is in it.
-            stack.extend(b.children.iter().rev().map(|&id| Spot { id, flow: inside, absolute, item }));
+            stack.extend(b.children.iter().rev().map(|&id| Spot { id, flow: inside, absolute, fixed, item }));
         }
         clips
     }
@@ -224,6 +227,28 @@ mod tests {
         // One that floats has a box as any other.
         let html = format!("<b class=r style='float:left'>{}</b>", div("o", 1, "", &div("x a", 2, "", "")));
         assert_eq!(drawn(&html), "F1, F2");
+    }
+
+    #[test]
+    fn a_transform_and_what_cuts() {
+        // A box is cut where it has moved to, and one that cuts takes that along.
+        let html = div("o", 1, "", &div("x", 2, "transform:translate(9px,8px)", ""));
+        assert_eq!(drawn(&html), "F1, C 0 0 50 40, F2");
+        let html = div("o", 1, "transform:translate(9px,8px)", &div("x", 2, "", ""));
+        assert_eq!(drawn(&html), "F1, C 9 8 50 40, F2");
+        // It cuts all that goes by it.
+        for position in ["position:absolute", "position:fixed"] {
+            let inner = div("x", 3, position, "");
+            assert_eq!(drawn(&div("o", 1, "transform:scale(1)", &inner)), "F1, C 0 0 50 40, F3", "{position}");
+            // Also what cuts only the box around, but not what is between the two.
+            let html = div("o", 1, "", &div("", 2, "transform:scale(1);height:9px", &inner));
+            assert_eq!(drawn(&html), "F1, C 0 0 50 40, F2, F3", "{position}");
+            let html = div("", 1, "transform:scale(1)", &div("o", 2, "", &inner));
+            assert_eq!(drawn(&html), "F1, F2, F3", "{position}");
+        }
+        // A relative one between them does not cut a fixed one.
+        let html = div("", 1, "transform:scale(1)", &div("o r", 2, "", &div("x", 3, "position:fixed", "")));
+        assert_eq!(drawn(&html), "F1, F2, F3");
     }
 
     #[test]

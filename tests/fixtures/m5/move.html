@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!-- docs/PLAN-M5.md, 1.7: boxes that `transform` moves, by whole pixels -->
+<style>
+:root{--menu:calc(100px + 4rem + 36px)}
+body{margin:0;background:#fff;line-height:0}
+section{position:relative;height:60px;margin-bottom:10px;background:#eee}
+div,b,i{width:40px;height:20px;background:#c44}
+b{display:inline-block;vertical-align:top}
+.g{background:#4a4 !important}
+.b{background:#46c !important}
+.y{background:#db3 !important}
+.s{width:10px !important;height:10px !important}
+.a{position:absolute}
+.f{position:fixed}
+table{border-spacing:0;float:left;margin-right:30px}
+.j{border-collapse:collapse}
+.j td{border:4px solid #46c}
+td,caption{width:20px;height:10px;padding:0;background:#c44}
+ul{float:left;margin:0;padding:0;list-style:none}
+.m{transform:translate(10px,15px)}
+</style>
+<!-- A dialog in the middle. -->
+<section><div class="a" style="top:50%;left:50%;width:100px;height:30px;transform:translate(-50%,-50%)"><div class="f s y" style="right:0;top:0"></div></div></section>
+<!-- Percentages of the border box, sums, and what is after the first that does more. -->
+<section>
+<div style="width:60px;height:10px;padding:2px;border:3px solid #46c;transform:translate(calc(100% - 8px),50%)"></div>
+<div class="g" style="transform:translate(5px,6px) translate(100%)"></div>
+<div class="a y" style="top:0;left:200px;transform:TRANSLATE3D(1em,10%,0) translateZ(5px) translateY(-1px) matrix(1,0,0,1,4,6)"></div>
+<div class="a b" style="top:30px;left:200px;transform:perspective(1px) translateY(50%) scale(1) translateX(10px)"></div>
+<div class="a" style="top:0;left:300px;transform:translateX(5px);-webkit-transform:translateX(20px);transform:translate(5px 6px)"></div>
+<div class="a g" style="top:30px;left:300px;-webkit-transform:translateX(9px);transform:translateX(30px)"></div>
+</section>
+<!-- What moves, and that the next box does not. Not an inline element. -->
+<section><b class="m"></b><b class="g"></b><b class="m b" style="float:left"></b><b class="g" style="float:right;transform:translate(-20px,30px)"></b><span class="m"><b class="y"></b></span></section>
+<section style="display:flex"><i class="m"></i><i class="g"></i><i class="b" style="transform:translate(-20px,5px);z-index:1"></i><i class="m y"></i></section>
+<section>
+<table><tr><td class="m"><td class="g"></table><table><tr class="m"><td><td class="g"><tr><td class="b"><td></table>
+<table><tbody class="m"><tr><td><td class="g"></tbody></table><table class="m"><caption class="b"></caption><tr><td><td></table>
+<table><caption class="m b"></caption><tr><td><td></table>
+</section>
+<section>
+<table class="j"><tr><td class="m g"><td><tr><td><td></table><table class="j"><tr class="m"><td class="g"><td><tr><td><td></table>
+<ul><li class="m y" style="width:30px;height:20px"></ul>
+</section>
+<!-- The containing block of what is out of the flow, and what is none. -->
+<section><div style="margin-left:20px;width:80px;height:40px;border:5px solid #46c;padding:3px;transform:translate(10px,2px)"><p style="margin:0"><u class="a s g" style="right:0;top:0"></u><u class="f s y" style="left:50%;bottom:0"></u></p></div></section>
+<section><div class="g" style="transform:none"><div class="a s y" style="right:0;bottom:0"></div></div><span class="m"><u class="a s b" style="left:100px;bottom:0"></u></span></section>
+<!-- The order: above what covers it, below what is positioned later. No `z-index`, but for a flex item. -->
+<section><div class="m" style="z-index:9"><div class="a s y" style="left:-5px;top:-5px;z-index:-1"></div><div class="a s b" style="left:25px;z-index:99"></div></div><div class="g" style="width:60px"></div><div class="a b" style="left:30px;top:25px"></div></section>
+<!-- What cuts: the boxes around it where it has moved to, and its own with it. -->
+<section>
+<div class="a g" style="width:60px;height:50px;overflow:hidden"><div style="transform:translate(40px,40px)"></div></div>
+<div class="a g" style="left:100px;width:60px;height:30px;overflow:hidden;transform:translate(10px,20px)"><div style="width:20px;height:90px"></div><div class="a b" style="left:40px;top:5px"></div><div class="f y" style="left:30px;top:20px"></div></div>
+<div class="a" style="left:220px;transform:translate(0)"><div class="g" style="overflow:hidden"><div class="f b" style="left:30px;top:10px"></div></div></div>
+<svg width="40" height="30" style="position:absolute;left:300px;transform:translate(20px,10px)"><rect width="40" height="30" fill="#46c"/></svg>
+</section>
+<!-- A menu off the screen, whose handle is seen. It is above all, and does not count for the height. -->
+<div style="height:0"><p style="margin:0"><u class="f" style="left:0;top:0;height:2000px;width:var(--menu);transform:translateX(calc(-1 * (var(--menu) - 8px)))"><u class="a b" style="left:100%;top:20px;width:4px;height:30px"></u></u></p></div>
+<!-- The page gets higher by these. -->
+<div style="transform:translate(9px,60px)"><div class="f g" style="left:100%;top:15px"></div></div>
