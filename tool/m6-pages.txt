@@ -1,2 +1,4 @@
 # The pages of M6 (docs/PLAN-M6.md, 5), as those in m3-pages.txt. The goldens are in tests/golden/m6. `order` is a page of M2.
 flexorder tests/fixtures/m6/flexorder.html 400 chrome
+tracks tests/fixtures/m6/tracks.html 400 chrome
+places tests/fixtures/m6/places.html 400 chrome

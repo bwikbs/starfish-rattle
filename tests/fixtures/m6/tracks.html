@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- docs/PLAN-M6.md, 1.5: the sizes of the tracks. Each item has blocks of 10px, whose widths are its content -->
+<style>
+body{margin:0;background:#fff;font-size:0;line-height:0}
+section{display:grid;width:300px;margin-bottom:10px;background:#eee}
+section>*{background:#c44}
+section>:nth-child(2n){background:#4a4}
+section>:nth-child(3n){background:#46c}
+b{display:inline-block;width:20px;height:10px;background:#999}
+.w{width:70px}
+.x{width:30px}
+.h{height:30px}
+.s{grid-column:span 2}
+.t{grid-row:span 2}
+.f{float:left;width:auto;margin-right:10px}
+.c{clear:left}
+.g{display:grid}
+</style>
+<!-- `auto`, `fr`, content, `minmax()`, percentages, `repeat()`. -->
+<section style="grid-template-columns:auto auto"><p style="margin:0"><b class="x"></b><wbr><b class="w"></b></p><div><b></b><wbr><b></b></div></section>
+<section style="grid-template-columns:auto auto;width:50px"><div><b class="x"></b><wbr><b class="w"></b></div><div><b></b><wbr><b></b></div></section>
+<section style="grid-template-columns:min-content max-content auto"><div><b class="x"></b><wbr><b class="w"></b></div><div><b class="x"></b><wbr><b class="w"></b></div><div><b></b></div></section>
+<section style="grid-template-columns:1fr 1fr"><div><b style="width:200px"></b></div><div><b></b></div></section>
+<section style="grid-template-columns:minmax(0,1fr) 1fr"><div><b style="width:200px"></b></div><div><b></b></div></section>
+<section style="grid-template-columns:.2fr .3fr"><div><b></b></div><div><b></b></div></section>
+<section style="grid-template-columns:10% 90%;gap:10px"><div><b></b></div><div><b></b></div></section>
+<section style="grid-template-columns:repeat(2,minmax(50px,100px) 20px) calc(50% - 60px);grid-gap:5px"><div><b></b></div><div></div><div></div><div></div><div></div></section>
+<section style="grid-template-columns:minmax(auto,50px) auto"><div style="width:90px"><b></b></div><div><b></b></div></section>
+<!-- What an item is at least. -->
+<section style="grid-template-columns:1fr 1fr"><div style="overflow:hidden"><b style="width:200px"></b></div><div><b></b></div></section>
+<section style="grid-template-columns:1fr 1fr"><div style="min-width:170px"><b></b></div><div><b></b></div></section>
+<section style="grid-template-columns:1fr 1fr"><div style="max-width:160px"><b style="width:200px"></b></div><div><b></b></div></section>
+<section style="grid-template-columns:1fr 1fr"><div style="margin:5px 5px 0;padding:0 7px;border:solid #222;border-width:0 3px"><b style="width:200px"></b></div><div><b></b></div></section>
+<!-- Items over more than one track. -->
+<section style="grid-template-columns:auto 1fr"><div class="s"><b style="width:400px"></b></div><div><b></b></div><div><b></b></div></section>
+<section class="f" style="grid-template-columns:auto auto"><div><b style="width:40px"></b></div><div><b style="width:10px"></b></div><div class="s"><b style="width:100px"></b></div></section>
+<section class="f" style="grid-template-columns:min-content max-content"><div class="s"><b style="width:100px"></b><wbr><b style="width:60px"></b></div><div><b></b></div><div><b></b></div></section>
+<!-- Rows, with a height and without. -->
+<section class="c" style="grid-template-rows:1fr 2fr"><div><b></b></div><div><b class="h"></b></div></section>
+<section style="grid-template-rows:auto 1fr auto;min-height:100px"><div><b></b></div><div><b></b></div><div><b class="h"></b></div></section>
+<section style="grid-template-rows:50% 50%"><div><b></b></div><div><b class="h"></b></div></section>
+<section style="grid-template-rows:1fr 1fr;max-height:40px;margin-bottom:30px"><div><b></b></div><div><b style="height:50px"></b></div></section>
+<section style="grid-template-columns:1fr 1fr;grid-template-rows:min-content 1fr"><div><b></b></div><div class="t"><b style="height:100px"></b></div><div><b></b></div></section>
+<section style="grid-auto-rows:20px 30px;row-gap:5px"><div></div><div><b></b></div><div></div></section>
+<section style="height:80px"><div><i style="display:block;height:50%;width:50%;background:#db3"></i></div><div style="height:50%"><b></b></div></section>
+<!-- A grid in a grid, in a flex container and in a table, and these in a grid; a float around one. -->
+<section style="grid-template-columns:1fr 2fr"><div class="g" style="grid-template-columns:30px 1fr"><b></b><b style="width:auto"></b></div><div style="display:flex"><b style="flex:1"></b><b class="h"></b></div></section>
+<section style="display:flex;height:60px;flex-direction:column"><div class="g" style="flex:1;grid-template-rows:auto 1fr"><b></b><b style="height:auto"></b></div><b></b></section>
+<table cellspacing="0" cellpadding="0" style="margin-bottom:10px;background:#eee"><tr><td><div class="g" style="grid-template-columns:auto 1fr"><b></b><b class="w"></b></div><td><b class="h"></b></table>
+<section style="grid-template-columns:minmax(0,1fr) 20px;width:100px"><table cellspacing="0" cellpadding="0"><tr><td><b style="width:150px"></b></table><div><b></b></div></section>
+<section class="f" style="grid-template-columns:1fr 3fr"><div><b class="x"></b><wbr><b class="w"></b></div><div><b></b></div></section>
+<section class="c"><div style="margin:20px 0"><b></b></div><div style="z-index:1;margin:-25px 0 5px 10px;height:10px"></div><div style="position:relative;height:10px;left:20px"></div></section>
