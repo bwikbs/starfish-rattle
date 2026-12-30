@@ -230,6 +230,14 @@ mod tests {
     }
 
     #[test]
+    fn translate_matrix_is_origin_independent() {
+        for origin in ["", "transform-origin:0 0;", "transform-origin:9px 100%;"] {
+            let css = format!("body{{margin:0}} #d{{{origin}transform:translate(20px,10px);width:40px;height:40px;background:#ff0000}}");
+            assert_eq!(fills(&list("<div id=d></div>", &css)), [(rect(20.0, 10.0, 40.0, 40.0), RED)]);
+        }
+    }
+
+    #[test]
     fn background_before_border_before_text() {
         let cmds = list(
             "<html><body><div id='d'><p>hi</p></div></body></html>",

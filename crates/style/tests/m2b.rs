@@ -473,7 +473,7 @@ const ALL: &[(&str, &str)] = &[
     ("vertical-align", "top"), ("z-index", "1"), ("overflow", "hidden"), ("overflow-x", "hidden"),
     ("overflow-y", "hidden"), ("table-layout", "fixed"), ("appearance", "auto"),
     ("-webkit-appearance", "auto"), ("border-collapse", "collapse"), ("border-spacing", "1px 2px"),
-    ("fill", "red"), ("fill-opacity", ".5"), ("fill-rule", "evenodd"), ("transform", "scale(2)"),
+    ("fill", "red"), ("fill-opacity", ".5"), ("fill-rule", "evenodd"), ("transform", "scale(2)"), ("-webkit-transform", "translateX(2px)"),
     ("stroke", "red"), ("stroke-opacity", ".5"), ("stroke-width", "2"), ("stroke-linecap", "round"),
     ("stroke-linejoin", "bevel"), ("stroke-miterlimit", "2"),
 ];

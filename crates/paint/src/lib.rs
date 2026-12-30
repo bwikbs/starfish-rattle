@@ -344,6 +344,26 @@ mod tests {
         assert_eq!((pm.width(), pm.height()), (200, 200));
     }
 
+    // Of its commit 9ca8365.
+
+    #[test]
+    fn transform_translate_moves_pixels() {
+        let pm = div("width:40px;height:40px;background:#ff0000;transform:translate(50px,30px)");
+        assert_eq!([(5, 5), (70, 50)].map(|(x, y)| rgb(&pm, x, y)), [[255; 3], [255, 0, 0]]);
+    }
+
+    #[test]
+    fn transform_does_not_affect_layout() {
+        let css = "body{margin:0} #a{width:100px;height:40px;transform:translate(80px,0)} #b{width:100px;height:20px;background:#00ff00}";
+        assert_eq!(rgb(&painted("<div id=a></div><div id=b></div>", css), 10, 50), [0, 255, 0]);
+    }
+
+    #[test]
+    fn no_transform_render_byte_identical() {
+        let css = "width:60px;height:40px;background:#0000ff";
+        assert_eq!(div(css).data(), div(&format!("{css};transform:none")).data());
+    }
+
     // Not from there.
 
     #[test]

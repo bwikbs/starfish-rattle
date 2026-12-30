@@ -1383,9 +1383,9 @@ mod tests {
         let boxes: Vec<Rect> = cmds.iter().filter_map(|c| if let PaintCmd::FillRect { rect, .. } = c { Some(*rect) } else { None }).collect();
         assert_eq!(boxes, [Rect { x: 0.0, y: 0.0, width: 20.0, height: 10.0 }, Rect { x: 0.0, y: 10.0, width: 5.0, height: 5.0 }]);
         assert_eq!(seen(&cmds), ["9 10 14 15"]);
-        // A copy does not have it.
+        // A copy does not have it, and is below it.
         let page = "<svg style='transform: scale(3)'><rect id=r width=9 height=9 /></svg><svg width=9 height=9><use href=#r /></svg>";
-        assert_eq!(seen(&list(page, ""))[1], "0 150 9 159");
+        assert_eq!(seen(&list(page, ""))[0], "0 150 9 159");
     }
 
     /// `n` levels, each of which shows the next one twice.

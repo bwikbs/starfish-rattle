@@ -4,7 +4,7 @@
 //! The order in which the boxes of a page are painted (CSS 2.1 Appendix E).
 
 use starfish_dom::{Document, NodeId};
-use starfish_layout::{BoxId, BoxKind, BoxTree, LayoutBox, Level};
+use starfish_layout::{BoxId, BoxKind, BoxTree, LayoutBox, Level, transform_of};
 use starfish_style::{ComputedStyle, Display, Position, StyledTree};
 
 use crate::clip::Clips;
@@ -35,7 +35,7 @@ struct Group {
     floats: Vec<Item>,
     /// The words, inline-blocks, images and flex items.
     inlines: Vec<Item>,
-    /// If the box is a stacking context: what is positioned, translucent or has a `z-index` in it, with
+    /// If the box is a stacking context: what is positioned, transformed, translucent or has a `z-index` in it, with
     /// that, which is 0 for `auto`.
     raised: Vec<(i32, Item)>,
 }
@@ -205,7 +205,8 @@ fn sort(
             let opacity = s.opacity * inline.opacity;
             // That of an inline element around it holds it, too.
             let z = inline.z.or(s.z_index.filter(|_| is_item || s.position != Position::Static));
-            let is_context = opacity < 1.0 || s.position == Position::Fixed || z.is_some();
+            let is_transformed = transform_of(b.kind, b.style, styled).is_some();
+            let is_context = opacity < 1.0 || s.position == Position::Fixed || z.is_some() || is_transformed;
             let is_raised = is_context || inline.is_raised || s.position != Position::Static;
             if b.kind != BoxKind::InlineBlock && b.level == Level::Block && !is_raised && !is_item {
                 match group {
@@ -422,6 +423,30 @@ mod tests {
                     <p id=f style='float:left'><i id=c class='b r'></i></p>\
                     <i id=d style='position:absolute'>three</i><div id=e>four</div>";
         assert_eq!(order(html, ""), "#e #f four #a one #b two #c #d three");
+    }
+
+    #[test]
+    fn a_transform_makes_a_stacking_context() {
+        // Above the words, and below what is positioned after it.
+        let html = |css: &str| {
+            let html = "<p id=z class=r></p><div id=a>one<p id=b class=r></p><p id=c class=r></p></div><div id=d></div>two<p id=e class=r></p>";
+            order(html, &format!("#a{{{css}}} #b{{z-index:9}} #c{{z-index:-1}}"))
+        };
+        let own = "#d two #z #a #c one #b #e";
+        // Its `z-index` does not count if it is `static`.
+        for css in ["transform:translate(0)", "transform:scale(1)", "transform:rotate(9deg)", "transform:translate(0);z-index:9"] {
+            assert_eq!(html(css), own, "{css}");
+        }
+        assert_eq!(html("transform:translate(0);z-index:9;position:relative"), "#d two #z #e #a #c one #b");
+        for css in ["transform:none", "transform:translate(5)"] {
+            assert_eq!(html(css), "#c #a #d one two #z #e #b", "{css}");
+        }
+        // That of a flex item does.
+        let items = "<div id=f><div id=a></div><div id=b></div></div>";
+        assert_eq!(order(items, "#f{display:flex} #a{transform:translate(0);z-index:1} #b{transform:translate(0)}"), "#f #b #a");
+        // An inline element has none, but its box has if it floats.
+        assert_eq!(order("<b>one</b><b id=a>two</b><i id=i class='b r'></i>three", "b{transform:translate(0)}"), "one two three #i");
+        assert_eq!(order("<b id=a>two</b><p id=f style='float:left'></p>one", "b{transform:translate(0);float:left}"), "#f one #a two");
     }
 
     #[test]

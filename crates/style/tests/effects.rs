@@ -1,5 +1,5 @@
 // Ported from starfish-rs crates/style/src/lib.rs @ 1a56606 (MIT, Copyright (c) 2026 bwikbs).
-//! The background, `border-radius` and `box-shadow`. The tables agree with the computed values of Chrome 159
+//! The background, `border-radius`, `box-shadow`, and `transform` for HTML boxes. The tables agree with the computed values of Chrome 159
 //! except where they say so.
 
 use starfish_css::parse_stylesheet;
@@ -426,4 +426,155 @@ fn hostile_values() {
             assert_eq!(s, of("<div>", "", "div"), "{name}: {}", &value[..20]);
         }
     }
+}
+
+// --- `transform`, of which starfish-rs @ 9ca8365 has the first four tests ---
+
+fn px(x: f32, y: f32) -> Option<[Length; 2]> {
+    Some([Length::Px(x), Length::Px(y)])
+}
+
+#[test]
+fn transform_translate_two_and_axis() {
+    assert_eq!(div("transform: translate(20px, 10px)").translate(), px(20.0, 10.0));
+    assert_eq!(div("transform: translateX(5px)").translate(), px(5.0, 0.0));
+    assert_eq!(div("transform: translateY(5px)").translate(), px(0.0, 5.0));
+}
+
+#[test]
+fn transform_translate_percent() {
+    let want = Some([Length::Percent(50.0), Length::Percent(100.0)]);
+    assert_eq!(div("transform: translate(50%, 100%)").translate(), want);
+}
+
+#[test]
+fn transform_none_and_bad_fn() {
+    assert_eq!(div("transform: translateX(5px); transform: none").translate(), None);
+    assert_eq!(div("transform: perspective(100px) foo(1)").translate(), None);
+}
+
+#[test]
+fn transform_not_inherited() {
+    let p = |css: &str| of("<div><p>x</p></div>", &format!("div {{ transform: translate(5px, 50%) }} {css}"), "p").translate();
+    assert_eq!(p(""), None);
+    let parent = Some([Length::Px(5.0), Length::Percent(50.0)]);
+    for (css, want) in [
+        ("transform: inherit", parent),
+        ("-webkit-transform: inherit", parent),
+        ("transform: scale(1); transform: initial", None),
+        ("transform: scale(1); -webkit-transform: unset", None),
+        ("transform: scale(1); all: unset", None),
+        ("transform: var(--no)", None),
+    ] {
+        assert_eq!(p(&format!("p {{ {css} }}")), want, "{css}");
+    }
+}
+
+/// All as in Chrome, but for what is after the first function that turns or scales.
+#[test]
+fn how_far_a_transform_moves() {
+    use Length::{Calc, Percent, Px};
+    let calc = |percent: f32, px: f32| Calc { percent, px };
+    for (value, x, y) in [
+        ("TRANSLATEx(5PX)", Px(5.0), Px(0.0)),
+        ("translate(0)", Px(0.0), Px(0.0)),
+        ("translate( 5px/**/, 6px )", Px(5.0), Px(6.0)),
+        ("translate(1em, 5vw)", Px(10.0), Px(40.0)),
+        ("translateX(calc(-100% - 8px))", calc(-100.0, -8.0), Px(0.0)),
+        ("translateY(calc(50% + 0px))", Px(0.0), Percent(50.0)),
+        ("translate3d(10%, 20px, 3px)", Percent(10.0), Px(20.0)),
+        ("translateZ(3px)", Px(0.0), Px(0.0)),
+        ("matrix(1, 0, 0, 1, 5, 6)", Px(5.0), Px(6.0)),
+        // They add up.
+        ("translate(5px, 6px) translate(100%)", calc(100.0, 5.0), Px(6.0)),
+        ("translateX(5px)translateY(50%) translate(calc(10% + 1px), 10%)", calc(10.0, 6.0), Percent(60.0)),
+        ("translateX(-50%) translateX(50%)", Px(0.0), Px(0.0)),
+        // Past what does nothing, up to what does more.
+        ("scale(1) rotate(0) translateX(5px)", Px(5.0), Px(0.0)),
+        ("scaleX(1) scaleY(100%) scaleZ(1) scale3d(1, 1, 1) translateX(5px)", Px(5.0), Px(0.0)),
+        ("rotateX(0) rotateY(0deg) rotateZ(0) rotate3d(0, 0, 1, 0turn) translateX(5px)", Px(5.0), Px(0.0)),
+        ("skew(0) skew(0, 0deg) skewX(0) skewY(0) translateX(5px)", Px(5.0), Px(0.0)),
+        ("perspective(9px) perspective(none) perspective(0) translateX(5px)", Px(5.0), Px(0.0)),
+        ("translateX(5px) scale(2) translateX(6px)", Px(5.0), Px(0.0)),
+        ("translateX(5px) matrix(1, 0, 0, -1, 7, 7) translateX(6px)", Px(5.0), Px(0.0)),
+        // Numbers have an end, and there is no NaN.
+        ("translate(1e39px, calc(-1px / 0))", Px(1e9), Px(-1e9)),
+        ("translate(1e39%, calc(0px / 0))", Percent(1e9), Px(0.0)),
+        ("translateX(1e9px) translateX(1e9px) translateX(-1e39px)", Px(0.0), Px(0.0)),
+        ("translateX(1e9%) translateX(1e9%) translateX(-1e39%)", Px(0.0), Px(0.0)),
+        ("matrix(1, 0, 0, 1, 1e39, -1e39)", Px(1e9), Px(-1e9)),
+    ] {
+        let got = div(&format!("font-size: 10px; transform: translateX(77px); transform: {value}")).translate();
+        assert_eq!(got, Some([x, y]), "{value}");
+    }
+    for value in [
+        "scale(1, 2)", "scale(0)", "scaleX(200%)", "scaleY(-1)", "scaleZ(2)", "scale3d(1, 1, 2)", "rotate(10deg)", "rotateX(1rad)",
+        "rotateY(1turn)", "rotateZ(1grad)", "rotate3d(0, 0, 1, 10deg)", "skew(10deg)", "skew(0, 5deg)", "skewX(10deg)",
+        "skewY(10deg)", "matrix(2, 0, 0, 1, 5, 6)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)",
+    ] {
+        let got = div(&format!("transform: translateX(77px); transform: {value} translateX(5px)")).translate();
+        assert_eq!(got, px(0.0, 0.0), "{value}");
+    }
+}
+
+#[test]
+fn an_invalid_transform_leaves_the_one_before() {
+    for value in [
+        "translate(5)", "translate(5px 6px)", "translate(5px,)", "translate(,5px)", "translate()", "translate(5px, 6px, 7px)",
+        "translateX(5px, 6px)", "translateX (5px)", "translateX(auto)", "translateX(5foo)", "translateX(calc(5))",
+        "translate3d(1px, 2px)", "translate3d(1px, 2px, 3%)", "translateZ(3%)", "matrix(1, 0, 0, 1, 5px, 6px)",
+        "matrix(1, 0, 0, 1, 5)", "matrix(1 0 0 1 5 6)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7)",
+        "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5px, 6, 7, 1)", "scale(1px)", "scale(1, 2, 3)", "scaleY(1, 1)", "scale3d(1, 1)",
+        "rotate(1)", "rotate3d(0, 0, 1)", "rotate3d(0, 0, 1px, 0)", "skew(1deg, 2deg, 3deg)", "skewX(1deg, 1deg)",
+        "perspective(-1px)", "perspective(10%)", "perspective(5)", "none none", "translateX(5px) none",
+        "translateX(5px), translateX(5px)", "translateX(5px) foo", "foo(1)", "translateX(5px) foo(1)", "",
+    ] {
+        let got = div(&format!("transform: translateX(77px); transform: {value}")).translate();
+        assert_eq!(got, px(77.0, 0.0), "{value}");
+    }
+}
+
+/// How menus are hidden: the variables are of `:root`, with an `em` of 16px, and the box is deep below.
+#[test]
+fn a_transform_by_variables_and_nested_calc() {
+    let calc = Length::Calc { percent: -100.0, px: -24.0 };
+    let css = ":root { --w: 200px; --gap: 1.5rem; --sum: calc(200px + 2rem); --twice: calc(var(--sum) * 2); --minus: -1 }";
+    for (value, x) in [
+        ("calc(-1 * var(--w))", Length::Px(-200.0)),
+        ("calc(-1 * (var(--w) + 8px))", Length::Px(-208.0)),
+        ("calc(-100% - var(--gap))", calc),
+        ("var(--sum)", Length::Px(232.0)),
+        ("calc(-1 * var(--sum))", Length::Px(-232.0)),
+        ("calc(-1 * (var(--sum) + 8px))", Length::Px(-240.0)),
+        ("calc(var(--minus) * calc(var(--twice) - 4px))", Length::Px(-460.0)),
+        ("calc(-1 * calc(100% + calc(8px + 1rem)))", calc),
+        ("calc(-1 * var(--none, calc(8px + 1rem)))", Length::Px(-24.0)),
+    ] {
+        let css = format!("{css} nav {{ font-size: 10px; transform: translateX({value}) }}");
+        let got = of("<section><div><div><nav>", &css, "nav").translate();
+        assert_eq!(got, Some([x, Length::Px(0.0)]), "{value}");
+    }
+    // It nests up to a limit.
+    for (depth, x) in [(32, 5.0), (33, 77.0), (100_000, 77.0)] {
+        let nested = format!("{}5px{}", "calc(".repeat(depth), ")".repeat(depth));
+        assert_eq!(div(&format!("transform: translateX(77px); transform: translateX({nested})")).translate(), px(x, 0.0), "{depth}");
+    }
+}
+
+#[test]
+fn a_transform_with_the_prefix_is_the_same_property() {
+    for (css, want) in [
+        ("transform: translateX(5px); -webkit-transform: translateX(6px)", px(6.0, 0.0)),
+        ("-webkit-transform: translateX(6px); transform: translateX(5px)", px(5.0, 0.0)),
+        ("-webkit-transform: translateX(6px); transform: bad", px(6.0, 0.0)),
+        ("transform: translateX(6px); -webkit-transform: none", None),
+        ("-ms-transform: translateX(6px)", None),
+    ] {
+        assert_eq!(div(css).translate(), want, "{css}");
+    }
+    // What an `<svg>` has is as it was: not that, nor percentages.
+    let matrix = |css: &str| div(css).svg.and_then(|s| s.transform);
+    let of_px = Some([1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+    assert_eq!(matrix("transform: translateX(5px); -webkit-transform: translateX(6px)"), of_px);
+    assert_eq!(matrix("transform: translateX(5px); transform: translateX(6%); transform: scaleX(2)"), of_px);
 }
