@@ -505,7 +505,6 @@ def bad_streams():
     yield "raw-padding", -14, "0" + "000" + b(0, 16) + "1" + "001" + b(65, 8) + "11"
     yield "raw-too-long", "more", "0" + "000" + b(3, 16) + "1" + "000" + b(65, 24)
     yield "last-padding", -15, "0" + "11" + "00001"
-    yield "byte-after-end", "rest", "0" + "11" + "00000" + b(0, 8)
 
     yield "code-same-symbols", -5, block(1, "0", literal=symbols(8, 120, 120))
     yield "code-symbol-too-large", -4, block(3, "", command=symbols(10, 704))

@@ -35,8 +35,9 @@ const COPIES: [(u16, u8); 24] = [
 const CELLS: [(usize, usize); 11] =
     [(0, 0), (0, 8), (0, 0), (0, 8), (8, 0), (8, 8), (0, 16), (16, 0), (8, 16), (16, 8), (16, 16)];
 
-/// Decompresses a whole stream. It is `None` if the stream breaks the RFC, goes on after its end, would make more than
-/// `limit` bytes, or needs more tables than one that gives `limit` bytes may (`MAX_ENTRIES`). Memory is allocated only as bytes are made.
+/// Decompresses the stream that `input` starts with. As in Chrome, what is after it is not looked at: some of Font
+/// Awesome have two zeros there. It is `None` if the stream breaks the RFC, would make more than `limit` bytes, or needs
+/// more tables than one that gives `limit` bytes may (`MAX_ENTRIES`). Memory is allocated only as bytes are made.
 pub fn decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut bits = Bits { input, at: 0, buffer: 0, count: 0 };
     let window = read_window(&mut bits)?;
@@ -82,7 +83,7 @@ pub fn decode(input: &[u8], limit: usize) -> Option<Vec<u8>> {
         }
     }
     bits.bytes(0)?;
-    (bits.count == 0 && bits.at == input.len()).then_some(out)
+    Some(out)
 }
 
 /// How far back a copy can reach (9.1).
