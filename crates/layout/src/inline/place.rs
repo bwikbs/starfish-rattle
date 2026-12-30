@@ -393,7 +393,11 @@ impl<M: TextMeasurer> Breaker<'_, '_, M> {
         }
         let is_inline = matches!(
             style_of(self.cx.styled, b.style).display,
-            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable
+            Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineTable
         );
         let (x, down) = if is_inline {
             (start + met.x, 0.0)

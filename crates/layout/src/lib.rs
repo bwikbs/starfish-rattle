@@ -10,7 +10,6 @@ mod boxtree;
 mod dimensions;
 mod flex;
 mod float;
-#[cfg(test)]
 mod grid;
 pub mod inline;
 mod intrinsic;
@@ -761,9 +760,11 @@ mod tests {
     /// One of each kind of box, with a height that depends on the width.
     const MIXED: &str = "<div id=a><p>aa bb cc dd</p><b>aa <i>bb</i><img src=x>\
         <span>cc dd ee ff</span></b> <u>aa</u><nav><p>aa bb</p>cc dd<img src=x></nav>\
-        <ul><li>aa<li><p>bb</p></ul><address>aa <s>bb</s></address></div>";
+        <ul><li>aa<li><p>bb</p></ul><address>aa <s>bb</s></address>\
+        <section>aa<p>bb</p><s>cc</s><b>dd <i>ee</i></b> ff</section></div>";
     const MIXED_CSS: &str = "div,p,ul{margin:0} p{margin:5px 0} span{display:inline-block}
         nav{display:flex} u{float:left;width:30px} address{position:relative;top:3px}
+        section{display:grid;grid-template-columns:auto 1fr;grid-auto-rows:1fr;height:50px}
         s{position:absolute} #a{font-size:10px;line-height:10px;padding:7px 0}";
 
     fn boxes(tree: &BoxTree) -> Vec<String> {
@@ -893,12 +894,13 @@ mod tests {
     fn random_pages_measure_as_they_are_placed() {
         // Items do not stretch: the baseline of one can depend on its height, which is not known
         // yet when it is measured.
-        let css = "div{font-size:10px;line-height:12px;align-items:flex-start} .b{display:flex} .c{display:inline-block}
+        let css = "div{font-size:10px;line-height:12px;align-items:flex-start} .b{display:DISPLAY} .c{display:inline-block}
             .d{float:left} .e{display:inline-flex;margin:3px} .f{position:absolute} .g{display:inline}
             .h{height:40px} .i{height:50%} .j{min-height:30px;padding:2%} .k{max-height:20px;margin:9px 0}
             .l{width:70px} .m{max-width:50px;box-sizing:border-box} .n{position:relative;top:5px}";
         let mut n = 1;
-        for _ in 0..200 {
+        for i in 0..400 {
+            let css = &css.replace("DISPLAY", ["flex", "grid;grid-template-columns:auto 1fr"][i % 2]);
             let html = format!("<div id=a>{}</div>", random_page(&mut n, 4));
             check_measure(&html, css, 90.0, Some(80.0));
             let (doc, t) = build(&html, css);
@@ -1144,6 +1146,8 @@ mod tests {
             "display:flex",
             "display:flex;flex-direction:column;flex-wrap:wrap",
             "display:inline-flex",
+            "display:grid",
+            "display:inline-grid;grid-auto-rows:1fr;height:50%",
             "display:inline-block",
             "float:left",
             "position:absolute",

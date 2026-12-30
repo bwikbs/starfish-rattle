@@ -5,7 +5,7 @@
 
 use starfish_dom::{Document, NodeId};
 use starfish_layout::{BoxId, BoxKind, BoxTree, LayoutBox, Level, transform_of};
-use starfish_style::{ComputedStyle, Display, Position, StyledTree};
+use starfish_style::{ComputedStyle, Position, StyledTree};
 
 use crate::clip::Clips;
 
@@ -33,7 +33,7 @@ struct Group {
     /// The blocks in the flow. With `true`: the joined borders of this table, which are above the blocks in it.
     blocks: Vec<(BoxId, bool)>,
     floats: Vec<Item>,
-    /// The words, inline-blocks, images and flex items.
+    /// The words, inline-blocks, images and the items of flex containers and grids.
     inlines: Vec<Item>,
     /// If the box is a stacking context: what is positioned, transformed, translucent or has a `z-index` in it, with
     /// that, which is 0 for `auto`.
@@ -135,7 +135,7 @@ struct Spot {
     /// The groups around it: the nearest one, and that of its stacking context.
     group: usize,
     context: usize,
-    /// Its parent is a flex container.
+    /// Its parent is a flex container or a grid.
     is_item: bool,
     /// Not the box, but its joined borders.
     is_lines: bool,
@@ -249,7 +249,7 @@ fn push_children(
     group: usize,
     context: usize,
 ) {
-    let is_item = style.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex));
+    let is_item = style.is_some_and(|s| s.display.holds_items());
     stack.extend(b.children.iter().rev().map(|&id| Spot { id, parent, group, context, is_item, is_lines: false }));
 }
 
@@ -402,8 +402,10 @@ mod tests {
     #[test]
     fn flex_items_are_painted_whole() {
         let html = "<div id=f><div id=a>one<div id=b></div></div><div id=c>two</div>three</div><div id=d>four</div>";
-        assert_eq!(order(html, "#f{display:flex}"), "#f #d #a #b one #c two three four");
-        assert_eq!(order(html, "#f{display:inline-flex}"), "#d #f #a #b one #c two three four");
+        for (block, inline) in [("flex", "inline-flex"), ("grid", "inline-grid")] {
+            assert_eq!(order(html, &format!("#f{{display:{block}}}")), "#f #d #a #b one #c two three four");
+            assert_eq!(order(html, &format!("#f{{display:{inline}}}")), "#d #f #a #b one #c two three four");
+        }
         // What is in an item is not one.
         assert_eq!(order(html, ""), "#f #a #b #c #d one two three four");
     }
@@ -516,10 +518,12 @@ mod tests {
     #[test]
     fn flex_items_have_a_z_index() {
         let html = "<div id=f><p id=a>one</p><p id=b>two<i id=e class=b style='z-index:-9'></i></p><p id=c><i id=d class='b r' style='z-index:9'></i></p></div>";
-        let css = |css: &str| order(html, &format!("#f{{display:flex}} {css}"));
-        assert_eq!(css("#a{z-index:1} #b{z-index:-1}"), "#b two #e #f #c #a one #d");
-        assert_eq!(css("#c{z-index:0}"), "#f #a one #b two #e #c #d");
-        assert_eq!(css("#f{display:block} #a{z-index:1}"), "#f #a #b #c one two #e #d");
+        for kind in ["flex", "grid"] {
+            let css = |css: &str| order(html, &format!("#f{{display:{kind}}} {css}"));
+            assert_eq!(css("#a{z-index:1} #b{z-index:-1}"), "#b two #e #f #c #a one #d");
+            assert_eq!(css("#c{z-index:0}"), "#f #a one #b two #e #c #d");
+            assert_eq!(css("#f{display:block} #a{z-index:1}"), "#f #a #b #c one two #e #d");
+        }
     }
 
     #[test]

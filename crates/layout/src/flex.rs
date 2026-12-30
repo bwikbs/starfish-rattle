@@ -12,7 +12,7 @@ use starfish_style::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent,
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
 use crate::block::{Content, Given, MeasureKey, Pass, layout_block, measure};
-use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, is_flex, style_of};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, Level, TablePart, clips, holds_items, style_of};
 use crate::float::FloatContext;
 use crate::intrinsic::content_widths;
 use crate::measure::TextMeasurer;
@@ -559,13 +559,13 @@ impl Flex {
             it.stretch
         } else {
             // Percentages inside see a height that is given as known, which it is with that of the
-            // container or a base size that is (§9.8). Else only a flex container gets it, if it is
-            // to share out another height than it has by itself.
+            // container or a base size that is (§9.8). Else only a flex container or a grid gets it, if
+            // it is to share out another height than it has by itself.
             it.image.is_some()
                 || is_table
                 || self.known[Y].is_some()
                 || it.basis.is_some()
-                || (is_flex(tree, it.id, cx.styled) && (it.size[Y] - it.alone()).abs() > EPSILON)
+                || (holds_items(tree, it.id, cx.styled) && (it.size[Y] - it.alone()).abs() > EPSILON)
         };
         let given = Given {
             width: Some(it.size[X]),
