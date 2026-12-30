@@ -5,11 +5,13 @@
 use starfish_dom::{Document, NodeId};
 use starfish_layout::{LayoutBox, Rect, ViewBox, view_box};
 use starfish_style::{
-    ComputedStyle, Display, Length, Matrix, Overflow, Rgba, StyledTree, SvgPaint, SvgStyle, multiply, svg_coordinate,
+    ComputedStyle, Display, Length, LineCap, LineJoin, Matrix, Overflow, Rgba, StyledTree, SvgPaint, SvgStyle, multiply,
+    svg_coordinate,
 };
 
 use crate::display::{PaintCmd, faded};
 use crate::raster::round_half_up;
+use crate::stroke::{Stroke, merged, outline};
 use crate::svg_path::{QUARTER, Seg, flatten, parse_path, parse_points};
 
 /// The most lines that all the shapes of a page have, which take 16 MB in the display list.
@@ -19,15 +21,19 @@ pub(crate) const MAX_LINES: usize = 1 << 20;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const ELEMENT_BYTES: usize = 64;
 
+/// The most steps of `merged` for all strokes of a page: a line that it looks at between two ends, or a crossing.
+pub(crate) const MAX_STEPS: usize = 20_000_000;
+
 /// What may still be drawn on this page. When one of them is used up, there is nothing left for what follows either.
 pub(crate) struct Budget {
     bytes: usize,
     lines: usize,
+    steps: usize,
 }
 
 impl Budget {
     pub(crate) fn new() -> Budget {
-        Budget { bytes: MAX_BYTES, lines: MAX_LINES }
+        Budget { bytes: MAX_BYTES, lines: MAX_LINES, steps: MAX_STEPS }
     }
 
     fn take_bytes(&mut self, count: usize) -> bool {
@@ -36,6 +42,10 @@ impl Budget {
 
     pub(crate) fn take_lines(&mut self, count: usize) -> bool {
         take(&mut self.lines, count)
+    }
+
+    pub(crate) fn take_steps(&mut self, count: usize) -> bool {
+        take(&mut self.steps, count)
     }
 }
 
@@ -51,6 +61,12 @@ struct Around {
     fill: SvgPaint,
     fill_opacity: f32,
     even_odd: bool,
+    stroke: SvgPaint,
+    stroke_opacity: f32,
+    stroke_width: f32,
+    cap: LineCap,
+    join: LineJoin,
+    miter_limit: f32,
     /// From its units to px of the page. In `f64`, so that a corner on a whole pixel stays there.
     matrix: [f64; 6],
 }
@@ -62,6 +78,12 @@ impl Around {
             fill: own.fill.unwrap_or(self.fill),
             fill_opacity: own.fill_opacity.unwrap_or(self.fill_opacity),
             even_odd: own.even_odd.unwrap_or(self.even_odd),
+            stroke: own.stroke.unwrap_or(self.stroke),
+            stroke_opacity: own.stroke_opacity.unwrap_or(self.stroke_opacity),
+            stroke_width: own.stroke_width.unwrap_or(self.stroke_width),
+            cap: own.cap.unwrap_or(self.cap),
+            join: own.join.unwrap_or(self.join),
+            miter_limit: own.miter_limit.unwrap_or(self.miter_limit),
             ..self
         }
     }
@@ -69,6 +91,19 @@ impl Around {
     fn within(self, transform: Option<Matrix>) -> Around {
         let Some(m) = transform else { return self };
         Around { matrix: multiply(self.matrix, m.map(f64::from)), ..self }
+    }
+
+    /// The most px that a unit is in any direction.
+    fn scale(&self) -> f64 {
+        let [a, b, c, d, ..] = self.matrix;
+        let (sum, det) = (a * a + b * b + c * c + d * d, a * d - b * c);
+        ((sum + (sum * sum - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt()
+    }
+
+    /// Where a point of the shape is on the page.
+    fn place(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let [a, b, c, d, e, f] = self.matrix;
+        (a * x + c * y + e, b * x + d * y + f)
     }
 }
 
@@ -110,6 +145,12 @@ pub(crate) fn emit_svg(b: &LayoutBox, doc: &Document, styled: &StyledTree, left:
         fill: SvgPaint::Color(Rgba { r: 0, g: 0, b: 0, a: 255 }),
         fill_opacity: 1.0,
         even_odd: false,
+        stroke: SvgPaint::None,
+        stroke_opacity: 1.0,
+        stroke_width: 1.0,
+        cap: LineCap::Butt,
+        join: LineJoin::Miter,
+        miter_limit: 4.0,
         matrix: fit(at, (content.width, content.height), view, doc.get_attribute(svg, "preserveaspectratio").unwrap_or("")),
     };
     let around = around.iter().rev().fold(initial, |all, own| all.inherit(Some(own)));
@@ -187,7 +228,7 @@ impl Picture<'_> {
                 }
                 Some(tag) if style.visible => {
                     if let Some(path) = self.shape(node, tag, style, left) {
-                        self.fill(&path, style, around, left, out);
+                        self.paint(&path, tag, style, around, left, out);
                     }
                 }
                 _ => {}
@@ -195,27 +236,67 @@ impl Picture<'_> {
         }
     }
 
-    fn fill(&self, path: &[Seg], style: &ComputedStyle, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
-        let color = match around.fill {
-            SvgPaint::None => return,
-            SvgPaint::CurrentColor => style.color,
-            SvgPaint::Color(color) => color,
+    fn paint(&self, path: &[Seg], tag: &str, style: &ComputedStyle, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
+        let color_of = |paint: SvgPaint, opacity: f32| {
+            let color = match paint {
+                SvgPaint::None => return None,
+                SvgPaint::CurrentColor => style.color,
+                SvgPaint::Color(color) => color,
+            };
+            Some(faded(color, opacity)).filter(|c| c.a > 0)
         };
+        // Nothing is in a line.
+        let fill = if tag == "line" { SvgPaint::None } else { around.fill };
+        let stroke = if around.stroke_width > 0.0 { around.stroke } else { SvgPaint::None };
+        let both = color_of(fill, around.fill_opacity).zip(color_of(stroke, around.stroke_opacity));
         // A shape with one color needs no layer for its `opacity`.
-        let color = faded(color, around.fill_opacity * style.opacity);
-        if color.a == 0 {
+        let Some((fill, stroke)) = both.filter(|_| style.opacity < 1.0) else {
+            if let Some(color) = color_of(fill, around.fill_opacity * style.opacity) {
+                self.fill(path, color, around, left, out);
+            }
+            if let Some(color) = color_of(stroke, around.stroke_opacity * style.opacity) {
+                self.stroke(path, color, around, left, out);
+            }
+            return;
+        };
+        if style.opacity <= 0.0 {
             return;
         }
-        let [a, b, c, d, e, f] = around.matrix;
-        // The most that the matrix makes of a unit in any direction.
-        let (sum, det) = (a * a + b * b + c * c + d * d, a * d - b * c);
-        let scale = ((sum + (sum * sum - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt();
+        let start = out.len();
+        out.push(PaintCmd::PushLayer { opacity: style.opacity });
+        self.fill(path, fill, around, left, out);
+        self.stroke(path, stroke, around, left, out);
+        if out.len() == start + 1 {
+            out.pop();
+        } else {
+            out.push(PaintCmd::PopLayer);
+        }
+    }
+
+    fn stroke(&self, path: &[Seg], color: Rgba, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
+        let Around { stroke_width: width, cap, join, miter_limit, .. } = around;
+        let mut lines = outline(path, &Stroke { width, cap, join, miter_limit }, around.scale(), left);
+        for line in &mut lines {
+            let ((x0, y0), (x1, y1)) = (around.place((line[0], line[1])), around.place((line[2], line[3])));
+            *line = [x0, y0, x1, y1];
+        }
+        // In the numbers of the page these are too large, or not even that.
+        if !lines.iter().flatten().all(|v| (*v as f32).is_finite()) {
+            return;
+        }
+        let lines = merged(&lines, (self.clip.y, self.clip.y + self.clip.height), left);
+        if !lines.is_empty() {
+            out.push(PaintCmd::FillPath { lines, even_odd: false, color, clip: self.clip });
+        }
+    }
+
+    fn fill(&self, path: &[Seg], color: Rgba, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
         let place = |(x, y): (f32, f32)| {
-            let (x, y) = (x as f64, y as f64);
-            ((a * x + c * y + e) as f32, (b * x + d * y + f) as f32)
+            let (x, y) = around.place((x as f64, y as f64));
+            (x as f32, y as f32)
         };
         let mut lines = Vec::new();
-        for (points, _) in flatten(path, scale as f32, left) {
+        for (points, _) in flatten(path, around.scale() as f32, left) {
             let Some(mut from) = points.last().map(|p| place(*p)) else { continue };
             for point in points {
                 let to = place(point);
@@ -248,6 +329,11 @@ impl Picture<'_> {
         };
         match tag {
             "path" => Some(parse_path(read("d")?)),
+            "line" => {
+                let mut of = |name: &str, whole: f64| read(name).map_or(0.0, |v| px(v, whole));
+                let from = (of("x1", w), of("y1", h));
+                Some(vec![Seg::Move(from), Seg::Line((of("x2", w), of("y2", h)))])
+            }
             "polyline" | "polygon" => {
                 let points = parse_points(read("points")?);
                 let segs = points.iter().enumerate().map(|(i, p)| if i == 0 { Seg::Move(*p) } else { Seg::Line(*p) });
@@ -447,7 +533,105 @@ mod tests {
         assert_eq!(shapes(&inside), ["0 0 36 36 ff000080"]);
     }
 
+    /// The box around a stroke in 1/100 px, and its color.
+    fn boxes(cmds: &[PaintCmd]) -> Vec<String> {
+        let round = |v: &str| if v.contains('.') { ((v.parse::<f32>().unwrap() * 100.0).round() / 100.0).to_string() } else { v.to_string() };
+        shapes_of(cmds).iter().map(|s| s.split(' ').map(round).collect::<Vec<_>>().join(" ")).collect()
+    }
+
+    fn strokes(inside: &str) -> Vec<String> {
+        boxes(&list(&format!("<svg width=100 height=100>{inside}</svg>"), ""))
+    }
+
+    #[test]
+    fn svg_fill_none_with_stroke_emits_stroke_only() {
+        let rect = "<rect x='10' y='10' width='80' height='80' fill='none' stroke='black' stroke-width='2'/>";
+        assert_eq!(strokes(rect), [format!("9 9 91 91 {BLACK}")]);
+    }
+
+    #[test]
+    fn svg_stroke_cap_and_join_parsed() {
+        // The round cap goes 2 px past the ends, and the bevel cuts the corner, which a miter has at 32.
+        let line = "<polyline points='10,10 30,10 30,30' fill='none' stroke='black' stroke-width=4";
+        assert_eq!(strokes(&format!("{line} stroke-linecap='round' stroke-linejoin='bevel'/>")), [format!("8 8 32 32 {BLACK}")]);
+        let corner = |join: &str| {
+            let pm = draw(&format!("<svg width=100 height=100>{line} stroke-linejoin='{join}'/></svg>"));
+            pm.pixel(31, 8).unwrap()[0]
+        };
+        assert_eq!([corner("miter"), corner("bevel")], [0, 255]);
+        assert!((100..200).contains(&corner("round")), "{}", corner("round"));
+    }
+
+    #[test]
+    fn svg_miterlimit_parsed_and_validated() {
+        // How high the corner is: with its miter, or as a bevel.
+        let top = |attributes: &str| {
+            let line = format!("<polyline points='10,50 50,30 90,50' fill='none' stroke='black' stroke-width=10 {attributes}/>");
+            strokes(&line)[0].split(' ').nth(1).unwrap().to_string()
+        };
+        let (miter, bevel) = ("24.41", "25.53");
+        assert_eq!(top(""), miter);
+        assert_eq!(top("stroke-miterlimit='1'"), bevel);
+        // One by the cosine of half of the turn, which is 1.118.
+        assert_eq!([top("stroke-miterlimit='1.11'"), top("stroke-miterlimit='1.12'")], [bevel, miter]);
+        assert_eq!(top("style='stroke-miterlimit: 1'"), bevel);
+        assert_eq!([top("stroke-miterlimit='-1'"), top("stroke-miterlimit='abc'")], [miter; 2]);
+        // As in Chrome, and not as in the reference, less than 1 is valid.
+        assert_eq!([top("stroke-miterlimit='0.5'"), top("stroke-miterlimit='0'")], [bevel; 2]);
+    }
+
+    #[test]
+    fn svg_stroke_props_inherit_from_g() {
+        let inside = "<g stroke='black' stroke-linecap='round' stroke-linejoin='bevel' stroke-miterlimit='2' stroke-opacity='0.5' \
+                      stroke-width=4><line x1='10' y1='10' x2='90' y2='10'/>\
+                      <g><line x1='10' y1='20' x2='90' y2='20' stroke-linecap='butt' stroke='red' stroke-opacity=1 stroke-width=2 /></g></g>";
+        assert_eq!(strokes(inside), ["8 8 92 12 00000080", "10 19 90 21 ff0000ff"]);
+        let around = "<div style='stroke: red; stroke-width: 6; stroke-linecap: square'><svg><line x1=20 y1=20 x2=30 y2=20 /></svg></div>";
+        assert_eq!(boxes(&list(around, "")), [format!("17 17 33 23 {RED}")]);
+        // Not in the test of the reference: the join, as only a corner shows it.
+        let corner = "<g stroke=red stroke-width=8 stroke-linejoin=bevel stroke-miterlimit=9><path fill=none d='M20 40V20H40'/></g>";
+        let pm = draw(&format!("<svg>{corner}</svg>"));
+        assert_eq!([16, 23].map(|at| pm.pixel(at, at).unwrap()[1]), [255, 0]);
+    }
+
+    #[test]
+    fn svg_group_opacity_is_not_inherited_as_stroke_opacity() {
+        let line = "<line x1='0' y1='10' x2='100' y2='10' stroke='black'/>";
+        assert_eq!(strokes(&format!("<g stroke-opacity='1'>{line}</g>")), [format!("0 9.5 100 10.5 {BLACK}")]);
+        assert_eq!(strokes(&format!("<g opacity='.5'>{line}</g>")), ["layer 0.5", &format!("0 9.5 100 10.5 {BLACK}"), "end"]);
+    }
+
     // From starfish-rs crates/paint/src/lib.rs @ 8866dd1.
+
+    #[test]
+    fn svg_polyline_strokes_legs() {
+        let pm = draw("<svg width='100' height='100'><polyline points='10,10 50,50 90,10' fill='none' stroke='black' stroke-width='4'/></svg>");
+        assert!(pm.pixel(30, 30).unwrap()[0] < 80);
+        assert_eq!(pm.pixel(50, 80), Some([255; 4]));
+    }
+
+    #[test]
+    fn svg_polyline_round_cap_extends_past_endpoint() {
+        let of = |cap: &str| {
+            let line = format!("<polyline points='20,50 80,50' fill='none' stroke='black' stroke-width='10' stroke-linecap='{cap}'/>");
+            let pm = draw(&format!("<svg width='100' height='100'>{line}</svg>"));
+            pm.pixel(83, 50).unwrap()[0]
+        };
+        assert_eq!([of("round"), of("butt")], [0, 255]);
+    }
+
+    #[test]
+    fn svg_miterlimit_bevels_sharp_join() {
+        let of = |attributes: &str| {
+            let line = format!("<polyline points='30,60 50,25 70,60' fill='none' stroke='black' stroke-width='14' {attributes}/>");
+            draw(&format!("<svg width='100' height='100'>{line}</svg>"))
+        };
+        let is_dark = |pm: &Pixmap, y: u32| pm.pixel(50, y).unwrap()[0] < 80;
+        let (miter, bevel) = (of(""), of("stroke-miterlimit='1'"));
+        assert!(is_dark(&miter, 13) && !is_dark(&bevel, 13) && is_dark(&bevel, 23));
+        assert_eq!(list("<svg/>", "").len(), 0);
+        assert!((0..100).all(|y| of("stroke-miterlimit='2.1'").pixel(50, y) == miter.pixel(50, y)));
+    }
 
     #[test]
     fn svg_path_fill_rule_evenodd_makes_center_hole() {
@@ -461,9 +645,9 @@ mod tests {
 
     #[test]
     fn svg_path_arc_renders_curved() {
-        // Filled, as there are no strokes yet: the point (75, 75) is between the arc and its chord.
-        let pm = draw("<svg width='100' height='100'><path d='M90 50 A40 40 0 0 1 50 90'/></svg>");
-        assert_eq!([75, 81, 67].map(|at| pm.pixel(at, at).unwrap()[0]), [0, 255, 255]);
+        let pm = draw("<svg width='100' height='100'><path d='M90 50 A40 40 0 0 1 50 90' fill='none' stroke='black' stroke-width='4'/></svg>");
+        // The arc is at 78.3, and its chord at 70.
+        assert_eq!([78, 82, 70].map(|at| pm.pixel(at, at).unwrap()[0]), [0, 255, 255]);
     }
 
     // From starfish-rs crates/paint/src/svg_viewport.rs @ 8866dd1.
@@ -580,6 +764,49 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_with_both_is_one_picture() {
+        let rect = |more: &str| strokes(&format!("<rect x=10 y=10 width=20 height=20 fill=red stroke=blue stroke-width=8 {more} />"));
+        let (fill, stroke) = ("10 10 30 30 ff0000", "6 6 34 34 0000ff");
+        // The stroke is on the fill.
+        assert_eq!(rect(""), [format!("{fill}ff"), format!("{stroke}ff")]);
+        assert_eq!(rect("opacity=.5"), ["layer 0.5", &format!("{fill}ff"), &format!("{stroke}ff"), "end"]);
+        assert_eq!(rect("opacity=.5 fill-opacity=.5"), ["layer 0.5", &format!("{fill}80"), &format!("{stroke}ff"), "end"]);
+        // With one of them it needs no layer.
+        assert_eq!(rect("opacity=.5 style='stroke: none'"), [format!("{fill}80")]);
+        assert_eq!(rect("opacity=.5 fill-opacity=0 stroke-opacity=.5"), [format!("{stroke}40")]);
+        assert_eq!(rect("opacity=.5 style='stroke-width: 0'"), [format!("{fill}80")]);
+        assert_eq!(rect("opacity=0"), [""; 0]);
+        assert_eq!(strokes("<path d='' stroke=red opacity=.5 />"), [""; 0]);
+        // `currentColor` is that of the shape.
+        assert_eq!(strokes("<g color=lime stroke=currentColor><line x2=9 y1=9 y2=9 color=red /></g>"), [format!("0 8.5 9 9.5 {RED}")]);
+    }
+
+    #[test]
+    fn lines() {
+        assert_eq!(strokes("<line x1=25% y1=50% x2=75% y2=50% stroke=red />"), [format!("25 49.5 75 50.5 {RED}")]);
+        assert_eq!(strokes("<line x2=9 y1=4 y2=4 stroke=red stroke-width=2 />"), [format!("0 3 9 5 {RED}")]);
+        // It has no inside, and no stroke if nobody says so.
+        assert_eq!(strokes("<line x2=9 y2=9 fill=red opacity=.5 />"), [""; 0]);
+    }
+
+    #[test]
+    fn a_stroke_goes_through_the_matrix() {
+        let path = |matrix: &str| strokes(&format!("<path transform='{matrix}' d='M10 5H30' stroke=red stroke-width=2 />"));
+        assert_eq!(path("scale(1 2)"), [format!("10 8 30 12 {RED}")]);
+        assert_eq!(path("translate(40) scale(-1 1)"), [format!("10 4 30 6 {RED}")]);
+        assert_eq!(path("scale(1 0)"), [""; 0]);
+        assert_eq!(strokes("<g transform=scale(1e30)><path transform=scale(1e30) d='M10 5H30' stroke=red /></g>"), [""; 0]);
+        assert_eq!(strokes("<path transform='matrix(1e20 0 0 1 0 0)' d='M-1e30 5H1e30' stroke=red />"), [""; 0]);
+        // An arc has as many lines as its size on the page asks for.
+        let count = |matrix: &str| {
+            let html = format!("<svg><path transform='{matrix}' d='M9 9h0' stroke=red stroke-width=9 stroke-linecap=round /></svg>");
+            let [PaintCmd::FillPath { lines, .. }] = &list(&html, "")[..] else { panic!() };
+            lines.len()
+        };
+        assert!(count("scale(9)") > 2 * count("scale(1)"));
+    }
+
+    #[test]
     fn what_comes_from_outside() {
         let rect = "<rect width=9 height=9 />";
         let fill = |html: &str, css: &str| shapes_of(&list(html, css))[0].rsplit(' ').next().unwrap().to_string();
@@ -644,5 +871,9 @@ mod tests {
         let path = format!("<path d='M0 0{}'/>", "H9V9".repeat(500));
         let html = format!("<svg>{}</svg>", path.repeat(1100));
         assert_eq!(shapes_of(&list(&html, "")).len(), MAX_LINES / 1001);
+        // So are those of the strokes: at the least 5 for each line here, the crossings aside.
+        let zigzag = format!("<path stroke=red fill=none d='M0 0{}'/>", "l1 2 1-2".repeat(500));
+        let count = shapes_of(&list(&format!("<svg>{}</svg>", zigzag.repeat(300)), "")).len();
+        assert!((150..=MAX_LINES / 5000).contains(&count), "{count}");
     }
 }

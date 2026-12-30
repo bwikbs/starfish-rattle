@@ -12,7 +12,7 @@ use crate::cascade::{Origin, OwnDecls};
 use crate::computed::Length;
 use crate::matching::Subject;
 use crate::properties::in_range;
-use crate::svg::transform_attribute;
+use crate::svg::{INHERITED, transform_attribute};
 use crate::values::{Units, is_negative, length, number};
 
 /// The presentational attributes that `element` has. Only these reach [`hint`], because siblings share a
@@ -26,14 +26,41 @@ pub(crate) fn attributes<'a>(doc: &'a Document, element: NodeId, tag: &str) -> V
         "embed" => &["width", "height", "hspace", "vspace", "align"],
         "iframe" => &["width", "height", "frameborder", "align"],
         "video" => &["width", "height"],
-        "svg" => {
-            &["width", "height", "color", "display", "visibility", "opacity", "fill", "fill-opacity", "fill-rule"]
-        }
+        "svg" => &[
+            "width",
+            "height",
+            "color",
+            "display",
+            "visibility",
+            "opacity",
+            "fill",
+            "fill-opacity",
+            "fill-rule",
+            "stroke",
+            "stroke-opacity",
+            "stroke-width",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "stroke-miterlimit",
+        ],
         // shortcut: outside of an `<svg>` they count too, and those of the `<a>` in one do not: more to look up for
         // each link; tell what is in one when a page needs it.
-        "g" | "path" | "rect" | "circle" | "ellipse" | "polyline" | "polygon" => {
-            &["color", "display", "visibility", "opacity", "fill", "fill-opacity", "fill-rule", "transform"]
-        }
+        "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => &[
+            "color",
+            "display",
+            "visibility",
+            "opacity",
+            "fill",
+            "fill-opacity",
+            "fill-rule",
+            "stroke",
+            "stroke-opacity",
+            "stroke-width",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "stroke-miterlimit",
+            "transform",
+        ],
         "table" => &["width", "height", "bgcolor", "align", "border", "cellspacing", "rules"],
         "thead" | "tbody" | "tfoot" | "tr" => &["height", "bgcolor", "align", "valign"],
         "td" | "th" => &["width", "height", "bgcolor", "align", "valign", "nowrap"],
@@ -76,9 +103,8 @@ pub(crate) fn own_declarations(subject: &Subject) -> Vec<OwnDecls> {
                 important: false,
             }),
             // The same words as in a sheet, so what else is in `value` makes it invalid.
-            "display" | "visibility" | "opacity" | "fill" | "fill-opacity" | "fill-rule" => {
-                hints.extend(svg_property(name, value))
-            }
+            "display" | "visibility" | "opacity" => hints.extend(svg_property(name, value)),
+            name if INHERITED.contains(&name) => hints.extend(svg_property(name, value)),
             "color" if subject.tag != "font" => hints.extend(svg_property(name, value)),
             "transform" => hints.extend(transform_attribute(value).and_then(|m| {
                 let numbers = m.map(|v| v.to_string()).join(",");

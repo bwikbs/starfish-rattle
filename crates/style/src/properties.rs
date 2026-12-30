@@ -134,7 +134,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             (style.custom, style.decorations) = (old.custom, old.decorations);
             // The end of the cascade makes it from `pending`.
             style.overflow = Overflow::Visible;
-            for name in ["border", "overflow", "box-shadow", "fill", "fill-opacity", "fill-rule"] {
+            for name in ["border", "overflow", "box-shadow"].into_iter().chain(svg::INHERITED) {
                 copy(style, from, name, is_parent, pending);
             }
         }
@@ -266,7 +266,7 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "appearance" | "-webkit-appearance" => style.native = from.native,
         "border-collapse" => style.border_collapse = from.border_collapse,
         "border-spacing" => style.border_spacing = from.border_spacing,
-        name @ ("fill" | "fill-opacity" | "fill-rule" | "transform") => svg::copy(style, from, name, is_parent),
+        name if name == "transform" || svg::INHERITED.contains(&name) => svg::copy(style, from, name, is_parent),
         _ => return false,
     }
     true
@@ -528,7 +528,7 @@ pub(crate) fn apply_declaration(
             // One value is for both, and the first of two is across.
             set(&mut style.border_spacing, spaces.map(|[across, down, ..]| [across, down]))
         }
-        name @ ("fill" | "fill-opacity" | "fill-rule" | "transform") => svg::apply(style, name, &decl.value, units),
+        name if name == "transform" || svg::INHERITED.contains(&name) => svg::apply(style, name, &decl.value, units),
         name => effects::apply(style, name, &decl.value, units, pending),
     }
 }

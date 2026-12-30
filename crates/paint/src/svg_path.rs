@@ -22,7 +22,7 @@ pub(crate) type Contour = (Vec<(f32, f32)>, bool);
 
 /// How far a line can be from its curve, in px, which is 6 of the 255 of a pixel, and the most lines of a curve. With
 /// these a quarter of a circle of 330 px is as exact as that, and one of 1300 px is 0.1 px off.
-const FLATNESS: f32 = 0.025;
+pub(crate) const FLATNESS: f32 = 0.025;
 const MAX_CURVE_LINES: f32 = 64.0;
 
 /// The distance of the controls from the ends of a quarter of a circle with a radius of 1.
@@ -154,11 +154,9 @@ impl Pen {
     /// An arc of an ellipse from `at` to `end`, in quarters and what is left (SVG 2, "Elliptical arc implementation notes").
     fn arc(&mut self, radii: (f32, f32), turned: f32, large: bool, sweep: bool, end: (f32, f32)) {
         let at = self.at;
-        if at == end {
-            return;
-        }
         let (mut rx, mut ry) = (radii.0.abs() as f64, radii.1.abs() as f64);
-        if rx == 0.0 || ry == 0.0 {
+        // Without a length it is a line that has none, which has caps.
+        if rx == 0.0 || ry == 0.0 || at == end {
             self.path.push(Seg::Line(end));
             return;
         }
@@ -225,6 +223,25 @@ pub(crate) fn parse_points(points: &str) -> Vec<(f32, f32)> {
     out
 }
 
+/// How many lines a curve is, at `scale` px for a unit.
+pub(crate) fn curve_lines(start: (f32, f32), a: (f32, f32), b: (f32, f32), end: (f32, f32), scale: f32) -> f32 {
+    let bend = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
+        let (x, y) = (p.0 - 2.0 * q.0 + r.0, p.1 - 2.0 * q.1 + r.1);
+        x * x + y * y
+    };
+    // The most that a chord is off is an eighth of the second derivative, by the square of its part.
+    let off = bend(start, a, b).max(bend(a, b, end)).sqrt() * 0.75 * scale;
+    (off / FLATNESS).sqrt().ceil().clamp(1.0, MAX_CURVE_LINES)
+}
+
+/// The point of a curve at `t`, from 0 to 1.
+pub(crate) fn curve_point([start, a, b, end]: [(f32, f32); 4], t: f32) -> (f32, f32) {
+    let s = 1.0 - t;
+    let by = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    let of = |p: [f32; 4]| p[0] * by[0] + p[1] * by[1] + p[2] * by[2] + p[3] * by[3];
+    (of([start.0, a.0, b.0, end.0]), of([start.1, a.1, b.1, end.1]))
+}
+
 /// The path as lines. `scale` is how many px a unit is. A contour that is only a `Move` is left out, and if the page has
 /// no more lines there are none.
 pub(crate) fn flatten(path: &[Seg], scale: f32, left: &mut Budget) -> Vec<Contour> {
@@ -232,16 +249,7 @@ pub(crate) fn flatten(path: &[Seg], scale: f32, left: &mut Budget) -> Vec<Contou
     let mut points: Vec<(f32, f32)> = Vec::new();
     for seg in path {
         let count = match seg {
-            Seg::Cubic(a, b, end) => {
-                let start = points.last().copied().unwrap_or(*a);
-                let bend = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
-                    let (x, y) = (p.0 - 2.0 * q.0 + r.0, p.1 - 2.0 * q.1 + r.1);
-                    x * x + y * y
-                };
-                // The most that a chord is off is an eighth of the second derivative, by the square of its part.
-                let off = bend(start, *a, *b).max(bend(*a, *b, *end)).sqrt() * 0.75 * scale;
-                (off / FLATNESS).sqrt().ceil().clamp(1.0, MAX_CURVE_LINES)
-            }
+            Seg::Cubic(a, b, end) => curve_lines(points.last().copied().unwrap_or(*a), *a, *b, *end, scale),
             _ => 1.0,
         };
         if !left.take_lines(count as usize) {
@@ -259,11 +267,7 @@ pub(crate) fn flatten(path: &[Seg], scale: f32, left: &mut Budget) -> Vec<Contou
             Seg::Cubic(a, b, end) => {
                 let start = points.last().copied().unwrap_or(a);
                 for i in 1..count as u32 {
-                    let t = i as f32 / count;
-                    let s = 1.0 - t;
-                    let by = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
-                    let of = |p: [f32; 4]| p[0] * by[0] + p[1] * by[1] + p[2] * by[2] + p[3] * by[3];
-                    points.push((of([start.0, a.0, b.0, end.0]), of([start.1, a.1, b.1, end.1])));
+                    points.push(curve_point([start, a, b, end], i as f32 / count));
                 }
                 points.push(end);
             }
@@ -390,7 +394,8 @@ mod tests {
 
     #[test]
     fn arc_degenerate_same_point_skipped() {
-        assert_eq!(parse_path("M0 0 A5 5 0 0 1 0 0"), [Move((0.0, 0.0))]);
+        // Not there, but a line without a length: as in Chrome, it has caps.
+        assert_eq!(parse_path("M0 0 A5 5 0 0 1 0 0"), [Move((0.0, 0.0)), Line((0.0, 0.0))]);
     }
 
     #[test]
