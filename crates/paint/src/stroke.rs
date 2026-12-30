@@ -1,4 +1,4 @@
-//! The outline of a stroke, and what any pieces that lie on each other cover together.
+//! The outline of a stroke, and what any contours that lie on each other cover together.
 
 use starfish_style::{LineCap, LineJoin};
 
@@ -355,13 +355,13 @@ impl Edge {
 /// Two lines that are closer than this in px are not told apart, and neither are two crossings.
 const CLOSE: f64 = 1.0 / 256.0;
 
-/// The lines around all that closed contours cover by `nonzero`, between two rows. `cover` counts the sum of areas, and where
+/// The lines around all that closed contours cover, between two rows. `cover` counts the sum of areas, and where
 /// pieces lie on each other within a pixel, that is too much.
 ///
 /// It goes down from one end of a line to the next. Between them the lines have an order, which changes only where two
 /// cross. The left and the right ends of what is covered are always added in pairs, so a wrong order is wrong only there.
 // shortcut: with no steps left in the budget the pieces stay as they are; a tree in place of `active` would take fewer.
-pub(crate) fn merged(lines: &[[f64; 4]], rows: (f32, f32), left: &mut Budget) -> Vec<[f32; 4]> {
+pub(crate) fn merged(lines: &[[f64; 4]], even_odd: bool, rows: (f32, f32), left: &mut Budget) -> Vec<[f32; 4]> {
     let mut edges: Vec<Edge> = Vec::new();
     for &[x0, y0, x1, y1] in lines {
         // As in the list of commands, so that the ends of two that belong together are the same.
@@ -378,6 +378,7 @@ pub(crate) fn merged(lines: &[[f64; 4]], rows: (f32, f32), left: &mut Budget) ->
     ends.sort_by(f64::total_cmp);
     ends.dedup();
 
+    let is_out = |turns: i32| if even_odd { turns % 2 == 0 } else { turns == 0 };
     let mut out = Vec::new();
     // Those between two ends, from left to right, with their places at both.
     let mut active: Vec<(f64, f64, usize)> = Vec::new();
@@ -432,8 +433,8 @@ pub(crate) fn merged(lines: &[[f64; 4]], rows: (f32, f32), left: &mut Budget) ->
                 let edge = &mut edges[i];
                 let before = turns;
                 turns += edge.way;
-                let is_left = before == 0;
-                if is_left == (turns == 0) {
+                let is_left = is_out(before);
+                if is_left == is_out(turns) {
                     edge.stop(from, &mut out);
                 } else if edge.since.is_none_or(|(_, was_left)| was_left != is_left) {
                     edge.stop(from, &mut out);
@@ -511,7 +512,7 @@ mod tests {
     }
 
     fn whole(lines: &[[f64; 4]]) -> Vec<[f32; 4]> {
-        merged(lines, ROWS, &mut Budget::new())
+        merged(lines, false, ROWS, &mut Budget::new())
     }
 
     /// The lines around some corners.
@@ -536,8 +537,8 @@ mod tests {
         lines.iter().filter(is_left).map(|l| if l[1] < l[3] { 1 } else { -1 }).sum()
     }
 
-    /// The part of each pixel that `nonzero` covers, by the exact crossings of 64 rows in each.
-    fn sampled(lines: &[[f64; 4]]) -> Vec<f64> {
+    /// The part of each pixel that is covered, by the exact crossings of 64 rows in each.
+    fn sampled(lines: &[[f64; 4]], even_odd: bool) -> Vec<f64> {
         let mut out = vec![0.0; SIDE * SIDE];
         for row in 0..SIDE * 64 {
             let y = (row as f64 + 0.5) / 64.0;
@@ -551,10 +552,11 @@ mod tests {
             let mut turns = 0;
             for pair in hits.windows(2) {
                 turns += pair[0].1;
+                let is_in = if even_odd { turns % 2 != 0 } else { turns != 0 };
                 let (from, to) = (pair[0].0.clamp(0.0, SIDE as f64), pair[1].0.clamp(0.0, SIDE as f64));
                 for x in from as usize..(to.ceil() as usize).min(SIDE) {
                     let part = (to.min(x as f64 + 1.0) - from.max(x as f64)).max(0.0);
-                    out[row / 64 * SIDE + x] += if turns != 0 { part * 255.0 / 64.0 } else { 0.0 };
+                    out[row / 64 * SIDE + x] += if is_in { part * 255.0 / 64.0 } else { 0.0 };
                 }
             }
         }
@@ -562,8 +564,11 @@ mod tests {
     }
 
     fn assert_near(lines: &[[f64; 4]], most: f64, what: &str) {
-        for (i, (got, want)) in page(&whole(lines)).iter().zip(sampled(lines)).enumerate() {
-            assert!((*got as f64 - want).abs() <= most, "{what}: {got}, not {want}, at {}, {}", i % SIDE, i / SIDE);
+        for even_odd in [false, true] {
+            let got = page(&merged(lines, even_odd, ROWS, &mut Budget::new()));
+            for (i, (got, want)) in got.iter().zip(sampled(lines, even_odd)).enumerate() {
+                assert!((*got as f64 - want).abs() <= most, "{what}, {even_odd}: {got}, not {want}, at {}, {}", i % SIDE, i / SIDE);
+            }
         }
     }
 
@@ -766,6 +771,7 @@ mod tests {
             ([rect(4.0, 4.0, 10.5, 20.0), rect(10.5, 4.0, 20.0, 20.0)], "side by side"),
             ([rect(4.0, 4.0, 10.5, 20.0), rect(4.0, 4.0, 10.5, 20.0)], "the same twice"),
             ([rect(4.0, 4.3, 20.0, 7.6), rect(8.2, 1.0, 12.7, 30.0)], "a cross"),
+            ([rect(4.25, 4.25, 20.25, 20.25), rect(4.75, 4.75, 19.75, 19.75)], "a frame"),
             ([polygon(&[(4.0, 4.0), (30.0, 29.0), (4.0, 29.0)]), polygon(&[(30.0, 4.3), (30.0, 29.0), (4.0, 29.0)])], "slanted"),
             ([rect(4.0, 4.0, 10.5, 20.0), rect(10.5, 20.0, 20.0, 4.0)], "side by side, the other way around"),
         ] {
@@ -789,6 +795,10 @@ mod tests {
             }
             // Each line in a pixel is off by the half of a sampled row at most.
             assert_near(&lines, 8.0, &format!("{round}"));
+            // Needles that lie on each other.
+            let ends = [(random.next(40.0), random.next(40.0)), (random.next(40.0), random.next(40.0))];
+            let points: Vec<Point> = (0..9).map(|i| (ends[i % 2].0 + random.next(step), ends[i % 2].1 + random.next(step))).collect();
+            assert_near(&polygon(&points), 8.0, &format!("{round}, needles"));
         }
     }
 
@@ -809,7 +819,7 @@ mod tests {
         let got = whole(&lines);
         assert_eq!(got.len(), 4);
         assert!(got.iter().all(|l| l[1].min(l[3]) >= 0.0 && l[1].max(l[3]) <= 40.0), "{got:?}");
-        assert_eq!(merged(&lines, (50.0, 60.0), &mut Budget::new()).len(), 2);
+        assert_eq!(merged(&lines, false, (50.0, 60.0), &mut Budget::new()).len(), 2);
     }
 
     #[test]
@@ -817,11 +827,11 @@ mod tests {
         let lines = polygon(&[(4.0, 4.0), (30.0, 9.0), (12.0, 31.0)]);
         let twice = [lines.clone(), lines].concat();
         let mut left = Budget::new();
-        assert_eq!(merged(&twice, ROWS, &mut left).len(), 3);
+        assert_eq!(merged(&twice, false, ROWS, &mut left).len(), 3);
         assert!(!left.take_steps(MAX_STEPS));
         // Then the pieces are as they came, for all that follows.
-        assert_eq!(merged(&twice, ROWS, &mut left), summed(&twice));
-        assert_eq!(merged(&twice, ROWS, &mut left).len(), 6);
+        assert_eq!(merged(&twice, false, ROWS, &mut left), summed(&twice));
+        assert_eq!(merged(&twice, false, ROWS, &mut left).len(), 6);
         // How many it takes, by those with which it is not as it came. What is there twice makes the difference.
         let steps_of = |lines: Vec<[f64; 4]>| {
             let twice = [lines.clone(), lines].concat();
@@ -829,9 +839,9 @@ mod tests {
             let (mut less, mut enough) = (0, MAX_STEPS);
             while enough - less > 1 {
                 let middle = (less + enough) / 2;
-                if merged(&twice, ROWS, &mut with_steps(middle)) == summed { less = middle } else { enough = middle }
+                if merged(&twice, false, ROWS, &mut with_steps(middle)) == summed { less = middle } else { enough = middle }
             }
-            assert_eq!(merged(&twice, ROWS, &mut with_steps(enough)), whole(&twice));
+            assert_eq!(merged(&twice, false, ROWS, &mut with_steps(enough)), whole(&twice));
             enough
         };
         let needle = |from: Point, to: Point| polygon(&[from, (from.0 + 1e-4, from.1), (to.0 + 1e-4, to.1), to]);
@@ -874,8 +884,8 @@ mod tests {
                         let lines = outline(&parse_path(d), &Stroke { width, cap, join, miter_limit }, scale, &mut left);
                         // Who calls it leaves out what is too large, as an arc can be.
                         if lines.iter().flatten().all(|v| (*v as f32).is_finite()) {
-                            merged(&lines, ROWS, &mut left);
-                            merged(&lines, (-1e9, 1e9), &mut left);
+                            merged(&lines, false, ROWS, &mut left);
+                            merged(&lines, false, (-1e9, 1e9), &mut left);
                         }
                     }
                 }
