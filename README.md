@@ -30,9 +30,10 @@ starfish render http://127.0.0.1:8000/ -o out.png
 
 Not yet: grid, `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
 background images, web fonts and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
-`<iframe>`, `<video>` or `<canvas>`, dashes, gradients and text in an `<svg>`, JavaScript, `https:`, and compressed responses.
+`<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
+compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
-[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, and [docs/PLAN-M4.md](docs/PLAN-M4.md), 9 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
+[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, and [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
 comes next.
 
 ## The network
