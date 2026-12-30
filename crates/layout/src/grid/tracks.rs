@@ -45,6 +45,8 @@ pub(super) struct Track {
     /// The size.
     pub base: i64,
     limit: i64,
+    /// The limit that it began with.
+    fixed: i64,
     /// Its limit is from its items, and can still grow.
     growable: bool,
     /// One more than what items of the same span add to it, or 0 if none of them has to do with it.
@@ -66,13 +68,15 @@ impl Track {
             Breadth::Fr(_) => (Kind::Flex, 0),
         };
         let ((min, base), (max, limit)) = (of(size.min), of(size.max));
+        let limit = if max == Kind::Fixed { limit.max(base) } else { INFINITE };
         Track {
             count,
             min,
             max,
             flex: if let Breadth::Fr(fr) = size.max { fr * count as f32 } else { 0.0 },
             base,
-            limit: if max == Kind::Fixed { limit.max(base) } else { INFINITE },
+            limit,
+            fixed: limit,
             growable: false,
             added: 0,
         }
@@ -123,7 +127,7 @@ impl Need {
         if tracks.iter().any(|t| t.max != Kind::Fixed) {
             return self.min;
         }
-        let room = tracks.iter().map(|t| t.limit).sum::<i64>() + self.gaps(gap);
+        let room = tracks.iter().map(|t| t.fixed).sum::<i64>() + self.gaps(gap);
         self.min.min(room.max(self.outside))
     }
 }
