@@ -13,7 +13,8 @@ starfish render http://127.0.0.1:8000/ -o out.png
 ## What it draws
 
 - **Text:** wrapping, alignment, bold, italic, monospaced, underline, overline and line-through, letter spacing, preserved
-  white space, in DejaVu Sans and DejaVu Sans Mono. Korean, Chinese and Japanese come from one TrueType font.
+  white space, in DejaVu Sans and DejaVu Sans Mono, and in the fonts of `@font-face` (TrueType and WOFF 1) by family, weight,
+  style and `unicode-range`. Korean, Chinese and Japanese come from one TrueType font.
 - **Layout:** blocks and lines, margins that collapse, floats, relative, absolute and fixed positions, inline-blocks,
   flexbox, tables, lists, `vertical-align`, minimum and maximum sizes, `box-sizing`, and quirks mode for pages without a
   doctype.
@@ -21,7 +22,7 @@ starfish render http://127.0.0.1:8000/ -o out.png
   opacity, `overflow`, `z-index`, and form controls as plain boxes that take no input.
 - **Encodings:** UTF-8, windows-1252 (ISO-8859-1) and UTF-16, by the byte order mark, `Content-Type`, `<meta charset>` or `@charset`.
 - **Images:** PNG, JPEG, and the shapes and paths of an inline `<svg>` with their fills and strokes, also by `<use>` and `<symbol>`.
-- **Addresses:** pages, style sheets and images from files and over plain `http:`, and sheets and images from `data:` URLs, too.
+- **Addresses:** pages, style sheets, images and fonts from files and over plain `http:`, and all but pages from `data:` URLs, too.
   They start from the page or its `<base href>`, and redirects are followed. **`https:` is not supported**, so most sites cannot
   be drawn.
 - **CSS:** `<style>`, `<link rel=stylesheet>` and `@import`, type, class, id and attribute selectors with
@@ -29,12 +30,12 @@ starfish render http://127.0.0.1:8000/ -o out.png
   `calc()`, `!important`, `style=`, and presentational attributes.
 
 Not yet: grid, `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, web fonts and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
+background images, WOFF2 and CFF fonts, right-to-left text, other encodings such as EUC-KR, what is in an
 `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
-[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, and [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9 list the known differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what
-comes next.
+[docs/PLAN-M3.md](docs/PLAN-M3.md), 1.4, [docs/PLAN-M4.md](docs/PLAN-M4.md), 1.4 and 9, and [docs/PLAN-M5.md](docs/PLAN-M5.md), 9 list the known
+differences from Chrome, and [docs/PLAN.md](docs/PLAN.md) what comes next.
 
 ## The network
 
@@ -43,6 +44,8 @@ comes next.
 - A request has no `Referer`, no cookies and nothing about you or your computer. There is no cache, and no proxy is used.
 - A page from a server cannot read files. One from a public address cannot reach this computer or a private network either. The
   same holds for what a style sheet from there imports, also if the page is a local file.
+- A font from another server than that of the page is used only if that server allows it with `Access-Control-Allow-Origin`, as in
+  a browser. For a local file every server is another one. Only the fonts that the text needs are asked for.
 - A server has 10 seconds for a page, and then 30 for all that is in it. A lookup of a name can take longer.
 - These limits are for loading. **Nothing limits the time and memory of drawing**: a page of a few megabytes that is made for it can
   take minutes or gigabytes. For a page that you do not trust, set limits from outside, such as with `timeout` and `ulimit -v`.
