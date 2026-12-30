@@ -335,7 +335,7 @@ mod tests {
         for (name, columns, mut items) in cases {
             let start = std::time::Instant::now();
             place(&mut items, [columns, 0], &mut 0);
-            assert!(start.elapsed().as_secs() < 20, "{name}: {:?}", start.elapsed());
+            assert!(start.elapsed().as_secs() < 10, "{name}: {:?}", start.elapsed());
         }
     }
 
