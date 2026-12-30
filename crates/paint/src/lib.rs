@@ -8,6 +8,7 @@ mod effects;
 mod images;
 mod order;
 mod raster;
+mod stroke;
 mod svg;
 mod svg_path;
 
