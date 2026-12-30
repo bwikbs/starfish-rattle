@@ -23,9 +23,9 @@ struct Limits {
 
 const LIMITS: Limits = Limits { open: 256 * 1024 * 1024, work: 5_000_000_000 };
 
-/// The time a pixel takes in ns, as measured with rustc: a layer of its own, and one that `fill_large`
-/// does without.
-const LAYER_COST: usize = 8;
+/// The time a pixel takes in ns: a layer of its own, and one that `fill_large` does without. Layers of 100 x 100 px and
+/// more that are full take 8 to 12 with rustc and 11 to 14 with Rattle, and smaller ones less.
+const LAYER_COST: usize = 14;
 const FADED_COST: usize = 2;
 /// That of a round corner of a clip, and of what is painted in one, on top of its own.
 const CLIP_COST: usize = 4;
