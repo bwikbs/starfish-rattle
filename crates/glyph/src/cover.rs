@@ -13,7 +13,7 @@ pub struct Coverage {
 /// Fills closed contours, given as lines `[x0, y0, x1, y1]` in px. `None` if none of them is in `clip`,
 /// if a value is not finite, or if `clip` has more than `MAX_COVER` pixels.
 // shortcut: parts that go around in opposite directions take each other away where they share a pixel, as
-// `nonzero` counts the sum of the areas; needs a list of the edges of each pixel.
+// `nonzero` counts the sum of the areas; `merged` of the paint crate leaves only the lines around what is covered.
 pub fn cover(lines: &[[f32; 4]], clip: [i32; 4], even_odd: bool) -> Option<Coverage> {
     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for [x0, y0, x1, y1] in lines {

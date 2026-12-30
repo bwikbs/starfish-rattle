@@ -23,7 +23,7 @@ pub(crate) const MAX_LINES: usize = 1 << 20;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const ELEMENT_BYTES: usize = 64;
 
-/// The most steps of `merged` for all strokes of a page: a line that it looks at between two ends, or a crossing.
+/// The most steps of `merged` for all shapes of a page: a line that it looks at between two ends, or a crossing.
 pub(crate) const MAX_STEPS: usize = 20_000_000;
 
 /// The most `<svg>`, `<g>`, `<use>` and what these show in each other. A chain of `<use>` can be longer than the DOM is deep.
@@ -32,7 +32,7 @@ const MAX_OPEN: usize = 512;
 /// What may still be drawn on this page. When one of them is used up, there is nothing left for what follows either.
 pub(crate) struct Budget<'a> {
     bytes: usize,
-    lines: usize,
+    pub(crate) lines: usize,
     steps: usize,
     /// The elements around the one that is drawn, with each `<use>` and what it shows.
     open: Vec<NodeId>,
@@ -68,6 +68,18 @@ fn take(left: &mut usize, count: usize) -> bool {
     let rest = left.checked_sub(count);
     *left = rest.unwrap_or(0);
     rest.is_some()
+}
+
+/// Fills closed contours that are in px of the page.
+fn fill_lines(lines: &[[f64; 4]], even_odd: bool, color: Rgba, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
+    // In the numbers of the page these are too large, or not even that.
+    if !lines.iter().flatten().all(|v| (*v as f32).is_finite()) {
+        return;
+    }
+    let lines = merged(lines, even_odd, (around.clip.y, around.clip.y + around.clip.height), left);
+    if !lines.is_empty() {
+        out.push(PaintCmd::FillPath { lines, even_odd, color, clip: around.clip });
+    }
 }
 
 /// The first element of each id.
@@ -427,37 +439,21 @@ impl<'a> Picture<'a> {
             let ((x0, y0), (x1, y1)) = (around.place((line[0], line[1])), around.place((line[2], line[3])));
             *line = [x0, y0, x1, y1];
         }
-        // In the numbers of the page these are too large, or not even that.
-        if !lines.iter().flatten().all(|v| (*v as f32).is_finite()) {
-            return;
-        }
-        let lines = merged(&lines, (around.clip.y, around.clip.y + around.clip.height), left);
-        if !lines.is_empty() {
-            out.push(PaintCmd::FillPath { lines, even_odd: false, color, clip: around.clip });
-        }
+        fill_lines(&lines, false, color, around, left, out);
     }
 
     fn fill(&self, path: &[Seg], color: Rgba, around: Around, left: &mut Budget, out: &mut Vec<PaintCmd>) {
-        let place = |(x, y): (f32, f32)| {
-            let (x, y) = around.place((x as f64, y as f64));
-            (x as f32, y as f32)
-        };
+        let place = |(x, y): (f32, f32)| around.place((x as f64, y as f64));
         let mut lines = Vec::new();
         for (points, _) in flatten(path, around.scale() as f32, left) {
             let Some(mut from) = points.last().map(|p| place(*p)) else { continue };
             for point in points {
                 let to = place(point);
-                // One along a row covers nothing. NaN is not equal to itself.
-                if from.1 != to.1 {
-                    lines.push([from.0, from.1, to.0, to.1]);
-                }
+                lines.push([from.0, from.1, to.0, to.1]);
                 from = to;
             }
         }
-        // In the numbers of the page these are too large, or not even that.
-        if !lines.is_empty() && lines.iter().flatten().all(|v| v.is_finite()) {
-            out.push(PaintCmd::FillPath { lines, even_odd: around.even_odd, color, clip: around.clip });
-        }
+        fill_lines(&lines, around.even_odd, color, around, left, out);
     }
 
     /// A length in an attribute, `None` if it is invalid. A percentage is of `whole`.
@@ -837,7 +833,8 @@ mod tests {
         for (attributes, want) in [
             ("x=1 y=2 width=3 height=4", Some("1 2 4 6")),
             ("width=3px height=' 4 '", Some("0 0 3 4")),
-            ("x=25% y=-25% width=50% height=100%", Some("10 -10 30 30")),
+            // Only the rows in the window are left.
+            ("x=25% y=-25% width=50% height=100%", Some("10 0 30 30")),
             ("x='calc(25% - 5px)' width=1em height=1rem", Some("5 0 25 16")),
             // What is invalid is 0.
             ("x='5 px' y=bogus width=9 height=9", Some("0 0 9 9")),
@@ -1036,6 +1033,19 @@ mod tests {
         assert!((150..=MAX_LINES / 5000).contains(&count), "{count}");
     }
 
+    #[test]
+    fn parts_of_a_fill_that_share_a_pixel() {
+        for (rule, d, want) in [
+            ("nonzero", "M4 4H10.5V20H4ZM10.5 4V20H20V4Z", 0),
+            ("nonzero", "M4 4H10.5V20H4ZM7 4H10.5V20H7Z", 127),
+            ("evenodd", "M4 4H10.25V20H4ZM10.75 4V20H20V4Z", 127),
+            ("evenodd", "M4 4H20V20H4ZM10.25 4H10.75V20H10.25Z", 127),
+        ] {
+            let got = draw(&format!("<svg><path fill-rule={rule} d='{d}'/></svg>")).pixel(10, 10).unwrap()[0];
+            assert!(got.abs_diff(want) <= 1, "{rule} {d}: {got}");
+        }
+    }
+
     // From starfish-rs crates/paint/src/display.rs @ 8866dd1.
 
     #[test]
@@ -1054,7 +1064,7 @@ mod tests {
     #[test]
     fn svg_use_xlink_href_resolves() {
         let inside = "<defs><circle id='c' r='5' cx='0' cy='0' fill='red'/></defs><use xlink:href='#c' x='10' y='0'/>";
-        assert_eq!(shapes(inside), [format!("5 -5 15 5 {RED}")]);
+        assert_eq!(shapes(inside), [format!("5 0 15 5 {RED}")]);
     }
 
     #[test]
