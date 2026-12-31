@@ -110,6 +110,8 @@ pub(super) struct Need {
     pub least: Option<i64>,
     /// Its margins, borders and padding.
     pub outside: i64,
+    /// How much of that is to share a baseline.
+    pub shift: i64,
     /// The min-content and max-content sizes.
     pub min: i64,
     pub max: i64,
@@ -130,7 +132,11 @@ impl Need {
             return least;
         }
         let flexes = self.span > 1 && tracks.iter().any(|t| t.max == Kind::Flex);
-        if flexes || tracks.iter().all(|t| t.min != Kind::Auto) {
+        if flexes {
+            // As in Chrome.
+            return self.outside - self.shift;
+        }
+        if tracks.iter().all(|t| t.min != Kind::Auto) {
             return self.outside;
         }
         if tracks.iter().any(|t| t.max != Kind::Fixed) {
@@ -428,7 +434,7 @@ mod tests {
         let mut tracks: Vec<Track> = list.iter().map(|t| Track::new(t, 1, basis)).collect();
         let need = |(first, span, min, max): (u32, u32, f32, f32)| {
             let range = [first as usize, (first + span) as usize];
-            Need { range, span, least: None, outside: 0, min: units(min), max: units(max) }
+            Need { range, span, least: None, outside: 0, shift: 0, min: units(min), max: units(max) }
         };
         let items: Vec<Need> = items.iter().map(|i| need(*i)).collect();
         size_tracks(&mut tracks, room, units(gap), &items, true);
@@ -483,7 +489,7 @@ mod tests {
         }
         // Over an `fr` the automatic minimum is 0, and another one is shared by the factors.
         assert_eq!(sizes(&[AUTO, fr(1.0)], definite(300.0), 0.0, &[(0, 2, 400.0, 400.0)]), [0.0, 300.0]);
-        let least = Need { range: [0, 2], span: 2, least: Some(units(400.0)), outside: 0, min: 0, max: 0 };
+        let least = Need { range: [0, 2], span: 2, least: Some(units(400.0)), outside: 0, shift: 0, min: 0, max: 0 };
         let mut tracks = [fr(1.0), fr(3.0)].map(|t| Track::new(&t, 1, None));
         size_tracks(&mut tracks, definite(300.0), 0, &[least], true);
         assert_eq!(tracks.map(|t| t.base), [100 * 64, 300 * 64]);

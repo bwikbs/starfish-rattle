@@ -463,6 +463,7 @@ fn need<M: TextMeasurer>(tree: &BoxTree, item: &Item, axis: usize, [min, max]: [
         span: item.len[axis],
         least: least.map(units),
         outside: units(outside),
+        shift: if axis == Y { units(item.shift) } else { 0 },
         min: units(min),
         max: units(max),
     }

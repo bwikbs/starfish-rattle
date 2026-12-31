@@ -515,15 +515,15 @@ V-M6의 385쪽이 다음 계획의 출발점이다. PLAN-M5.md 9.6절에 남은 
 - `auto-fill`의 개수를 셀 때 퍼센트 크기는 `max-*`가 아니라 알려진 크기나 `min-*`에 대해 풀고, 퍼센트 gap은 크기를 알 때만 센다. `min-height`를 채우는 개수는 1/64px로 자른 뒤 올린다. 빈 `auto-fit` 트랙은 gap까지 없다.
 - 바탕줄은 행의 크기를 재기 전과 뒤에 두 번 맞춘다. 스크롤되거나 잘리는 아이템의 바탕줄은 제 상자 안으로 당긴다. 높이가 행의 퍼센트이고 행의 크기를 미리 알 수 없으면 바탕줄이 없다.
 - 열로 흐르기는 가로와 세로를 바꿔 같은 `place`를 부른다. 한도도 같은 `MAX_WORK`다.
-- `fit-content()`가 한도까지 차고 남은 자리는 다른 트랙이 나눠 갖는다. 열보다 좁은 표는 열의 너비로 놓는다. `first baseline`은 `baseline`이다.
+- `fit-content()`가 한도까지 차고 남은 자리는 다른 트랙이 나눠 갖는다. 열보다 좁은 표는 열의 너비로 놓는다. `first baseline`은 `baseline`이고, flex에서도 이제 그렇다.
 - **열의 바탕줄**은 `start`이고 `safe`, `legacy`, `last baseline`은 틀린 값이다(1.3절).
 - **flex도 바뀌는 것 셋**(모두 Chrome과 같아진다): `justify-content: stretch`와 `align-*: self-start/self-end`가 이제 맞는 값이다. 가운데에 놓는 `absolute` 자식을 1/64px로 자르는 방법을 고쳤다. `main`도 틀렸고, grid가 없는 쪽에서도 1/64px 움직일 수 있다.
 - 무작위 쪽이 찾은 버그: 퍼센트 `min-height`에서 `auto-fill`의 행이 늘면 `end`와 `center`가 늘기 전의 높이로 놓였다. 마지막 높이로 다시 놓는다.
 
 **Chrome과 같은지**
 
-- 새 쪽 `align`과 `areas`, `places`, `tracks`, `flexorder`는 다른 픽셀이 0이다. `layout/tests/grid.rs`의 329줄은 모두 Chrome의 숫자다.
-- 무작위 쪽(정렬, `auto-fill`, `fit-content()`, 열로 흐르기를 넣음), 씨앗 1~3000과 마지막 고침 뒤의 새것 70001~73000: **6,000쪽에서 22쪽이 다르다.**
+- 새 쪽 `align`과 `areas`, `places`, `tracks`, `flexorder`는 다른 픽셀이 0이다. `layout/tests/grid.rs`의 330줄은 모두 Chrome의 숫자다.
+- 무작위 쪽(정렬, `auto-fill`, `fit-content()`, 열로 흐르기를 넣음), 씨앗 1~3000과 70001~73000: **6,000쪽에서 21쪽이 다르다.**
 
   | 쪽 | 까닭 |
   |---:|---|
@@ -532,10 +532,9 @@ V-M6의 385쪽이 다음 계획의 출발점이다. PLAN-M5.md 9.6절에 남은 
   | 4 | `flex: 1`의 1/64px(9.2절), 계수로 나눈 1/64px(9.3절) |
   | 7 | **새것.** 퍼센트이거나 늘어나는 높이가 제 바탕줄을 옮기는 아이템: `height: 50%; display: flex; align-items: center`. 처음 잴 때는 그 높이를 모른다. 다시 재면 겹마다 두 배가 되어 그대로 두었다(`shortcut:`) |
   | 2 | **새것.** `auto-fill`이나 `auto-fit`이 채울 크기를 grid의 폭을 정할 때는 모른다: 내용에 맞춘 폭과 퍼센트 `min-width`나 `max-width`, 또는 나중에 정해지는 높이와 열로 흐르기(`shortcut:`) |
-  | 1 | **새것.** `1fr 0.5fr 10%`인 행에서 바탕줄에 맞추는 아이템이 `fr` 행 둘에 걸치면 행의 높이가 다르다(씨앗 72302). 퍼센트 행이 없거나 바탕줄이 아니면 같다. Chrome의 규칙은 찾지 못했다 |
 
 - 씨앗 10001~13000과 20001~23000에는 까닭이 둘 더 있다. 템플릿이 없는 grid에서 이름을 단 `span`이 첫 줄 앞으로 가는 것(1.4절), 그리고 그런 자리에서 생기는 1/64px이다.
-- **남겨 둔 차이:** `overflow: hidden`인 아이템의 바탕줄을 flex는 당기지 않는다. grid 안의 체크박스를 Chrome은 늘이고 우리는 안 늘인다. `style=`의 끝에서 닫지 않은 `[a`를 Chrome은 닫힌 것으로 보고 우리는 선언을 버린다(AREAS부터). 뒤집은 flex에서 `place-content: end`는 반대쪽 끝으로 간다(`main`의 `justify-content: end`처럼).
+- **남겨 둔 차이:** `overflow: hidden`인 아이템의 바탕줄을 flex는 당기지 않는다. grid 안의 체크박스를 Chrome은 늘이고 우리는 안 늘인다. `style=`의 끝에서 닫지 않은 `[a`를 Chrome은 닫힌 것으로 보고 우리는 선언을 버린다(AREAS부터). 뒤집은 flex에서 `place-content: end`는 반대쪽 끝으로 간다(`main`의 `justify-content: end`처럼). `align-*: first end`를 Chrome은 `end`로 받고 우리는 버린다.
 
 **적대적인 입력** 182쪽(너비 800, `cap.sh 1G`). 두 빌드의 그림이 같고, 가장 느린 것이 4.38초, 가장 큰 것이 607 MB다. ALIGN에서 큰 것만:
 
