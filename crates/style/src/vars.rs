@@ -219,8 +219,8 @@ pub(crate) struct VarCache {
     places: usize,
     /// The families of the declarations in `read`.
     pub families: FontFamilies,
-    /// What the last units make of each declaration of a grid.
-    grids: BTreeMap<usize, (Units, Option<Rc<GridStyle>>)>,
+    /// What the last units make of each declaration of a grid: by its place, or by its text if it has none.
+    grids: BTreeMap<(Option<usize>, String), (Units, Option<Rc<GridStyle>>)>,
     spent: usize,
     /// How many values all lists have.
     kept: usize,
@@ -252,25 +252,28 @@ impl VarCache {
         if let Some(place) = place {
             self.read.insert(place, (props.cloned(), read.clone()));
             self.families.remove(&place);
-            self.grids.remove(&place);
+            self.grids.remove(&(Some(place), String::new()));
         }
         read
     }
 
-    /// What the declaration `name: raw` of a grid sets, which all elements of a rule share while their units are the
-    /// same. `None` if it is not valid. What is read again counts for the page, as the results of `var()` do.
+    /// What the declaration `name: raw` of a grid sets, which all elements of a rule, or with the same text in their
+    /// `style=`, share while their units are the same. `None` if it is not valid. What is read again counts for the
+    /// page, as the results of `var()` do.
     pub(crate) fn grid(&mut self, place: Option<usize>, name: &str, raw: &str, units: &Units) -> Option<Rc<GridStyle>> {
-        if let Some((last, grid)) = place.and_then(|p| self.grids.get(&p))
+        let key = (place, if place.is_none() { format!("{name}:{raw}") } else { String::new() });
+        if let Some((last, grid)) = self.grids.get(&key)
             && last == units
         {
             return grid.clone();
         }
         let within = raw.len() <= grid::MAX_VALUE && spend(raw.len(), &mut self.spent).is_some();
-        let grid = within.then(|| grid::parse(name, raw, units)).flatten();
-        let grid = grid.filter(|g| self.spend_components(g.components()).is_some()).map(Rc::new);
-        if let Some(place) = place {
-            self.grids.insert(place, (*units, grid.clone()));
-        }
+        let mut named = 0;
+        let grid = within.then(|| grid::parse(name, raw, units, &mut named)).flatten();
+        // The lines took their time also if the value is not valid.
+        let count = named / 16 + grid.as_ref().map_or(0, GridStyle::components);
+        let grid = self.spend_components(count).and(grid).map(Rc::new);
+        self.grids.insert(key, (*units, grid.clone()));
         grid
     }
 

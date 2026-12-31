@@ -18,7 +18,7 @@ pub const MAX_LINE: u32 = 10_000;
 // shortcut: a longer one is not read; raise it if a page needs more.
 pub(crate) const MAX_VALUE: usize = 16 * 1024;
 
-/// The most lines that the names in a `repeat()` have, each name counted by itself.
+/// The most lines that the names in the `repeat()`s of a value have, each name counted by itself.
 // shortcut: a list with more is not read; raise it if a page needs more.
 const MAX_NAMED: usize = 100_000;
 
@@ -84,12 +84,9 @@ pub struct GridStyle {
 }
 
 impl GridStyle {
-    /// As how many components its lists and areas count.
+    /// As how many components its lists and areas count, but for the lines from a `repeat()`.
     pub(crate) fn components(&self) -> usize {
-        let of = |list: &TrackList| {
-            let sizes: usize = list.tracks.iter().map(|(_, sizes)| sizes.len()).sum();
-            sizes + list.lines.values().map(|lines| 1 + lines.len() / 16).sum::<usize>()
-        };
+        let of = |list: &TrackList| list.lines.len() + list.tracks.iter().map(|(_, sizes)| sizes.len()).sum::<usize>();
         let lists: usize = [&self.columns, &self.rows].into_iter().flatten().map(|list| of(list)).sum();
         let sizes: usize = [&self.auto_columns, &self.auto_rows].into_iter().flatten().map(|sizes| sizes.len()).sum();
         lists + sizes + self.areas.as_ref().map_or(0, |areas| areas.lines.len())
@@ -125,10 +122,11 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &GridStyle, name: &str) -> b
     true
 }
 
-/// What the property `name` sets with this value, for [`copy`]. `None` if it does not take it.
+/// What the property `name` sets with this value, for [`copy`]. `None` if it does not take it. Adds to `named` how many
+/// lines it made for the names in `repeat()`s, also then.
 // shortcut: `auto-fill`, `auto-fit`, `fit-content()`, `grid-auto-flow` and `auto-flow` for the columns of `grid` are not
 // valid yet.
-pub(crate) fn parse(name: &str, raw: &str, units: &Units) -> Option<GridStyle> {
+pub(crate) fn parse(name: &str, raw: &str, units: &Units, named: &mut usize) -> Option<GridStyle> {
     let comps = &parse_words(raw)[..];
     // A side that is left out has the name of the one before it, if that is only a name.
     let lines = |most: usize| -> Option<[GridLine; 4]> {
@@ -142,8 +140,8 @@ pub(crate) fn parse(name: &str, raw: &str, units: &Units) -> Option<GridStyle> {
     };
     let mut grid = GridStyle::default();
     match name {
-        "grid-template-columns" => grid.columns = list_of(comps, units)?,
-        "grid-template-rows" => grid.rows = list_of(comps, units)?,
+        "grid-template-columns" => grid.columns = list_of(comps, units, named)?,
+        "grid-template-rows" => grid.rows = list_of(comps, units, named)?,
         "grid-template-areas" if matches!(comps, [c] if is_word(c, "none")) => {}
         "grid-template-areas" if comps.iter().all(is_text) => grid.areas = Some(areas_of(comps)?),
         "grid-auto-columns" => grid.auto_columns = Some(sizes_of(comps, units)?),
@@ -155,20 +153,20 @@ pub(crate) fn parse(name: &str, raw: &str, units: &Units) -> Option<GridStyle> {
         "grid-column" => [grid.column[0], grid.column[1], ..] = lines(2)?,
         "grid-row" => [grid.row[0], grid.row[1], ..] = lines(2)?,
         "grid-area" => [grid.row[0], grid.column[0], grid.row[1], grid.column[1]] = lines(4)?,
-        "grid-template" => return template_of(comps, units),
+        "grid-template" => return template_of(comps, units, named),
         "grid" => {
             let is = |c: &Component, word: &str| is_word(c, word);
             // `dense` does nothing (docs/PLAN-M6.md, 1.3).
             let rest = match comps {
                 [a, b, rest @ ..] if is(a, "auto-flow") && is(b, "dense") || is(a, "dense") && is(b, "auto-flow") => rest,
                 [a, rest @ ..] if is(a, "auto-flow") => rest,
-                _ => return template_of(comps, units),
+                _ => return template_of(comps, units, named),
             };
             let slash = rest.iter().position(is_slash)?;
             if slash > 0 {
                 grid.auto_rows = Some(sizes_of(&rest[..slash], units)?);
             }
-            grid.columns = list_of(&rest[slash + 1..], units)?;
+            grid.columns = list_of(&rest[slash + 1..], units, named)?;
         }
         _ => return None,
     }
@@ -184,7 +182,7 @@ fn is_raw(c: &Component, text: &str) -> bool {
 }
 
 /// `none`, sizes for rows `/` others for columns, or a text for each row of areas, which can have a size after it.
-fn template_of(comps: &[Component], units: &Units) -> Option<GridStyle> {
+fn template_of(comps: &[Component], units: &Units, named: &mut usize) -> Option<GridStyle> {
     let mut grid = GridStyle::default();
     if matches!(comps, [c] if is_word(c, "none")) {
         return Some(grid);
@@ -192,7 +190,7 @@ fn template_of(comps: &[Component], units: &Units) -> Option<GridStyle> {
     let mut sides = comps.splitn(2, is_slash);
     let (rows, columns) = (sides.next()?, sides.next());
     if !rows.iter().any(is_text) {
-        (grid.rows, grid.columns) = (list_of(rows, units)?, list_of(columns?, units)?);
+        (grid.rows, grid.columns) = (list_of(rows, units, named)?, list_of(columns?, units, named)?);
         return Some(grid);
     }
     grid.areas = Some(areas_of(rows)?);
@@ -222,7 +220,7 @@ fn template_of(comps: &[Component], units: &Units) -> Option<GridStyle> {
     list.tracks.push((1, sizes));
     grid.rows = Some(Rc::new(list));
     if let Some(columns) = columns {
-        grid.columns = Some(Rc::new(tracks_of(columns, units, false)?));
+        grid.columns = Some(Rc::new(tracks_of(columns, units, None)?));
     }
     Some(grid)
 }
@@ -269,17 +267,17 @@ fn areas_of(comps: &[Component]) -> Option<Rc<Areas>> {
 }
 
 /// `none`, or sizes with some in a `repeat()`. The outer `None` is for what is not valid.
-fn list_of(comps: &[Component], units: &Units) -> Option<Option<Rc<TrackList>>> {
+fn list_of(comps: &[Component], units: &Units, named: &mut usize) -> Option<Option<Rc<TrackList>>> {
     if matches!(comps, [c] if is_word(c, "none")) {
         return Some(None);
     }
-    Some(Some(Rc::new(tracks_of(comps, units, true)?)))
+    Some(Some(Rc::new(tracks_of(comps, units, Some(named))?)))
 }
 
-/// Sizes, with names before and after each. Without `repeats` they are in one part.
-fn tracks_of(comps: &[Component], units: &Units, repeats: bool) -> Option<TrackList> {
+/// Sizes, with names before and after each. Without `named`, which is for `repeat()`, they are in one part.
+fn tracks_of(comps: &[Component], units: &Units, mut named: Option<&mut usize>) -> Option<TrackList> {
     let mut list = TrackList::default();
-    let (mut count, mut named) = (0, 0);
+    let mut count = 0;
     let mut rest = comps;
     let mut has_names = false;
     while let Some((c, after)) = rest.split_first() {
@@ -289,23 +287,25 @@ fn tracks_of(comps: &[Component], units: &Units, repeats: bool) -> Option<TrackL
             continue;
         }
         (rest, has_names) = (after, false);
-        if repeats && let Component::Function { name, raw_args } = c && name == "repeat" {
+        if let (Some(named), Component::Function { name, raw_args }) = (&mut named, c) && name == "repeat" {
             let args = parse_words(raw_args);
             let [times, Component::Comma, args @ ..] = &args[..] else { return None };
             let times = integer_of(times).filter(|n| *n > 0)?.unsigned_abs().min(MAX_LINE);
-            let mut inner = tracks_of(args, units, false)?;
+            let mut inner = tracks_of(args, units, None)?;
             let (_, sizes) = inner.tracks.pop()?;
             let len = sizes.len() as u32;
-            named += inner.lines.values().map(|lines| lines.len() * times as usize).sum::<usize>();
-            if named > MAX_NAMED {
+            let more = inner.lines.values().map(|lines| lines.len() * times as usize).sum::<usize>();
+            if **named + more > MAX_NAMED {
                 return None;
             }
+            **named += more;
             for (name, lines) in inner.lines {
                 let all = list.lines.entry(name).or_default();
                 for i in 0..times {
-                    all.extend(lines.iter().map(|line| count + i * len + line));
+                    for line in &lines {
+                        add_line(all, count + i * len + line);
+                    }
                 }
-                all.dedup();
             }
             count += times * len;
             list.tracks.push((times, sizes));
@@ -321,6 +321,13 @@ fn tracks_of(comps: &[Component], units: &Units, repeats: bool) -> Option<TrackL
     (count > 0).then_some(list)
 }
 
+/// Adds a line that is not before the others. A name is only once at each.
+fn add_line(lines: &mut Vec<u32>, line: u32) {
+    if lines.last() != Some(&line) {
+        lines.push(line);
+    }
+}
+
 impl TrackList {
     /// Reads the names in the `[]` that `comps` starts with, for `line`, and gives what is after it.
     fn read_names<'a>(&mut self, comps: &'a [Component], line: u32) -> Option<&'a [Component]> {
@@ -330,10 +337,7 @@ impl TrackList {
             return None;
         }
         for name in names {
-            let lines = self.lines.entry(name_of(name)?.to_string()).or_default();
-            if lines.last() != Some(&line) {
-                lines.push(line);
-            }
+            add_line(self.lines.entry(name_of(name)?.to_string()).or_default(), line);
         }
         Some(after)
     }

@@ -790,6 +790,7 @@ fn names_in_track_lists() {
             ("[a] 20px [b c] repeat(2, [x] 1fr 2em [y]) [z]", "5 a[0] b[1] c[1] x[1, 3] y[3, 5] z[5]".to_string()),
             // One line, however often it has the name.
             ("[a a] 1px repeat(2,[a] 1px [a]) [a]", "3 a[0, 1, 2, 3]".to_string()),
+            ("[b] 1px [a] repeat(3, [a b] 1px [b a]) repeat(1, [b] 1px)", "5 a[1, 2, 3, 4] b[0, 1, 2, 3, 4]".to_string()),
             // The case counts, and none of these is a color or a keyword.
             ("[red Red none min-content] 1px", "1 Red[0] min-content[0] none[0] red[0]".to_string()),
             ("[\\31 a --x gr\u{fc}n] 1px", "1 --x[0] 1a[0] gr\u{fc}n[0]".to_string()),
@@ -900,6 +901,11 @@ fn grids_are_shared() {
     let nodes: Vec<_> = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("u")).collect();
     let [a, b] = [nodes[0], nodes[1]].map(|n| grid(t.computed(n)));
     assert!(Rc::ptr_eq(&a.rows.unwrap(), &b.rows.unwrap()));
+    // The same text in `style=` is read once, too, for each property.
+    let css = "grid-template-rows: [a] 1px; grid-template-columns: [a] 1px";
+    let (doc, t) = style(&format!("<p style='{css}'></p><b style='{css}; color: red'></b>"), "");
+    let [a, b] = ["p", "b"].map(|tag| grid(t.computed(find(&doc, tag))));
+    assert!(Rc::ptr_eq(a.rows.as_ref().unwrap(), &b.rows.unwrap()) && !Rc::ptr_eq(&a.rows.unwrap(), &a.columns.unwrap()));
 }
 
 /// A `var()` can make a value empty, which is not valid.
@@ -920,6 +926,21 @@ fn a_page_has_a_limit_for_its_grids() {
     let count = nodes.filter(|n| grid(t.computed(*n)).columns.is_some()).count();
     // 16 MB, and 4000 bytes and 64 for each size of a list.
     assert_eq!(count, 16 * 1024 * 1024 / (3999 - 64 + 992 * 64 - 64));
+}
+
+/// Many `repeat()`s after a long one take no time for each of its lines, and lists that are not valid count as well.
+#[test]
+fn names_in_repeats_take_no_time() {
+    let list = "repeat(9999, [a] 1px) ".repeat(9) + &"repeat(1,[a]1px)".repeat(900);
+    for (end, valid) in [("", true), ("foo", false)] {
+        let items: String = (0..100).map(|i| format!("<p style='font-size: {}px'></p>", 8 + i % 2)).collect();
+        let css = format!("p {{ grid-template-columns: {list}{end} }} b {{ grid-template-columns: {} }}", "1px ".repeat(20));
+        let start = std::time::Instant::now();
+        let (doc, t) = style(&format!("{items}<b></b>"), &css);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        assert_eq!(grid(t.computed(find(&doc, "p"))).columns.is_some(), valid);
+        assert_eq!(grid(t.computed(find(&doc, "b"))).columns, None);
+    }
 }
 
 fn name(name: &str, n: i32) -> GridLine {
