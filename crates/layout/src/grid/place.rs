@@ -27,6 +27,8 @@ pub(super) struct Axis<'a> {
     pub explicit: u32,
     /// How often the tracks of an `auto-fill` or `auto-fit` are there.
     pub repeats: u32,
+    /// How many tracks these are, 0 if they are behind the limit.
+    pub len: u32,
 }
 
 /// The lines with a name.
@@ -42,13 +44,22 @@ struct Named<'a> {
 }
 
 impl<'a> Axis<'a> {
-    /// `room` is the size of the grid along it.
-    pub(super) fn new(axis: usize, style: &'a GridStyle, limit: u32, room: Limits, gap: Length) -> Axis<'a> {
+    /// `room` is the size of the grid along it, and `kept` what `repeats` has to be.
+    pub(super) fn new(
+        axis: usize,
+        style: &'a GridStyle,
+        limit: u32,
+        (room, gap): (Limits, Length),
+        kept: Option<u32>,
+    ) -> Axis<'a> {
         let list = if axis == 0 { style.columns.as_deref() } else { style.rows.as_deref() };
         let areas = style.areas.as_deref();
-        let repeats = list.filter(|list| list.repeat.is_some()).map_or(1, |list| repeats(list, limit, room, gap));
-        let mut axis = Axis { axis, list, areas, explicit: 0, repeats };
-        let tracks = list.map_or(&[][..], |list| &list.tracks[..]).iter();
+        let fits = |list| kept.unwrap_or_else(|| repeats(list, limit, room, gap));
+        let repeats = list.filter(|list| list.repeat.is_some()).map_or(1, fits);
+        let mut axis = Axis { axis, list, areas, explicit: 0, repeats, len: 0 };
+        // None of the parts is empty, so those after as many as the limit are cut.
+        let tracks = list.map_or(&[][..], |list| &list.tracks[..]).iter().take(limit as usize);
+        axis.len = tracks.clone().find(|(times, _)| *times == 0).map_or(0, |(_, sizes)| sizes.len() as u32);
         let counts = tracks.map(|(times, sizes)| axis.often(*times).saturating_mul(sizes.len() as u32));
         let count = counts.fold(0, u32::saturating_add);
         axis.explicit = count.max(areas.map_or(0, |a| a.size[axis.axis])).min(limit);
@@ -67,10 +78,9 @@ impl<'a> Axis<'a> {
             Some(area[self.axis][side])
         };
         let edge = side("-start", 0).or_else(|| side("-end", 1));
-        let repeat = self.list.and_then(|list| {
-            let len = list.tracks.iter().find(|(times, _)| *times == 0)?.1.len();
+        let repeat = self.list.filter(|_| self.len > 0).and_then(|list| {
             let of = list.repeat.as_ref()?;
-            Some((of.line as i32, len as i32, self.repeats as i32, of.joints.contains(name)))
+            Some((of.line as i32, self.len as i32, self.repeats as i32, of.joints.contains(name)))
         });
         let mut named = Named { lines, repeat, edge: None, last: self.explicit as i32 };
         named.edge = edge.filter(|e| named.before(*e as i32) == named.before(*e as i32 + 1));
@@ -86,7 +96,8 @@ fn repeats(list: &TrackList, limit: u32, room: Limits, gap_: Length) -> u32 {
     // As in Chrome, a percentage is not of the maximum, and in the gap of a size only.
     let basis = room.size.unwrap_or(room.min);
     // After too much work, a long list is not looked at for each grid.
-    let is_long = || list.tracks.iter().map(|(_, sizes)| sizes.len()).sum::<usize>() > FEW as usize;
+    let few = FEW as usize;
+    let is_long = || list.tracks.iter().take(few + 1).map(|(_, sizes)| sizes.len()).sum::<usize>() > few;
     if size <= 0.0 || limit == FEW && is_long() {
         return 1;
     }
@@ -366,12 +377,12 @@ mod tests {
             ([Number(5000), Span(5000)], (Some(99), 100)),
             ([Number(-5000), Auto], (Some(-96), 1)),
         ] {
-            let axis = Axis { axis: 0, list: None, areas: None, explicit: 3, repeats: 1 };
+            let axis = Axis { axis: 0, list: None, areas: None, explicit: 3, repeats: 1, len: 0 };
             assert_eq!(want(&lines, axis, 100), want_, "{lines:?}");
         }
         // Nor are those that a name gives.
         let list = TrackList { lines: [("a".to_string(), vec![0, 200])].into(), ..TrackList::default() };
-        let axis = Axis { axis: 0, list: Some(&list), areas: None, explicit: 100, repeats: 1 };
+        let axis = Axis { axis: 0, list: Some(&list), areas: None, explicit: 100, repeats: 1, len: 0 };
         for (lines, want_) in [
             ([GridLine::Name("a".into(), 2), Auto], (Some(100), 1)),
             ([GridLine::Name("b".into(), 5000), Auto], (Some(100), 1)),
@@ -543,8 +554,8 @@ mod tests {
         assert_eq!(got.at, [[1, 1], [2, 4], [3, 1], [5, 1], [1, 5], [0, 7], [0, 8]]);
         assert_eq!(got.count, [7, 10]);
         // The spans, too, are few in all by now.
-        let mut items = vec![of([None; 2], [1, 60]); 2];
-        assert_eq!(place(&mut items, [1, 0], &mut work).count, [1, 61]);
+        let mut items = vec![of([None; 2], [1, 12]); 2];
+        assert_eq!(place(&mut items, [1, 0], &mut work).count, [1, 13]);
 
         work = 0;
         place(&mut vec![of([None; 2], [1; 2]); 10_000], [3, 0], &mut work);

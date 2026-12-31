@@ -667,13 +667,29 @@ fn many_tracks_end() {
     let css = format!("body,p{{margin:0}}div{{display:grid;grid-auto-flow:column;grid-template-rows:{}}}p{{grid-area:1/1/-1}}i{{grid-column:9000}}", "0 ".repeat(8000));
     let last = "<div style='width:100px;grid-template-columns:repeat(9000,1px)'><i></i>";
     let tree = lay_out(&(format!("<div>{}</div>", "<p></p>".repeat(100)).repeat(100) + last), &css);
-    assert_eq!(tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).fold(0.0, f32::max), 99.0);
+    assert_eq!(tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).fold(0.0, f32::max), 19.0);
     // The list is gone through for each grid, until that is too much.
     let css = format!("body,p{{margin:0}}p{{display:grid;width:4100px;grid-template-columns:{} repeat(auto-fill,1px)}}i{{grid-column:-1}}", "1px ".repeat(4000));
-    let few = "<p style='width:50px;grid-template-columns:repeat(auto-fill,1px)'><i></i>";
+    let few = "<p style='width:15px;grid-template-columns:repeat(auto-fill,1px)'><i></i>";
     let tree = lay_out(&("<p><i></i></p>".repeat(6000) + few), &css);
     let ends: Vec<_> = tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).filter(|x| *x > 0.0).collect();
-    assert_eq!((ends[0], ends[5999], ends[6000]), (4100.0, 100.0, 50.0));
+    assert_eq!((ends[0], ends[5999], ends[6000]), (4100.0, 20.0, 15.0));
+}
+
+/// Each grid has a template of many parts, alike or not. After too much work, which those of `<b>` are, it is cut.
+#[test]
+fn many_parts_end() {
+    let html = "<p><i></i></p>".to_string() + &"<b></b>".repeat(1100) + &"<p>".repeat(30_000);
+    for part in ["repeat(1,0)", "repeat(2,0) repeat(2,1px) "] {
+        let tracks = part.repeat(16_000 / part.len()) + "repeat(auto-fill,[a] 1px)";
+        let css = format!(
+            "body,p{{margin:0}}b,p{{display:grid;grid-template-rows:{tracks};grid-template-columns:{tracks};width:3000px;height:1px}}\
+             b{{grid-template:repeat(9999,1px)/repeat(9999,1px)}}i{{grid-column:-1}}"
+        );
+        let tree = lay_out(&html, &css);
+        let last = tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).fold(0.0, f32::max);
+        assert_eq!((last, tree.page_height()), (3000.0, 31_101.0), "{part}");
+    }
 }
 
 #[test]

@@ -1189,6 +1189,28 @@ mod tests {
         assert_placed_once(&layout(&doc, &t, 300.0, &DefaultMeasurer));
     }
 
+    /// Only when it is placed is it known how high such a grid is. Then it has other rows, and so other columns.
+    #[test]
+    fn nested_grids_that_get_other_rows_are_measured_a_few_times() {
+        let css = "body{margin:0} div,main{display:grid;grid-auto-flow:column;grid-auto-columns:1px;
+            grid-template:repeat(auto-fill,1px)/1fr} main{width:900px;height:3px}
+            div,p{grid-area:1/1/-1} p{margin:0} b{height:0}";
+        // How often the text was measured, and how wide it is.
+        let of = |depth: usize, text: &str| {
+            let html = format!("<main><b></b><b></b>{}<p>{text}", "<div><b></b><b></b>".repeat(depth));
+            let (doc, t) = build(&html, css);
+            let tree = layout(&doc, &t, 1000.0, &DefaultMeasurer);
+            let p = tree.preorder().into_iter().find(|b| doc.tag_name(tree.get(*b).style.node()) == Some("p")).unwrap();
+            (tree.memo[p.index()].visits.1, tree.get(p).dimensions.content.width)
+        };
+        // If it is not too much work, each has its two boxes in one column.
+        assert_eq!(of(2, "x"), (3, 897.0));
+        let (measured, _) = of(400, "x");
+        assert!(measured < 10, "{measured}");
+        let (measured, _) = of(400, &"a ".repeat(100_000));
+        assert!(measured < 5, "{measured}");
+    }
+
     #[test]
     fn widths_of_nested_tables_are_found_a_few_times() {
         // A table that is too narrow for its columns asks for them from flex and shrink-to-fit
