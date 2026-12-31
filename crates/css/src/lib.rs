@@ -45,6 +45,11 @@ pub fn parse_components(css: &str) -> Vec<Component> {
     parser::parse_components(css)
 }
 
+/// The same, but a word is a [`Component::Keyword`] also if it is the name of a color.
+pub fn parse_words(css: &str) -> Vec<Component> {
+    parser::parse_words(css)
+}
+
 /// How many px a unit is that is the same everywhere. `unit` is lowercase.
 pub fn absolute_unit(unit: &str) -> Option<f32> {
     Some(match unit {

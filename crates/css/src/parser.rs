@@ -37,7 +37,12 @@ pub(crate) fn parse_declarations(css: &str) -> Vec<Declaration> {
 
 pub(crate) fn parse_components(css: &str) -> Vec<Component> {
     let parser = Parser::new(css, false);
-    parser.classify_components(&parser.toks[..parser.toks.len() - 1])
+    parser.classify_components(&parser.toks[..parser.toks.len() - 1], true)
+}
+
+pub(crate) fn parse_words(css: &str) -> Vec<Component> {
+    let parser = Parser::new(css, false);
+    parser.classify_components(&parser.toks[..parser.toks.len() - 1], false)
 }
 
 pub(crate) fn tokenize(css: &str) -> Vec<Spanned> {
@@ -323,7 +328,7 @@ impl<'a> Parser<'a> {
         if custom || toks.iter().any(|t| is_var(&t.tok)) {
             raw.push_str(&missing_closers(toks)?);
         }
-        Some((Value { raw, components: self.classify_components(toks) }, important))
+        Some((Value { raw, components: self.classify_components(toks, true) }, important))
     }
 
     fn text(&self, t: &Spanned) -> &'a str {
@@ -351,7 +356,8 @@ impl<'a> Parser<'a> {
         out
     }
 
-    fn classify_components(&self, toks: &[Spanned]) -> Vec<Component> {
+    /// `colors`: whether a word can be the name of one.
+    fn classify_components(&self, toks: &[Spanned], colors: bool) -> Vec<Component> {
         let mut out = Vec::new();
         let mut i = 0;
         while let Some(t) = toks.get(i) {
@@ -373,7 +379,7 @@ impl<'a> Parser<'a> {
                     Some(rgba) => Component::Color(rgba),
                     None => Component::Raw(self.text(t).to_string()),
                 },
-                Token::Ident(name) => match color::named(&name.to_ascii_lowercase()) {
+                Token::Ident(name) => match color::named(&name.to_ascii_lowercase()).filter(|_| colors) {
                     Some(rgba) => Component::Color(rgba),
                     None => Component::Keyword(name.clone()),
                 },

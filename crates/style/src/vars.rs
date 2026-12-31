@@ -6,7 +6,9 @@ use std::rc::Rc;
 use starfish_css::tokenizer::{Token, Tokenizer};
 use starfish_css::{Component, Declaration, Value, parse_components};
 
+use crate::grid::{self, GridStyle};
 use crate::properties::{FontFamilies, is_word};
+use crate::values::Units;
 
 /// The `--name` values of an element: its own, and those it inherits along `around`.
 #[derive(Debug, PartialEq)]
@@ -32,7 +34,7 @@ impl CustomProps {
 /// The most bytes that a value has with all that is put in for a `var()` in it.
 pub(crate) const MAX_VALUE: usize = 64 * 1024;
 
-/// The most bytes that all `var()`s of a page make, with those of the components read from them.
+/// The most bytes that all `var()`s of a page make, with those of the components read from them, and those of grids.
 // shortcut: the properties after that are `unset`; raise it if a page needs more.
 const MAX_SPENT: usize = 16 * 1024 * 1024;
 
@@ -203,7 +205,7 @@ impl<'a> Reader<'a> {
 }
 
 /// A char of a name or number.
-fn is_name(c: char) -> bool {
+pub(crate) fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
 }
 
@@ -217,6 +219,8 @@ pub(crate) struct VarCache {
     places: usize,
     /// The families of the declarations in `read`.
     pub families: FontFamilies,
+    /// What the last units make of each declaration of a grid.
+    grids: BTreeMap<usize, (Units, Option<Rc<GridStyle>>)>,
     spent: usize,
     /// How many values all lists have.
     kept: usize,
@@ -248,14 +252,36 @@ impl VarCache {
         if let Some(place) = place {
             self.read.insert(place, (props.cloned(), read.clone()));
             self.families.remove(&place);
+            self.grids.remove(&place);
         }
         read
+    }
+
+    /// What the declaration `name: raw` of a grid sets, which all elements of a rule share while their units are the
+    /// same. `None` if it is not valid. What is read again counts for the page, as the results of `var()` do.
+    pub(crate) fn grid(&mut self, place: Option<usize>, name: &str, raw: &str, units: &Units) -> Option<Rc<GridStyle>> {
+        if let Some((last, grid)) = place.and_then(|p| self.grids.get(&p))
+            && last == units
+        {
+            return grid.clone();
+        }
+        let within = raw.len() <= grid::MAX_VALUE && spend(raw.len(), &mut self.spent).is_some();
+        let grid = within.then(|| grid::parse(name, raw, units)).flatten();
+        let grid = grid.filter(|g| self.spend_components(g.components()).is_some()).map(Rc::new);
+        if let Some(place) = place {
+            self.grids.insert(place, (*units, grid.clone()));
+        }
+        grid
+    }
+
+    fn spend_components(&mut self, count: usize) -> Option<()> {
+        spend(count.saturating_sub(FREE_COMPONENTS) * COMPONENT, &mut self.spent)
     }
 
     fn substituted(&mut self, decl: &Declaration, props: Option<&Rc<CustomProps>>) -> Option<Declaration> {
         let raw = substitute(&decl.value.raw, props.map(|p| &**p), &mut self.spent)?;
         let components = parse_components(&raw);
-        spend(components.len().saturating_sub(FREE_COMPONENTS) * COMPONENT, &mut self.spent)?;
+        self.spend_components(components.len())?;
         Some(Declaration { name: decl.name.clone(), value: Value { raw, components }, important: decl.important })
     }
 

@@ -2,6 +2,7 @@
 //! The properties of M2: position, float, flex, box limits, decorations, list markers and opacity.
 
 use std::fmt::Debug;
+use std::rc::Rc;
 
 use starfish_css::parse_stylesheet;
 use starfish_dom::{Document, NodeId};
@@ -730,7 +731,10 @@ fn track_lists() {
     let percent = |v: f32| Breadth::Length(Length::Percent(v));
     let minmax = |min: Breadth, max: Breadth| TrackSize { min, max };
     for property in ["grid-template-columns", "grid-template-rows"] {
-        let read = |s: &ComputedStyle| if property == "grid-template-rows" { grid(s).rows } else { grid(s).columns };
+        let read = |s: &ComputedStyle| {
+            let list = if property == "grid-template-rows" { grid(s).rows } else { grid(s).columns };
+            list.map_or(vec![], |list| list.tracks.clone())
+        };
         check(property, "7px", read, &[
             ("none", vec![]),
             ("100px 50% 0", vec![(1, vec![both(px(100.0)), both(percent(50.0)), both(px(0.0))])]),
@@ -752,63 +756,236 @@ fn track_lists() {
             "repeat(0, 1px)", "repeat(-1, 1px)", "repeat(1.5, 1px)", "repeat(2)", "repeat(2,)", "repeat(2 1px)", "repeat(2, none)",
             "repeat(2, repeat(2, 1px))", "repeat(auto, 1px)",
             // Not supported yet.
-            "[a] 1px", "repeat(auto-fill, 1px)", "repeat(auto-fit, 1px)", "fit-content(1px)", "subgrid",
+            "repeat(auto-fill, 1px)", "repeat(auto-fit, 1px)", "fit-content(1px)", "subgrid",
         ]);
         // Not in Chrome: a list that is too long.
-        check(property, "7px", read, &[], &[&"1px ".repeat(129), &format!("repeat(2, {}1px)", "0".repeat(1024))]);
+        check(property, "7px", read, &[], &[&"1px ".repeat(4097), "repeat(10000, [a b c d e f g h i j k] 1px)"]);
     }
     for property in ["grid-auto-columns", "grid-auto-rows"] {
-        let read = |s: &ComputedStyle| if property == "grid-auto-rows" { grid(s).auto_rows } else { grid(s).auto_columns };
+        let read = |s: &ComputedStyle| {
+            let sizes = if property == "grid-auto-rows" { grid(s).auto_rows } else { grid(s).auto_columns };
+            sizes.map_or(vec![], |sizes| sizes.to_vec())
+        };
         check(property, "7px", read, &[
             ("auto", vec![both(Auto)]),
             ("1fr minmax(10%, auto) 3px", vec![fr(1.0), minmax(percent(10.0), Auto), both(px(3.0))]),
-        ], &["none", "", "repeat(2, 1px)", "1px, 2px", "-3px"]);
+        ], &["none", "", "repeat(2, 1px)", "1px, 2px", "-3px", "[a] 1px"]);
     }
 }
 
-/// `grid_column_*`, `grid_row_single_and_negative` and `grid_area_four_line_form` of starfish-rs.
+/// The names of lines, `track_lists` of starfish-rs among them.
+#[test]
+fn names_in_track_lists() {
+    for property in ["grid-template-columns", "grid-template-rows"] {
+        let read = |s: &ComputedStyle| {
+            let list = if property == "grid-template-rows" { grid(s).rows } else { grid(s).columns };
+            let list = list.unwrap_or_default();
+            let count: usize = list.tracks.iter().map(|(times, sizes)| *times as usize * sizes.len()).sum();
+            let names: Vec<_> = list.lines.iter().map(|(name, lines)| format!("{name}{lines:?}")).collect();
+            format!("{count} {}", names.join(" "))
+        };
+        check(property, "[q] 7px 7px 7px 7px", read, &[
+            ("[] 1px", "1 ".to_string()),
+            ("[a b] 1px [c]", "1 a[0] b[0] c[1]".to_string()),
+            ("[a] 20px [b c] repeat(2, [x] 1fr 2em [y]) [z]", "5 a[0] b[1] c[1] x[1, 3] y[3, 5] z[5]".to_string()),
+            // One line, however often it has the name.
+            ("[a a] 1px repeat(2,[a] 1px [a]) [a]", "3 a[0, 1, 2, 3]".to_string()),
+            // The case counts, and none of these is a color or a keyword.
+            ("[red Red none min-content] 1px", "1 Red[0] min-content[0] none[0] red[0]".to_string()),
+            ("[\\31 a --x gr\u{fc}n] 1px", "1 --x[0] 1a[0] gr\u{fc}n[0]".to_string()),
+        ], &[
+            "[a]", "[a] [b] 1px", "1px [a] [b]", "repeat(2, [a])", "repeat(2, [a] [b] 1px)", "[a, b] 1px", "[1a] 1px", "[\"a\"] 1px",
+            "[auto] 1px", "[SPAN] 1px", "[default] 1px", "[Initial] 1px", "[revert-layer] 1px", "[a 1px", "a] 1px", "[a] none",
+            "[[a]] 1px", "[-] 1px", "[a(b)] 1px", "[#fff] 1px", "[a/b] 1px",
+        ]);
+    }
+}
+
+/// `grid_template_areas_basic` and `grid_template_areas_dot_and_none` of starfish-rs.
+#[test]
+fn grid_template_areas() {
+    let read = |s: &ComputedStyle| {
+        let areas = grid(s).areas.map(|a| (*a).clone()).unwrap_or_default();
+        let names = areas.lines.iter().map(|(name, [c, r])| format!(" {name}:{}-{},{}-{}", c[0], c[1], r[0], r[1]));
+        format!("{}x{}", areas.size[0], areas.size[1]) + &names.collect::<String>()
+    };
+    check("grid-template-areas", "\"q\"", read, &[
+        ("none", "0x0".to_string()),
+        ("\"a a\" \"b c\"", "2x2 a:0-2,0-1 b:0-1,1-2 c:1-2,1-2".to_string()),
+        ("\"h h\" \". ..\" \"f f\"", "2x3 f:0-2,2-3 h:0-2,0-1".to_string()),
+        ("\". b b\" \"a b b\"", "3x2 a:0-1,1-2 b:1-3,0-2".to_string()),
+        ("\"a..b\"", "3x1 a:0-1,0-1 b:2-3,0-1".to_string()),
+        ("\"\ta  A \"", "2x1 A:1-2,0-1 a:0-1,0-1".to_string()),
+        ("\"1a - auto gr\u{fc}n x\u{a0}y\"", "5x1 -:1-2,0-1 1a:0-1,0-1 auto:2-3,0-1 gr\u{fc}n:3-4,0-1 x\u{a0}y:4-5,0-1".to_string()),
+    ], &[
+        "", "\"a b\" \"b a\"", "\"a . a\"", "\"a a\" \"a .\"", "\"a .\" \". a\"", "\". a\" \"a .\"", "\"a\" \"b\" \"a\"", "\"a\" \"a b\"", "\"a b\" \"a\"",
+        "\"\"", "\" \"", "\"a\" \"\"", "\"a,b\"", "\"a/b\"", "a", "\"a\", \"b\"", "none \"a\"", "\"a\" none", "\"a\" 1px",
+        // Not in Chrome: a value that is too long.
+        &format!("\"{}\"", "a ".repeat(8192)),
+    ]);
+}
+
+/// `grid_template_shorthand` and `shorthands` of starfish-rs: each is what Chrome makes of it, as rows, columns, areas
+/// and `grid-auto-rows`, where "-" is none for `grid` alone. All are empty for what is not valid.
+#[test]
+fn grid_template_and_grid() {
+    let all = "grid-auto-rows: 1em; grid-auto-columns: 2em; grid-template-rows: 3em; grid-template-columns: 4em; grid-template-areas: \"q\"; ";
+    let read = |css: String| grid(&p_style(&css));
+    let same: [(&str, [&str; 4]); 21] = [
+        ("none", ["none", "none", "none", ""]),
+        ("none/10px", ["none", "10px", "none", ""]),
+        ("10px/none", ["10px", "none", "none", ""]),
+        ("[a] 10px / 20px [b]", ["[a] 10px", "20px [b]", "none", ""]),
+        ("repeat(2,1px)/repeat(2,1fr)", ["repeat(2,1px)", "repeat(2,1fr)", "none", ""]),
+        ("\"a\"", ["auto", "none", "\"a\"", ""]),
+        ("\"a a\" 40px \"b c\" / 1fr 1fr", ["40px auto", "1fr 1fr", "\"a a\" \"b c\"", ""]),
+        ("\"a\" minmax(1px,1fr) / auto [q]", ["minmax(1px,1fr)", "auto [q]", "\"a\"", ""]),
+        ("[x] \"a\" 1px [y] [z] \"b\" [w] / [v] 3px", ["[x] 1px [y z] auto [w]", "[v] 3px", "\"a\" \"b\"", ""]),
+        ("\"a\" [y] [z] \"b\" [] 2px", ["", "", "", ""]),
+        ("\"a\" [y] \"b\" 2px", ["auto [y] 2px", "none", "\"a\" \"b\"", ""]),
+        // Only of `grid`.
+        ("auto-flow/10px", ["none", "10px", "none", "-"]),
+        ("auto-flow 5px 6px/[a] 1px [b]", ["none", "[a] 1px [b]", "none", "5px 6px"]),
+        ("Auto-Flow Dense/1px", ["none", "1px", "none", "-"]),
+        ("dense auto-flow 5px/none", ["none", "none", "none", "5px"]),
+        ("auto-flow auto/repeat(2,1px)", ["none", "repeat(2,1px)", "none", "auto"]),
+        ("auto-flow/1px/2px", ["", "", "", ""]),
+        ("10px 20px / 30px", ["10px 20px", "30px", "none", ""]),
+        ("\"a\" / 1px", ["auto", "1px", "\"a\"", ""]),
+        ("none/none", ["none", "none", "none", ""]),
+        ("\"a\" 1fr / 1fr", ["1fr", "1fr", "\"a\"", ""]),
+    ];
+    for (value, [rows, columns, areas, auto_rows]) in same {
+        let template = format!("grid-template-rows: {rows}; grid-template-columns: {columns}; grid-template-areas: {areas}");
+        let got = read(format!("{all} grid: {value}"));
+        if rows.is_empty() {
+            assert_eq!(got, read(all.to_string()), "grid: {value}");
+            continue;
+        }
+        let auto = if auto_rows.is_empty() || auto_rows == "-" { String::new() } else { format!("; grid-auto-rows: {auto_rows}") };
+        let want = read(format!("{template}{auto}"));
+        assert_eq!(got, want, "grid: {value}");
+        if auto_rows.is_empty() {
+            // This leaves the automatic tracks.
+            assert_eq!(read(format!("{all} grid-template: {value}")), read(format!("{all} {template}")), "grid-template: {value}");
+        }
+    }
+    let not_valid = [
+        "", "10px", "none none", "10px/20px/30px", "/10px", "10px/", "none \"a\"", "1px \"a\"", "[x] [y] \"a\"", "\"a\" [x] [y]", "\"a\" [x] 1px",
+        "\"a\" [x] [y] [z] \"b\"", "\"a\" 1px 2px", "\"a\" 1px b ]", "\"a\" / none", "\"a\"/", "\"a\" / repeat(2,1px)", "\"a\" repeat(2,1px)", "\"a b\" \"c\"", "\"a b\" \"b a\"",
+        "\"a\" none", "\"a\" / 1px / 2px", "\"\"", "1px / \"a\"", "auto-flow", "auto-flow/", "/auto-flow", "auto-flow 5px dense/10px", "5px auto-flow/10px",
+        "dense/10px", "auto-flow none/10px", "auto-flow/auto-flow", "auto-flow auto-flow/10px", "auto-flow [a] 1px/2px", "auto-flow repeat(2,1px)/2px",
+        "auto-flow/\"a\"", "\"a\"/auto-flow", "auto-flow row/10px",
+        // Not supported yet.
+        "10px/auto-flow", "10px/auto-flow 5px",
+    ];
+    for value in not_valid {
+        for name in ["grid", "grid-template"] {
+            assert_eq!(read(format!("{all} {name}: {value}")), read(all.to_string()), "{name}: {value}");
+        }
+    }
+    assert_eq!(read(format!("{all} grid-template: auto-flow/10px")), read(all.to_string()));
+}
+
+/// What a rule sets is one for all its elements, but not what has another size in each.
+#[test]
+fn grids_are_shared() {
+    let css = "html { font-size: 20px } * { grid: [a] 1rem / 1em } u { font-size: 10px; grid-area: x }";
+    let (doc, t) = style("<p></p><u></u><u style='color: red'></u><b style='--n: 3px'></b><i style='--n: 4px'></i>", &format!("{css} b, i {{ grid: var(--n) / 1px }}"));
+    let of = |tag: &str| grid(t.computed(find(&doc, tag)));
+    let size = |list: Option<Rc<TrackList>>| list.unwrap().tracks[0].1[0];
+    assert_eq!((size(of("html").rows), size(of("p").rows)), (both(px(16.0)), both(px(20.0))));
+    assert_eq!((size(of("p").columns), size(of("u").columns)), (both(px(20.0)), both(px(10.0))));
+    assert_eq!((size(of("b").rows), size(of("i").rows)), (both(px(3.0)), both(px(4.0))));
+    let nodes: Vec<_> = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("u")).collect();
+    let [a, b] = [nodes[0], nodes[1]].map(|n| grid(t.computed(n)));
+    assert!(Rc::ptr_eq(&a.rows.unwrap(), &b.rows.unwrap()));
+}
+
+/// A `var()` can make a value empty, which is not valid.
+#[test]
+fn grids_are_not_empty() {
+    for property in ["grid-auto-rows", "grid-auto-columns", "grid-template-areas", "grid-template-rows", "grid", "grid-area"] {
+        assert_eq!(grid(&p_style(&format!("--e: ; {property}: var(--e)"))), GridStyle::default(), "{property}");
+    }
+}
+
+/// What is read again for each element is only so much for a page.
+#[test]
+fn a_page_has_a_limit_for_its_grids() {
+    let list = "1em ".repeat(1000);
+    let items: String = (0..600).map(|i| format!("<p style='font-size:{}px'></p>", i + 1)).collect();
+    let (doc, t) = style(&items, &format!("p {{ grid-template-columns: {list} }}"));
+    let nodes = (0..doc.len()).map(NodeId::from_index).filter(|n| doc.tag_name(*n) == Some("p"));
+    let count = nodes.filter(|n| grid(t.computed(*n)).columns.is_some()).count();
+    // 16 MB, and 4000 bytes and 64 for each size of a list.
+    assert_eq!(count, 16 * 1024 * 1024 / (3999 - 64 + 992 * 64 - 64));
+}
+
+fn name(name: &str, n: i32) -> GridLine {
+    GridLine::Name(name.into(), n)
+}
+
+/// `grid_column_*`, `grid_row_single_and_negative`, `grid_area_four_line_form` and `grid_area_name_form` of starfish-rs.
 #[test]
 fn grid_lines() {
     use GridLine::{Auto, Number, Span};
     let most = MAX_LINE as i32;
-    let not_one = ["0", "1.5", "span 0", "span -1", "span 1.5", "span", "1px", "1 2", "span 1 2", "span span", "", "1, 2", "/"];
+    let span_name = |name: &str, n: u32| GridLine::SpanName(name.into(), n);
+    let not_one = ["0", "1.5", "span 0", "span -1", "span 1.5", "span", "1px", "1 2", "span 1 2", "span span", "", "1, 2", "/",
+        "2 span a", "a b", "auto a", "auto 2", "span auto", "0 a", "a 0", "a 1.5", "span -1 a", "span a 0", "default", "initial 2", "\"a\"", "a, b", "a 1 1"];
     let one = [("auto", Auto), ("3", Number(3)), ("-2", Number(-2)), ("SPAN 2", Span(2)), ("3 span", Span(3)), ("calc(1 + 1)", Number(2)),
-        ("99999999999", Number(most)), ("-99999999999", Number(-most)), ("span 99999999999", Span(MAX_LINE))];
+        ("99999999999", Number(most)), ("-99999999999", Number(-most)), ("span 99999999999", Span(MAX_LINE)),
+        ("a 2", name("a", 2)), ("-2 A", name("A", -2)), ("red 99999999999", name("red", most)), ("calc(1 + 1) a", name("a", 2)),
+        ("span a", span_name("a", 1)), ("a span", span_name("a", 1)), ("span 2 a", span_name("a", 2)), ("span a 2", span_name("a", 2)),
+        ("a 2 span", span_name("a", 2))];
     let sides: [(&str, fn(&ComputedStyle) -> GridLine); 4] = [
-        ("grid-column-start", |s| grid(s).column[0]),
-        ("grid-column-end", |s| grid(s).column[1]),
-        ("grid-row-start", |s| grid(s).row[0]),
-        ("grid-row-end", |s| grid(s).row[1]),
+        ("grid-column-start", |s| grid(s).column[0].clone()),
+        ("grid-column-end", |s| grid(s).column[1].clone()),
+        ("grid-row-start", |s| grid(s).row[0].clone()),
+        ("grid-row-end", |s| grid(s).row[1].clone()),
     ];
     for (property, read) in sides {
         check(property, "7", read, &one, &not_one);
-        check(property, "7", read, &[], &["1 / 2"]);
+        check(property, "7", read, &[("a", name("a", 0))], &["1 / 2"]);
     }
     let pairs: [(&str, fn(&ComputedStyle) -> [GridLine; 2]); 2] = [("grid-column", |s| grid(s).column), ("grid-row", |s| grid(s).row)];
     for (property, read) in pairs {
-        check(property, "7 / 8", read, &one.map(|(value, line)| (value, [line, Auto])), &not_one);
-        check(property, "7 / 8", read, &[("1/3", [Number(1), Number(3)]), ("2 / span 2", [Number(2), Span(2)]), ("auto / -1", [Auto, Number(-1)])], &[
+        check(property, "7 / 8", read, &one.clone().map(|(value, line)| (value, [line, Auto])), &not_one);
+        check(property, "7 / 8", read, &[("1/3", [Number(1), Number(3)]), ("2 / span 2", [Number(2), Span(2)]), ("auto / -1", [Auto, Number(-1)]),
+            // An end that is left out has the name.
+            ("none", [name("none", 0), name("none", 0)]), ("a/b 2", [name("a", 0), name("b", 2)]), ("auto/a", [Auto, name("a", 0)]),
+            ("a / span b", [name("a", 0), span_name("b", 1)]),
+        ], &[
+            "a/", "/a", "a/b/c", "a/inherit",
             "1 /", "/ 1", "1 / 2 / 3", "1 / 0", "0 / 1",
         ]);
     }
     let read = |s: &ComputedStyle| (grid(s).row, grid(s).column);
     check("grid-area", "7 / 7 / 7 / 7", read, &[
         ("1 / 2 / 3 / 4", ([Number(1), Number(3)], [Number(2), Number(4)])),
-        ("2", ([Number(2), Auto], [Auto; 2])),
+        ("2", ([Number(2), Auto], [Auto, Auto])),
         ("1 / span 2", ([Number(1), Auto], [Span(2), Auto])),
         ("1 / 2 / 3", ([Number(1), Number(3)], [Number(2), Auto])),
+        ("a", (["a"; 2].map(|n| name(n, 0)), ["a"; 2].map(|n| name(n, 0)))),
+        ("a/b", (["a"; 2].map(|n| name(n, 0)), ["b"; 2].map(|n| name(n, 0)))),
+        ("a/b/c", (["a", "c"].map(|n| name(n, 0)), ["b"; 2].map(|n| name(n, 0)))),
+        ("a/2/b", (["a", "b"].map(|n| name(n, 0)), [Number(2), Auto])),
+        ("2/a", ([Number(2), Auto], ["a"; 2].map(|n| name(n, 0)))),
+        ("a 1", ([name("a", 1), Auto], [Auto, Auto])),
+        ("span a", ([span_name("a", 1), Auto], [Auto, Auto])),
     ], &["1 / 2 / 3 / 4 / 5", "1 / 0", "1 //2", "1 2"]);
 }
 
 /// `grid_props_not_inherited` of starfish-rs, and the words that go for every property.
 #[test]
 fn grid_is_not_inherited_but_on_demand() {
-    const NAMES: [&str; 11] = [
+    const NAMES: [&str; 14] = [
         "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "grid-column-start", "grid-column-end",
-        "grid-row-start", "grid-row-end", "grid-column", "grid-row", "grid-area",
+        "grid-row-start", "grid-row-end", "grid-template-areas", "grid-column", "grid-row", "grid-area", "grid-template", "grid",
     ];
     let around = "div { display: grid; grid-template-columns: 1px; grid-template-rows: 2px; grid-auto-columns: 3px; \
-        grid-auto-rows: 4px; grid-area: 5 / 6 / 7 / 8 }";
+        grid-auto-rows: 4px; grid-template-areas: \"a\"; grid-area: 5 / b / 7 / 8 }";
     let (doc, t) = style("<div><p>x</p></div>", around);
     let div = t.computed(find(&doc, "div")).grid.clone();
     assert_eq!(t.computed(find(&doc, "p")).grid, None);
@@ -823,12 +1000,25 @@ fn grid_is_not_inherited_but_on_demand() {
         assert_eq!(p(&format!("{}; {}", all("inherit"), all(word))), GridStyle::default(), "{word}");
     }
     // Each of them only sets its own.
-    for name in &NAMES[..8] {
+    for name in &NAMES[..9] {
         let one = p(&format!("{name}: inherit"));
-        let set = [one.columns.len(), one.rows.len(), one.auto_columns.len(), one.auto_rows.len()].iter().sum::<usize>()
+        let set = [one.columns.is_some(), one.rows.is_some(), one.auto_columns.is_some(), one.auto_rows.is_some(), one.areas.is_some()]
+            .map(usize::from).iter().sum::<usize>()
             + one.column.iter().chain(&one.row).filter(|l| **l != GridLine::Auto).count();
         assert_eq!(set, 1, "{name}");
     }
+    // The shorthands set all of theirs, by a word, with `!important` and by a `var()`.
+    let ours = "grid: \"q\" 9px / 9px; grid-auto-rows: 9px; grid-auto-columns: 9px; ";
+    let template = GridStyle { auto_rows: div.as_ref().unwrap().auto_rows.clone(), auto_columns: div.as_ref().unwrap().auto_columns.clone(), ..GridStyle::default() };
+    let inherited = GridStyle { column: Default::default(), row: Default::default(), ..div.as_deref().cloned().unwrap() };
+    assert_eq!(p(&format!("{ours} grid: inherit")), inherited);
+    assert_eq!(p(&format!("{ours} grid: inherit; grid-template: unset")), template);
+    assert_eq!(p(&format!("{ours} grid: initial")), GridStyle::default());
+    assert_eq!(p("grid: \"a\" 2px / 1px !important; grid: none"), p("grid: \"a\" 2px / 1px"));
+    assert_eq!(p("--x: \"a\" 2px; --y: 1px; grid: var(--x) / var(--y)"), p("grid: \"a\" 2px / 1px"));
+    assert_eq!(p("--x: a; grid-area: var(--x)"), p("grid-area: a"));
+    assert_eq!(p(&format!("{ours} grid: var(--none)")), GridStyle::default());
+    assert_eq!(p(&format!("{ours} --x: 1px; grid: var(--x)")), GridStyle::default());
 }
 
 #[test]

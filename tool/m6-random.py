@@ -5,7 +5,7 @@
 
 STARFISH is our program and CHROME that of Chrome. Prints each page that differs, and exits with 1 if one does.
 What docs/PLAN-M6.md 1.4 and the later packages say is not made: a line before the first one of an axis that has no
-template, names, `auto-fill`, `fit-content()`, alignment.
+template, `auto-fill`, `fit-content()`, alignment.
 """
 import html, json, os, random, re, struct, subprocess, sys, tempfile
 
@@ -82,12 +82,35 @@ class Maker:
         n, out = self.r.randint(1, 5), []
         while n > 0:
             k = self.r.randint(1, n)
-            run = " ".join(self.track() for _ in range(self.r.randint(1, 2)))
-            out.append(f"repeat({k},{run})" if self.r.random() < .3 else self.track())
-            n -= k if out[-1][0] == "r" else 1
-        return " ".join(out)
+            run = " ".join(self.names() + self.track() for _ in range(self.r.randint(1, 2))) + self.names()
+            repeats = self.r.random() < .3
+            out.append(self.names() + (f"repeat({k},{run})" if repeats else self.track()))
+            n -= k if repeats else 1
+        return " ".join(out) + self.names()
+
+    def names(self):
+        return self.some(.2, lambda: f" [{self.r.choice(['a', 'b', 'a b', 'a-start', 'b-end', 'c-end'])}] ")
+
+    def areas(self):
+        columns, rows = self.r.randint(1, 5), self.r.randint(1, 4)
+        cells = [["."] * columns for _ in range(rows)]
+        for name in "abc":
+            x, y = self.r.randrange(columns), self.r.randrange(rows)
+            right = self.r.randrange(x, columns)
+            area = [(i, j) for j in range(y, self.r.randint(y, rows - 1) + 1) for i in range(x, right + 1)]
+            if all(cells[j][i] == "." for i, j in area):
+                for i, j in area:
+                    cells[j][i] = name
+        return "grid-template-areas:" + " ".join(f'"{" ".join(row)}"' for row in cells) + ";"
 
     def lines(self, axis, has_template):
+        if self.r.random() < .4:
+            name = lambda: self.r.choice("aaabbcz") + self.r.choice(["", "", "", "-start", "-end"])
+            line = lambda: name() + self.r.choice(["", "", " 1", " 2", " 3"] + ([" -1", " -2", " -4"] if has_template else []))
+            span = lambda: "span " + name() + self.r.choice(["", " 2"])
+            number = self.r.randint(1, 6)
+            return f"grid-{axis}:" + self.r.choice([name(), line(), f"{line()}/{line()}", f"{line()}/{span()}", f"{number}/{span()}", span(), f"{line()}/span 2"]
+                + ([f"{span()}/{line()}", f"{span()}/{number}"] if has_template else [])) + ";"
         n = self.r.choice([1, 2, 3, 4, 5, 6] + ([-1, -2, -3, -5] if has_template else []))
         span = f"span {self.r.randint(1, 4)}"
         # From the last line back is before the first one if there is no template.
@@ -108,7 +131,8 @@ class Maker:
             + self.some(.12, lambda: "overflow:hidden;")
 
     def item(self, columns, rows, depth):
-        style = self.some(.3, lambda: self.lines("column", columns)) + self.some(.3, lambda: self.lines("row", rows)) + self.edges() + self.limits() \
+        style = self.some(.3, lambda: self.lines("column", columns)) + self.some(.3, lambda: self.lines("row", rows)) \
+            + self.some(.1, lambda: f"grid-area:{self.r.choice('abcz')};") + self.edges() + self.limits() \
             + self.some(.1, lambda: f"order:{self.r.randint(-1, 2)};") + self.some(.06, lambda: "position:relative;left:3px;top:10%;")
         if depth and self.r.random() < .2:
             return self.grid(style, depth - 1) if self.r.random() < .6 else self.flex(style)
@@ -130,7 +154,7 @@ class Maker:
         columns, rows = self.r.random() < .85, self.r.random() < .5
         # Where the baseline of a grid is, is of a later package.
         style += f"display:{self.r.choice(['grid'] * 7 + ['inline-grid;vertical-align:top'])};" +self.some(.5, lambda: f"gap:{self.r.choice([self.px(15), '3px 5%', '10% 4px'])};") \
-            + (f"grid-template-columns:{self.tracks()};" if columns else "") + (f"grid-template-rows:{self.tracks()};" if rows else "") \
+            + (f"grid-template-columns:{self.tracks()};" if columns else "") + (f"grid-template-rows:{self.tracks()};" if rows else "") + self.some(.3, self.areas) \
             + self.some(.25, lambda: f"grid-auto-rows:{self.track()} {self.track()};") + self.some(.25, lambda: f"grid-auto-columns:{self.track()} {self.track()};")
         return f"<div style='{style}'>" + "".join(self.item(columns, rows, depth) for _ in range(self.r.randint(0, 12))) + "</div>"
 

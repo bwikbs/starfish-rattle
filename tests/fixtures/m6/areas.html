@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- docs/PLAN-M6.md, 1.6 with names: where areas and named lines put the items. The first ones are red, green, blue, yellow -->
+<style>
+body{margin:0;background:#fff}
+main{display:flex;flex-wrap:wrap;gap:20px;padding:10px}
+section{display:grid;width:150px;grid-template-columns:repeat(3,20px);grid-template-rows:20px 20px;grid-auto-rows:10px;grid-auto-columns:10px;gap:2px;background:#eee}
+i{background:#c44}
+i:nth-child(2){background:#4a4}
+i:nth-child(3){background:#46c}
+i:nth-child(4){background:#db3}
+i:nth-child(n+5){background:#888}
+.a{grid-template-areas:"a a b" "c . b"}
+.xy{grid-template-columns:[x] 20px [y] 20px [x] 20px [y]}
+.k{grid-template-columns:repeat(8,[k] 10px [l])}
+</style>
+<main>
+<section class=a><i style="grid-area:b"></i><i style="grid-area:c"></i><i style="grid-area:a"></i><i></i></section>
+<!-- Its lines, one axis alone, and what is not there. -->
+<section class=a><i style="grid-row:c;grid-column:a-start/b-end"></i><i style="grid-column:a-end"></i><i style="grid-column:a"></i><i style="grid-row:b"></i></section>
+<section class=a><i style="grid-area:zz"></i><i style="grid-area:A"></i><i style="grid-area:b"></i><i style="grid-column:a 1;grid-row:1"></i></section>
+<!-- More areas than tracks, and rows of areas alone. -->
+<section style="grid-template-columns:30px;grid-template-areas:'a b c d'"><i style="grid-area:d"></i><i style="grid-area:a"></i><i style="grid-column:-1"></i></section>
+<section style="grid-template-rows:5px;grid-auto-rows:8px 12px;grid-template-areas:'a' 'b' 'c'"><i style="grid-area:c"></i><i style="grid-area:a"></i><i style="grid-area:b"></i><i style="grid-row:-5"></i></section>
+<!-- Not a rectangle, and rows that are not as long: the areas before them stay. -->
+<section class=a style="grid-template-areas:'a b' 'b a';grid-template-areas:'a b' 'c'"><i style="grid-area:b"></i><i></i></section>
+<section class=a style="grid-template-areas:none"><i style="grid-area:b"></i><i></i></section>
+<!-- Lines by name and number. -->
+<section class=xy><i style="grid-column:y"></i><i style="grid-column:x 2"></i><i style="grid-column:x/y 2"></i><i style="grid-column:x -1"></i></section>
+<section class=xy><i style="grid-column:x 3"></i><i style="grid-column:x -3"></i><i style="grid-column:y/x"></i></section>
+<section class=xy><i style="grid-column:1/span x"></i><i style="grid-column:1/span x 2"></i><i style="grid-column:x 2/span y"></i><i style="grid-column:span y/x"></i></section>
+<section class=xy><i style="grid-column:span x/4"></i><i style="grid-column:span x 2/4"></i><i style="grid-column:span x/span 2"></i><i style="grid-column:span 2 y/-1"></i></section>
+<section><i style="grid-column:zz/span 2"></i><i style="grid-column:2/span zz"></i><i style="grid-column:span zz"></i></section>
+<!-- In `repeat()`, and the lines of an area by their names. -->
+<section class=k><i style="grid-column:k 3"></i><i style="grid-column:l 3/k -1"></i><i style="grid-column:span 2 k/l -1"></i><i style="grid-column:l 9"></i></section>
+<section style="grid-template-columns:20px [foo-start] 20px 20px [foo-end]"><i style="grid-column:foo"></i><i style="grid-column:foo/auto"></i><i style="grid-column:auto/foo"></i></section>
+<section style="grid-template-columns:20px [a-start] 20px 20px [a-start] 20px;grid-template-areas:'. a a .'"><i style="grid-column:a"></i><i style="grid-column:a-start 2"></i><i style="grid-column:a-start -2"></i></section>
+<!-- The shorthands. -->
+<section style="grid-template:[p] 'a a b' 15px [q] 'c d d' 10px [r]/30px 10px [m] 1fr"><i style="grid-area:d"></i><i style="grid-area:b"></i><i style="grid-area:q/m"></i><i style="grid-area:a"></i></section>
+<section style="grid:auto-flow 8px 16px/40px [red] 40px"><i style="grid-column:red"></i><i></i><i></i><i></i></section>
+<section class=a style="grid:20px 10px/50px 50px"><i></i><i style="grid-area:b"></i><i></i></section>
+<section style="--t:'a b' 12px;--n:b;grid:var(--t)/40px 60px"><i style="grid-area:var(--n)"></i><i></i></section>
+</main>

@@ -6,7 +6,7 @@
 mod place;
 mod tracks;
 
-use starfish_style::{Breadth, Length, MAX_LINE, Position, StyledTree, TrackList, TrackSize};
+use starfish_style::{Breadth, Length, MAX_LINE, Position, StyledTree, TrackSize};
 
 use crate::Cx;
 use crate::absolute::{move_relative, set_static_position};
@@ -17,7 +17,7 @@ use crate::inline::outer_widths;
 use crate::measure::TextMeasurer;
 use crate::replaced::cuts_picture;
 use crate::sizes::{Limits, gap, height_limits, width_limits};
-use place::{Places, Want, place, want};
+use place::{Axis, Places, Want, place, want};
 use tracks::{AUTO, Need, Room, Track, size_tracks, units};
 
 const X: usize = 0;
@@ -51,8 +51,9 @@ pub(crate) fn layout_grid<M: TextMeasurer>(
     let natural = limits.size.is_none().then(|| grid.size(Y, None, Room::MaxContent, &needs));
     let height = limits.size.unwrap_or(limits.clamp(natural.unwrap_or(0.0)));
     if pass == Pass::Place {
-        // As in Chrome, a `max-height` only makes those rows smaller that hang on the height.
-        if natural.is_none_or(|natural| natural <= height) || grid.hangs_on_height() {
+        // As in Chrome, only more room or rows that hang on the height make other rows: in the height that they gave,
+        // what is shared out would not always get back to their limits.
+        if natural.is_none_or(|natural| natural < height) || grid.hangs_on_height() {
             grid.size(Y, Some(height), Room::Definite(units(height)), &needs);
         }
         drop(needs);
@@ -121,17 +122,14 @@ impl Grid {
         let style = style_of(cx.styled, b.style);
         let gaps = [style.column_gap, style.row_gap];
         let style = style.grid.clone().unwrap_or_default();
-        let count = |list: &TrackList| {
-            let all = list.iter().map(|(times, sizes)| times.saturating_mul(sizes.len() as u32));
-            all.fold(0, u32::saturating_add).min(limit)
-        };
-        let explicit = [count(&style.columns), count(&style.rows)];
+        let axes = [X, Y].map(|axis| Axis::new(axis, &style, limit));
+        let explicit = axes.map(|a| a.explicit);
         let (mut items, mut wants) = (Vec::new(), Vec::new());
         for id in b.children.iter().copied().filter(|c| tree.get(*c).level != Level::Positioned) {
             let b = tree.get(id);
             // An anonymous box has the initial values.
             let own = style_of(cx.styled, b.style).grid.clone().unwrap_or_default();
-            let (column, row) = (want(own.column, explicit[X], limit), want(own.row, explicit[Y], limit));
+            let (column, row) = (want(&own.column, axes[X], limit), want(&own.row, axes[Y], limit));
             wants.push(Want { at: [column.0, row.0], len: [column.1, row.1] });
             items.push(Item { id, first: [0; 2], len: [1; 2], range: [[0; 2]; 2], at: [0.0; 2], area: [0.0; 2] });
         }
@@ -140,8 +138,8 @@ impl Grid {
             (item.first, item.len) = (*at, want.len);
         }
         tree.grid_work += places.count[X] as usize + places.count[Y] as usize;
-        let columns = sets(&style.columns, &style.auto_columns, X, explicit, &places, &mut items);
-        let rows = sets(&style.rows, &style.auto_rows, Y, explicit, &places, &mut items);
+        let columns = sets(axes[X], style.auto_columns.as_deref(), &places, &mut items);
+        let rows = sets(axes[Y], style.auto_rows.as_deref(), &places, &mut items);
         Grid { gaps, sets: [columns, rows], items }
     }
 
@@ -204,27 +202,26 @@ impl Grid {
 
 /// The tracks of an axis with a template and a pattern for the others, and where the `items` are in them.
 fn sets(
-    list: &TrackList,
-    auto: &[TrackSize],
-    axis: usize,
-    explicit: [u32; 2],
+    Axis { axis, list, explicit, .. }: Axis,
+    auto: Option<&Vec<TrackSize>>,
     places: &Places,
     items: &mut [Item],
 ) -> Vec<(TrackSize, u32)> {
-    let auto = if auto.is_empty() { &[AUTO][..] } else { auto };
+    let auto = auto.map_or(&[AUTO][..], |sizes| &sizes[..]);
     let (before, count) = (places.before[axis], places.count[axis]);
     // Where each pattern ends, and from where it is counted. That of the implicit tracks goes on from both ends.
     let mut patterns = vec![(before, before, auto)];
     let mut end = before;
-    let last = before + explicit[axis];
-    for (times, sizes) in list {
+    let last = before + explicit;
+    for (times, sizes) in list.iter().flat_map(|list| &list.tracks) {
         let start = end;
         end = end.saturating_add(times.saturating_mul(sizes.len() as u32)).min(last);
         patterns.push((end, start, &sizes[..]));
     }
     patterns.push((count, end, auto));
     let mut edges: Vec<u32> = patterns.iter().map(|p| p.0).collect();
-    edges.push(0);
+    // As in Chrome, the tracks that only areas give are apart from those after them.
+    edges.extend([0, last]);
     for item in items.iter() {
         edges.extend([item.first[axis], item.first[axis] + item.len[axis]]);
     }
