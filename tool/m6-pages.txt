@@ -3,3 +3,4 @@ flexorder tests/fixtures/m6/flexorder.html 400 chrome
 tracks tests/fixtures/m6/tracks.html 400 chrome
 places tests/fixtures/m6/places.html 400 chrome
 areas tests/fixtures/m6/areas.html 400 chrome
+align tests/fixtures/m6/align.html 400 chrome

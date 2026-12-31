@@ -1,13 +1,13 @@
 // Ported from starfish-rs crates/style/src/grid.rs @ 8866dd1 (MIT, Copyright (c) 2026 bwikbs).
 //! The tracks of a grid, its areas, and the lines of its items (CSS Grid 1 §7, §8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use starfish_css::{Component, parse_words};
 
 use crate::computed::{ComputedStyle, Length};
-use crate::properties::{auto, in_range, integer_of, is_slash, is_word};
+use crate::properties::{auto, in_range, integer_of, is_slash, is_word, single};
 use crate::values::{Units, positive_length};
 use crate::vars::is_name;
 
@@ -31,6 +31,8 @@ pub enum Breadth {
     Auto,
     /// Only a maximum.
     Fr(f32),
+    /// Only a maximum: `max-content`, but no more than this.
+    FitContent(Length),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,10 +43,22 @@ pub struct TrackSize {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackList {
-    /// Track sizes, and how often they come one after the other. None of them is empty.
+    /// Track sizes, and how often they come one after the other: 0 for those of `repeat`. None of them is empty.
     pub tracks: Vec<(u32, Vec<TrackSize>)>,
-    /// The lines that have a name, from 0 and in order.
+    /// The lines that have a name, from 0 and in order, with the tracks of `repeat` there once.
     pub lines: BTreeMap<String, Vec<u32>>,
+    pub repeat: Option<AutoRepeat>,
+}
+
+/// `repeat(auto-fill, ..)`, or `auto-fit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoRepeat {
+    /// `auto-fit`.
+    pub fits: bool,
+    /// The line it starts at.
+    pub line: u32,
+    /// The names that are at its start or end, and so between two of its repetitions.
+    pub joints: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,6 +92,8 @@ pub struct GridStyle {
     /// None is `auto`.
     pub auto_columns: Option<Rc<Vec<TrackSize>>>,
     pub auto_rows: Option<Rc<Vec<TrackSize>>>,
+    /// `grid-auto-flow: column`.
+    pub by_column: bool,
     /// The start and the end.
     pub column: [GridLine; 2],
     pub row: [GridLine; 2],
@@ -96,7 +112,7 @@ impl GridStyle {
 /// Copies what the property `name` sets. `false` if it is none of a grid.
 pub(crate) fn copy(style: &mut ComputedStyle, from: &GridStyle, name: &str) -> bool {
     let parts: &[&str] = match name {
-        "grid" => &["grid-template", "grid-auto-columns", "grid-auto-rows"],
+        "grid" => &["grid-template", "grid-auto-columns", "grid-auto-rows", "grid-auto-flow"],
         "grid-template" => &["grid-template-columns", "grid-template-rows", "grid-template-areas"],
         "grid-area" => &["grid-column", "grid-row"],
         _ => &[],
@@ -111,6 +127,7 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &GridStyle, name: &str) -> b
         "grid-template-areas" => grid.areas = from.areas.clone(),
         "grid-auto-columns" => grid.auto_columns = from.auto_columns.clone(),
         "grid-auto-rows" => grid.auto_rows = from.auto_rows.clone(),
+        "grid-auto-flow" => grid.by_column = from.by_column,
         "grid-column-start" => grid.column[0] = from.column[0].clone(),
         "grid-column-end" => grid.column[1] = from.column[1].clone(),
         "grid-row-start" => grid.row[0] = from.row[0].clone(),
@@ -124,8 +141,6 @@ pub(crate) fn copy(style: &mut ComputedStyle, from: &GridStyle, name: &str) -> b
 
 /// What the property `name` sets with this value, for [`copy`]. `None` if it does not take it. Adds to `named` how many
 /// lines it made for the names in `repeat()`s, also then.
-// shortcut: `auto-fill`, `auto-fit`, `fit-content()`, `grid-auto-flow` and `auto-flow` for the columns of `grid` are not
-// valid yet.
 pub(crate) fn parse(name: &str, raw: &str, units: &Units, named: &mut usize) -> Option<GridStyle> {
     let comps = &parse_words(raw)[..];
     // A side that is left out has the name of the one before it, if that is only a name.
@@ -138,6 +153,7 @@ pub(crate) fn parse(name: &str, raw: &str, units: &Units, named: &mut usize) -> 
         }
         sides.try_into().ok()
     };
+    let is = |c: &Component, word: &str| is_word(c, word);
     let mut grid = GridStyle::default();
     match name {
         "grid-template-columns" => grid.columns = list_of(comps, units, named)?,
@@ -146,6 +162,19 @@ pub(crate) fn parse(name: &str, raw: &str, units: &Units, named: &mut usize) -> 
         "grid-template-areas" if comps.iter().all(is_text) => grid.areas = Some(areas_of(comps)?),
         "grid-auto-columns" => grid.auto_columns = Some(sizes_of(comps, units)?),
         "grid-auto-rows" => grid.auto_rows = Some(sizes_of(comps, units)?),
+        "grid-auto-flow" => {
+            // `dense` does nothing (docs/PLAN-M6.md, 1.3).
+            let axis = match comps {
+                [c] if is(c, "dense") => return Some(grid),
+                [c] => c,
+                [c, dense] | [dense, c] if is(dense, "dense") => c,
+                _ => return None,
+            };
+            grid.by_column = is(axis, "column");
+            if !grid.by_column && !is(axis, "row") {
+                return None;
+            }
+        }
         "grid-column-start" => [grid.column[0], ..] = lines(1)?,
         "grid-column-end" => [grid.column[1], ..] = lines(1)?,
         "grid-row-start" => [grid.row[0], ..] = lines(1)?,
@@ -155,22 +184,30 @@ pub(crate) fn parse(name: &str, raw: &str, units: &Units, named: &mut usize) -> 
         "grid-area" => [grid.row[0], grid.column[0], grid.row[1], grid.column[1]] = lines(4)?,
         "grid-template" => return template_of(comps, units, named),
         "grid" => {
-            let is = |c: &Component, word: &str| is_word(c, word);
-            // `dense` does nothing (docs/PLAN-M6.md, 1.3).
-            let rest = match comps {
-                [a, b, rest @ ..] if is(a, "auto-flow") && is(b, "dense") || is(a, "dense") && is(b, "auto-flow") => rest,
-                [a, rest @ ..] if is(a, "auto-flow") => rest,
-                _ => return template_of(comps, units, named),
-            };
-            let slash = rest.iter().position(is_slash)?;
-            if slash > 0 {
-                grid.auto_rows = Some(sizes_of(&rest[..slash], units)?);
+            let Some(slash) = comps.iter().position(is_slash) else { return template_of(comps, units, named) };
+            let (rows, columns) = (&comps[..slash], &comps[slash + 1..]);
+            let sizes = |rest: &[Component]| if rest.is_empty() { Some(None) } else { sizes_of(rest, units).map(Some) };
+            if let Some(rest) = after_auto_flow(rows) {
+                (grid.auto_rows, grid.columns) = (sizes(rest)?, list_of(columns, units, named)?);
+            } else if let Some(rest) = after_auto_flow(columns) {
+                (grid.auto_columns, grid.rows, grid.by_column) = (sizes(rest)?, list_of(rows, units, named)?, true);
+            } else {
+                return template_of(comps, units, named);
             }
-            grid.columns = list_of(&rest[slash + 1..], units, named)?;
         }
         _ => return None,
     }
     Some(grid)
+}
+
+/// What is after an `auto-flow`, with which `dense` does nothing.
+fn after_auto_flow(comps: &[Component]) -> Option<&[Component]> {
+    let is = |c: &Component, word: &str| is_word(c, word);
+    match comps {
+        [a, b, rest @ ..] if is(a, "auto-flow") && is(b, "dense") || is(a, "dense") && is(b, "auto-flow") => Some(rest),
+        [a, rest @ ..] if is(a, "auto-flow") => Some(rest),
+        _ => None,
+    }
 }
 
 fn is_text(c: &Component) -> bool {
@@ -290,7 +327,12 @@ fn tracks_of(comps: &[Component], units: &Units, mut named: Option<&mut usize>) 
         if let (Some(named), Component::Function { name, raw_args }) = (&mut named, c) && name == "repeat" {
             let args = parse_words(raw_args);
             let [times, Component::Comma, args @ ..] = &args[..] else { return None };
-            let times = integer_of(times).filter(|n| *n > 0)?.unsigned_abs().min(MAX_LINE);
+            let auto = ["auto-fill", "auto-fit"].iter().position(|word| is_word(times, word));
+            let times = match auto {
+                Some(_) if list.repeat.is_some() => return None,
+                Some(_) => 1,
+                None => integer_of(times).filter(|n| *n > 0)?.unsigned_abs().min(MAX_LINE),
+            };
             let mut inner = tracks_of(args, units, None)?;
             let (_, sizes) = inner.tracks.pop()?;
             let len = sizes.len() as u32;
@@ -299,6 +341,11 @@ fn tracks_of(comps: &[Component], units: &Units, mut named: Option<&mut usize>) 
                 return None;
             }
             **named += more;
+            if let Some(auto) = auto {
+                let at_edge = |(_, lines): &(&String, &Vec<u32>)| lines.contains(&0) || lines.contains(&len);
+                let joints = inner.lines.iter().filter(at_edge).map(|(name, _)| name.clone()).collect();
+                list.repeat = Some(AutoRepeat { fits: auto == 1, line: count, joints });
+            }
             for (name, lines) in inner.lines {
                 let all = list.lines.entry(name).or_default();
                 for i in 0..times {
@@ -308,7 +355,7 @@ fn tracks_of(comps: &[Component], units: &Units, mut named: Option<&mut usize>) 
                 }
             }
             count += times * len;
-            list.tracks.push((times, sizes));
+            list.tracks.push((if auto.is_some() { 0 } else { times }, sizes));
         } else {
             let size = size_of(c, units)?;
             count += 1;
@@ -318,7 +365,10 @@ fn tracks_of(comps: &[Component], units: &Units, mut named: Option<&mut usize>) 
             }
         }
     }
-    (count > 0).then_some(list)
+    // Beside an `auto-fill` each has to say how large it is.
+    let is_known = |s: &TrackSize| matches!(s.min, Breadth::Length(_)) || matches!(s.max, Breadth::Length(_));
+    let is_valid = count > 0 && (list.repeat.is_none() || list.tracks.iter().flat_map(|t| &t.1).all(is_known));
+    is_valid.then_some(list)
 }
 
 /// Adds a line that is not before the others. A name is only once at each.
@@ -362,6 +412,10 @@ fn size_of(c: &Component, units: &Units) -> Option<TrackSize> {
         let [min, Component::Comma, max] = &args[..] else { return None };
         let min = breadth_of(min, units).filter(|b| !matches!(b, Breadth::Fr(_)))?;
         return Some(TrackSize { min, max: breadth_of(max, units)? });
+    }
+    if let Component::Function { name, raw_args } = c && name == "fit-content" {
+        let most = single(&parse_words(raw_args), |c| positive_length(c, units))?;
+        return Some(TrackSize { min: Breadth::Auto, max: Breadth::FitContent(most) });
     }
     let max = breadth_of(c, units)?;
     Some(TrackSize { min: if matches!(max, Breadth::Fr(_)) { Breadth::Auto } else { max }, max })

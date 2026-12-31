@@ -371,32 +371,76 @@ fn alignment_values() {
         "center",
         |s| s.justify_content,
         &[
-            ("flex-start", J::FlexStart), ("start", J::FlexStart), ("left", J::FlexStart), ("normal", J::FlexStart),
+            ("flex-start", J::FlexStart), ("start", J::FlexStart), ("left", J::FlexStart), ("normal", J::Normal), ("stretch", J::Normal),
             ("flex-end", J::FlexEnd), ("end", J::FlexEnd), ("right", J::FlexEnd),
             ("space-between", J::SpaceBetween), ("space-around", J::SpaceAround), ("space-evenly", J::SpaceEvenly),
         ],
-        &["center safe", "baseline", "auto", "self-start", "end end", "stretch", "safe left" /* Not supported. */],
+        &["center safe", "baseline", "auto", "self-start", "end end", "safe left" /* Not supported. */],
     );
     assert_eq!(p_style("justify-content: center").justify_content, J::Center);
     let bad = [
-        "left", "right", "space-between", "end end", "bogus",
+        "left", "right", "space-between", "end end", "bogus", "first", "first end", "baseline first", "first first baseline",
         // Not supported.
-        "self-start", "first baseline", "last baseline", "safe end",
+        "last baseline", "safe end",
     ];
     use AlignItems as I;
     let items = [
         ("normal", I::Stretch), ("stretch", I::Stretch), ("flex-start", I::FlexStart), ("start", I::FlexStart),
-        ("flex-end", I::FlexEnd), ("end", I::FlexEnd), ("baseline", I::Baseline),
+        ("flex-end", I::FlexEnd), ("end", I::FlexEnd), ("self-start", I::FlexStart), ("self-end", I::FlexEnd), ("baseline", I::Baseline), ("first baseline", I::Baseline),
     ];
     check("align-items", "center", |s| s.align_items, &items, &bad);
     check("align-items", "center", |s| s.align_items, &[], &["auto"]);
     use AlignSelf as S;
     let selves = [
         ("auto", S::Auto), ("normal", S::Stretch), ("stretch", S::Stretch), ("flex-start", S::FlexStart),
-        ("start", S::FlexStart), ("flex-end", S::FlexEnd), ("end", S::FlexEnd), ("baseline", S::Baseline),
+        ("start", S::FlexStart), ("flex-end", S::FlexEnd), ("end", S::FlexEnd), ("self-end", S::FlexEnd), ("baseline", S::Baseline),
     ];
     check("align-self", "center", |s| s.align_self, &selves, &bad);
     assert_eq!(p_style("align-self: center").align_self, S::Center);
+    // What only a grid has: the tests `grid_align_content_values`, `grid_justify_items_values`,
+    // `grid_justify_self_and_align_self` and `grid_align_items_end_on_grid` of starfish-rs.
+    check("align-content", "center", |s| s.align_content, &[
+        ("normal", J::Normal), ("stretch", J::Normal), ("start", J::FlexStart), ("baseline", J::FlexStart), ("end", J::FlexEnd),
+        ("flex-end", J::FlexEnd), ("space-between", J::SpaceBetween), ("space-around", J::SpaceAround), ("space-evenly", J::SpaceEvenly),
+    ], &["left", "right", "self-start", "auto", "start start", ""]);
+    check("justify-items", "center", |s| s.justify_items, &[
+        ("normal", I::Stretch), ("stretch", I::Stretch), ("start", I::FlexStart), ("left", I::FlexStart), ("self-end", I::FlexEnd),
+        ("right", I::FlexEnd), ("baseline", I::Baseline),
+    ], &["auto", "space-between", "start start", "", "legacy" /* Not supported. */]);
+    check("justify-self", "center", |s| s.justify_self, &[
+        ("auto", S::Auto), ("normal", S::Stretch), ("stretch", S::Stretch), ("left", S::FlexStart), ("end", S::FlexEnd), ("right", S::FlexEnd),
+    ], &["none", "space-between", "start start", ""]);
+    // What is down comes first, and one value is for both.
+    check("place-content", "center", |s| (s.align_content, s.justify_content), &[
+        ("end", (J::FlexEnd, J::FlexEnd)), ("start right", (J::FlexStart, J::FlexEnd)), ("stretch space-around", (J::Normal, J::SpaceAround)),
+        ("baseline", (J::FlexStart, J::FlexStart)), ("baseline end", (J::FlexStart, J::FlexEnd)), ("first baseline", (J::FlexStart, J::FlexStart)),
+        ("first baseline end", (J::FlexStart, J::FlexEnd)),
+    ], &["left", "left center", "center baseline", "center first baseline", "auto", "start end center", ""]);
+    check("place-items", "center", |s| (s.align_items, s.justify_items), &[
+        ("end", (I::FlexEnd, I::FlexEnd)), ("start right", (I::FlexStart, I::FlexEnd)), ("baseline stretch", (I::Baseline, I::Stretch)),
+        ("first baseline end", (I::Baseline, I::FlexEnd)), ("end first baseline", (I::FlexEnd, I::Baseline)), ("first baseline", (I::Baseline, I::Baseline)),
+    ], &["left", "left center", "auto", "center auto", "space-between", "start end center", ""]);
+    check("place-self", "center", |s| (s.align_self, s.justify_self), &[
+        ("auto", (S::Auto, S::Auto)), ("start left", (S::FlexStart, S::FlexStart)), ("auto end", (S::Auto, S::FlexEnd)),
+    ], &["left", "left center", "none", "start end center", ""]);
+}
+
+/// `grid_align_props_not_inherited` of starfish-rs, and that `inherit` takes them, the shorthands both of theirs.
+#[test]
+fn alignment_on_demand() {
+    let read = |s: &ComputedStyle| format!("{:?}", (s.align_content, s.justify_content, s.align_items, s.justify_items, s.align_self, s.justify_self));
+    let around = "div { place-content: end center; place-items: center end; place-self: start end }";
+    let p = |css: &str| {
+        let (doc, t) = style("<div><p>x</p></div>", &format!("{around} p {{ {css} }}"));
+        read(t.computed(find(&doc, "p")))
+    };
+    assert_eq!(p(""), read(&ComputedStyle::initial()));
+    let all = "place-content: end center; place-items: center end; place-self: start end";
+    assert_eq!(p("place-content: inherit; place-items: inherit; place-self: inherit"), p(all));
+    for (name, value) in [("align-content", "end"), ("justify-items", "end"), ("justify-self", "end")] {
+        assert_eq!(p(&format!("{name}: inherit")), p(&format!("{name}: {value}")));
+        assert_ne!(p(&format!("{name}: inherit")), p(""));
+    }
 }
 
 #[test]
@@ -748,6 +792,12 @@ fn track_lists() {
                 (2, vec![both(px(20.0)), minmax(px(0.0), Fr(1.0))]),
                 (1, vec![both(Auto), both(px(5.0))]),
             ]),
+            ("fit-content(9px) Fit-Content(10%)", vec![(1, vec![minmax(Auto, Breadth::FitContent(Length::Px(9.0))), minmax(Auto, Breadth::FitContent(Length::Percent(10.0)))])]),
+            // `grid_template_auto_fill_parsed` and `grid_template_auto_fit_parsed`.
+            ("repeat(auto-fill, 100px)", vec![(0, vec![both(px(100.0))])]),
+            ("minmax(1px, 1fr) repeat(AUTO-FIT, minmax(auto, 10%) 2px) repeat(2, minmax(1px, auto))", vec![
+                (1, vec![minmax(px(1.0), Fr(1.0))]), (0, vec![minmax(Auto, percent(10.0)), both(px(2.0))]), (2, vec![minmax(px(1.0), Auto)]),
+            ]),
             // No more than the lines there can be.
             ("repeat(99999999999, 1px)", vec![(MAX_LINE, vec![both(px(1.0))])]),
         ], &[
@@ -755,8 +805,12 @@ fn track_lists() {
             "minmax(1fr, 2px)", "minmax(1px)", "minmax(1px, 2px, 3px)", "minmax(1px 2px)", "minmax(-1px, 2px)", "minmax(none, 1px)",
             "repeat(0, 1px)", "repeat(-1, 1px)", "repeat(1.5, 1px)", "repeat(2)", "repeat(2,)", "repeat(2 1px)", "repeat(2, none)",
             "repeat(2, repeat(2, 1px))", "repeat(auto, 1px)",
-            // Not supported yet.
-            "repeat(auto-fill, 1px)", "repeat(auto-fit, 1px)", "fit-content(1px)", "subgrid",
+            "fit-content()", "fit-content(auto)", "fit-content(1fr)", "fit-content(-1px)", "fit-content(1px 2px)", "fit-content", "minmax(1px,fit-content(2px))",
+            // Beside an `auto-fill` a track has to say how large it is, and there is only one.
+            "repeat(auto-fill, auto)", "repeat(auto-fill, 1fr)", "repeat(auto-fill, 1px min-content)", "repeat(auto-fill, minmax(auto, 1fr))", "repeat(auto-fill, 1px) auto",
+            "1fr repeat(auto-fit, 1px)", "repeat(auto-fill, 1px) repeat(2, 1fr)", "repeat(auto-fill, 1px) repeat(auto-fit, 1px)", "repeat(auto-fill, fit-content(1px))", "repeat(auto-fill, 1px) fit-content(1px)",
+            "repeat(auto-fill)", "repeat(auto-fill,)", "repeat(auto-fill, [a])", "repeat(auto-fill 1px)", "repeat(2 auto-fill, 1px)", "repeat(auto-fill, repeat(2, 1px))",
+            "subgrid", // Not supported.
         ]);
         // Not in Chrome: a list that is too long.
         check(property, "7px", read, &[], &[&"1px ".repeat(4097), "repeat(10000, [a b c d e f g h i j k] 1px)"]);
@@ -782,7 +836,8 @@ fn names_in_track_lists() {
             let list = list.unwrap_or_default();
             let count: usize = list.tracks.iter().map(|(times, sizes)| *times as usize * sizes.len()).sum();
             let names: Vec<_> = list.lines.iter().map(|(name, lines)| format!("{name}{lines:?}")).collect();
-            format!("{count} {}", names.join(" "))
+            let repeat = list.repeat.iter().map(|r| format!(" {} {} {:?}", r.fits, r.line, r.joints)).collect::<String>();
+            format!("{count} {}{repeat}", names.join(" "))
         };
         check(property, "[q] 7px 7px 7px 7px", read, &[
             ("[] 1px", "1 ".to_string()),
@@ -791,6 +846,9 @@ fn names_in_track_lists() {
             // One line, however often it has the name.
             ("[a a] 1px repeat(2,[a] 1px [a]) [a]", "3 a[0, 1, 2, 3]".to_string()),
             ("[b] 1px [a] repeat(3, [a b] 1px [b a]) repeat(1, [b] 1px)", "5 a[1, 2, 3, 4] b[0, 1, 2, 3, 4]".to_string()),
+            // Those of an `auto-fill` as if it were there once.
+            ("[a] 1px repeat(auto-fit, [b c] 1px [m] 1px [d]) [e] 1px", "2 a[0] b[1] c[1] d[3] e[3] m[2] true 1 {\"b\", \"c\", \"d\"}".to_string()),
+            ("repeat(auto-fill, [a] 1px)", "0 a[0] false 0 {\"a\"}".to_string()),
             // The case counts, and none of these is a color or a keyword.
             ("[red Red none min-content] 1px", "1 Red[0] min-content[0] none[0] red[0]".to_string()),
             ("[\\31 a --x gr\u{fc}n] 1px", "1 --x[0] 1a[0] gr\u{fc}n[0]".to_string()),
@@ -876,9 +934,8 @@ fn grid_template_and_grid() {
         "\"a\" [x] [y] [z] \"b\"", "\"a\" 1px 2px", "\"a\" 1px b ]", "\"a\" / none", "\"a\"/", "\"a\" / repeat(2,1px)", "\"a\" repeat(2,1px)", "\"a b\" \"c\"", "\"a b\" \"b a\"",
         "\"a\" none", "\"a\" / 1px / 2px", "\"\"", "1px / \"a\"", "auto-flow", "auto-flow/", "/auto-flow", "auto-flow 5px dense/10px", "5px auto-flow/10px",
         "dense/10px", "auto-flow none/10px", "auto-flow/auto-flow", "auto-flow auto-flow/10px", "auto-flow [a] 1px/2px", "auto-flow repeat(2,1px)/2px",
-        "auto-flow/\"a\"", "\"a\"/auto-flow", "auto-flow row/10px",
-        // Not supported yet.
-        "10px/auto-flow", "10px/auto-flow 5px",
+        "auto-flow/\"a\"", "\"a\"/auto-flow", "auto-flow row/10px", "10px/auto-flow/1px", "10px/auto-flow none", "10px/auto-flow [a] 1px", "10px/auto-flow dense dense",
+        "[a] 1px [b", "\"a\"/repeat(auto-fill,1px)",
     ];
     for value in not_valid {
         for name in ["grid", "grid-template"] {
@@ -886,6 +943,21 @@ fn grid_template_and_grid() {
         }
     }
     assert_eq!(read(format!("{all} grid-template: auto-flow/10px")), read(all.to_string()));
+    assert_eq!(read(format!("{all} grid-template: 10px/auto-flow")), read(all.to_string()));
+    // With `auto-flow` after the slash it goes by column, which each other value takes back.
+    for (value, rows, auto) in [
+        ("10px/auto-flow", "10px", "auto"), ("[a] 1px/Auto-Flow dense 5px 6px", "[a] 1px", "5px 6px"), ("none/dense auto-flow 5px", "none", "5px"),
+        ("repeat(auto-fill,1px)/auto-flow", "repeat(auto-fill,1px)", "auto"),
+    ] {
+        let auto = if auto == "auto" { String::new() } else { format!("grid-auto-columns: {auto}") };
+        assert_eq!(read(format!("{all} grid: {value}")), read(format!("grid-template-rows: {rows}; grid-auto-flow: column; {auto}")), "grid: {value}");
+        assert_eq!(read(format!("grid: {value}; grid: 1px/2px")), read("grid: 1px/2px".to_string()));
+    }
+    let is_down = |s: &ComputedStyle| grid(s).by_column;
+    check("grid-auto-flow", "column", is_down, &[("row", false), ("dense", false), ("dense row", false), ("Row Dense", false)], &[
+        "auto", "none", "row row", "row column", "dense dense", "row dense dense", "",
+    ]);
+    check("grid-auto-flow", "row", is_down, &[("column", true), ("column dense", true), ("dense COLUMN", true)], &[]);
 }
 
 /// What a rule sets is one for all its elements, but not what has another size in each.
@@ -1001,12 +1073,12 @@ fn grid_lines() {
 /// `grid_props_not_inherited` of starfish-rs, and the words that go for every property.
 #[test]
 fn grid_is_not_inherited_but_on_demand() {
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
         "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "grid-column-start", "grid-column-end",
-        "grid-row-start", "grid-row-end", "grid-template-areas", "grid-column", "grid-row", "grid-area", "grid-template", "grid",
+        "grid-row-start", "grid-row-end", "grid-template-areas", "grid-auto-flow", "grid-column", "grid-row", "grid-area", "grid-template", "grid",
     ];
     let around = "div { display: grid; grid-template-columns: 1px; grid-template-rows: 2px; grid-auto-columns: 3px; \
-        grid-auto-rows: 4px; grid-template-areas: \"a\"; grid-area: 5 / b / 7 / 8 }";
+        grid-auto-rows: 4px; grid-template-areas: \"a\"; grid-auto-flow: column; grid-area: 5 / b / 7 / 8 }";
     let (doc, t) = style("<div><p>x</p></div>", around);
     let div = t.computed(find(&doc, "div")).grid.clone();
     assert_eq!(t.computed(find(&doc, "p")).grid, None);
@@ -1021,16 +1093,16 @@ fn grid_is_not_inherited_but_on_demand() {
         assert_eq!(p(&format!("{}; {}", all("inherit"), all(word))), GridStyle::default(), "{word}");
     }
     // Each of them only sets its own.
-    for name in &NAMES[..9] {
+    for name in &NAMES[..10] {
         let one = p(&format!("{name}: inherit"));
-        let set = [one.columns.is_some(), one.rows.is_some(), one.auto_columns.is_some(), one.auto_rows.is_some(), one.areas.is_some()]
+        let set = [one.columns.is_some(), one.rows.is_some(), one.auto_columns.is_some(), one.auto_rows.is_some(), one.areas.is_some(), one.by_column]
             .map(usize::from).iter().sum::<usize>()
             + one.column.iter().chain(&one.row).filter(|l| **l != GridLine::Auto).count();
         assert_eq!(set, 1, "{name}");
     }
     // The shorthands set all of theirs, by a word, with `!important` and by a `var()`.
     let ours = "grid: \"q\" 9px / 9px; grid-auto-rows: 9px; grid-auto-columns: 9px; ";
-    let template = GridStyle { auto_rows: div.as_ref().unwrap().auto_rows.clone(), auto_columns: div.as_ref().unwrap().auto_columns.clone(), ..GridStyle::default() };
+    let template = GridStyle { auto_rows: div.as_ref().unwrap().auto_rows.clone(), auto_columns: div.as_ref().unwrap().auto_columns.clone(), by_column: true, ..GridStyle::default() };
     let inherited = GridStyle { column: Default::default(), row: Default::default(), ..div.as_deref().cloned().unwrap() };
     assert_eq!(p(&format!("{ours} grid: inherit")), inherited);
     assert_eq!(p(&format!("{ours} grid: inherit; grid-template: unset")), template);

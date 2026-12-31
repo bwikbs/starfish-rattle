@@ -6,7 +6,8 @@ use starfish_font::FontSpec;
 use starfish_layout::{BoxTree, Rect, Viewport, layout};
 use starfish_paint::{Corners, FontMeasurer, ImageStore, PaintCmd, build_display_list};
 use starfish_style::{
-    ComputedStyle, GradientLine, Length, LineHeight, LinearGradient, Rgba, StyledTree, VerticalAlign,
+    AlignItems, AlignSelf, ComputedStyle, GradientLine, JustifyContent, Length, LineHeight, LinearGradient, Rgba, StyledTree,
+    VerticalAlign,
 };
 
 use crate::{FontDb, Loader, image_size, load_images, load_page_fonts, style_page};
@@ -74,6 +75,14 @@ fn style_fields(s: &ComputedStyle) -> String {
     // These are told only if there is one, so that the lists of pages without it are what they were.
     let order = if s.order == 0 { String::new() } else { format!(" order={}", s.order) };
     let grid = s.grid.as_ref().map_or(String::new(), |g| format!(" grid={g:?}").replace(", ", ",").replace(": ", ":"));
+    let aligned = (s.align_content, s.justify_items, s.justify_self);
+    let aligned = if aligned == (JustifyContent::Normal, AlignItems::Stretch, AlignSelf::Auto) {
+        String::new()
+    } else {
+        format!(" align-content={:?} justify-items={:?} justify-self={:?}", aligned.0, aligned.1, aligned.2)
+    };
+    // What it is in a flex container.
+    let justify = if s.justify_content == JustifyContent::Normal { JustifyContent::FlexStart } else { s.justify_content };
     let translate = s.translate().map_or(String::new(), |[x, y]| format!(" translate={},{}", length(x), length(y)));
     [
         format!("display={:?}", s.display),
@@ -83,7 +92,7 @@ fn style_fields(s: &ComputedStyle) -> String {
         format!("position={:?} float={:?} clear={:?}", s.position, s.float, s.clear),
         format!("inset={}", sides([s.top, s.right, s.bottom, s.left].map(length))),
         format!("flex-direction={:?} flex-wrap={:?}", s.flex_direction, s.flex_wrap),
-        format!("justify-content={:?} align-items={:?}", s.justify_content, s.align_items),
+        format!("justify-content={justify:?} align-items={:?}", s.align_items),
         format!("align-self={:?}", s.align_self),
         format!("flex={},{},{}", bits(s.flex_grow), bits(s.flex_shrink), length(s.flex_basis)),
         format!("gap={},{}", length(s.row_gap), length(s.column_gap)),
@@ -115,6 +124,7 @@ fn style_fields(s: &ComputedStyle) -> String {
     .join(" ")
         + &order
         + &grid
+        + &aligned
         + &translate
 }
 
@@ -348,6 +358,8 @@ mod tests {
         assert!(style_fields(&s).ends_with(" border-spacing=3f800000,40000000"));
         let styles = dump(DumpStage::Style, "<p>", Some("p { transform: translate(1px, 2%); order: -3 }"), 800.0, None, &mut fonts);
         assert!(styles.ends_with(" order=-3 translate=3f800000px,40000000%\n"), "{styles}");
+        s.justify_self = AlignSelf::Center;
+        assert!(style_fields(&s).ends_with(" align-content=Normal justify-items=Stretch justify-self=Center"));
         let stop = |pos| starfish_style::GradientStop { color: Rgba { r: 1, g: 2, b: 3, a: 4 }, pos };
         let line = GradientLine::Corner { right: true, bottom: false };
         let g = LinearGradient { line, stops: vec![stop(None), stop(Some(Length::Px(1.0)))] };

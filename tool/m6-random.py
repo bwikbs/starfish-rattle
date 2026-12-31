@@ -4,8 +4,7 @@
   tool/m6-random.py [SEED [COUNT]]    each page has a seed of its own: SEED, SEED + 1, ..
 
 STARFISH is our program and CHROME that of Chrome. Prints each page that differs, and exits with 1 if one does.
-What docs/PLAN-M6.md 1.4 and the later packages say is not made: a line before the first one of an axis that has no
-template, `auto-fill`, `fit-content()`, alignment.
+What docs/PLAN-M6.md 1.4 says is not made: a line before the first one of an axis that has no template. Nor are baselines across (1.3).
 """
 import html, json, os, random, re, struct, subprocess, sys, tempfile
 
@@ -76,9 +75,20 @@ class Maker:
     def track(self):
         if self.r.random() < .3:
             return f"minmax({self.breadth()},{self.breadth(True)})"
-        return self.breadth(True)
+        return f"fit-content({self.sized()})" if self.r.random() < .1 else self.breadth(True)
+
+    def sized(self):
+        return self.r.choice([self.px(120), self.px(120), "10%", "33.3%"])
+
+    def fill(self):
+        track = lambda: self.r.choice([self.sized(), self.sized(), f"minmax({self.sized()},{self.breadth(True)})", f"minmax({self.breadth()},{self.sized()})"])
+        beside = lambda: "".join(self.names() + " " + track() for _ in range(self.r.choice([0, 0, 1, 2]))) + self.names()
+        run = " ".join(self.names() + track() for _ in range(self.r.choice([1, 1, 2, 3]))) + self.names()
+        return f"{beside()} repeat({self.r.choice(['auto-fill', 'auto-fit'])},{run}) {beside()}"
 
     def tracks(self):
+        if self.r.random() < .2:
+            return self.fill()
         n, out = self.r.randint(1, 5), []
         while n > 0:
             k = self.r.randint(1, n)
@@ -117,9 +127,14 @@ class Maker:
         back = [f"{span}/{n}", f"auto/{n}"] if has_template else [f"span 2/{abs(n) + 2}"]
         return f"grid-{axis}:" + self.r.choice([str(n), span, span, f"{n}/{span}", f"{n}/{abs(n) + 2}"] + back) + ";"
 
+    def align(self, names, more=()):
+        words = ["normal", "stretch", "start", "center", "end", "center", "end", *more]
+        return "".join(self.some(.2, lambda: f"{name}:{self.r.choice(words)};") for name in names)
+
     def edges(self):
         side = lambda: self.r.choice([self.px(12), "0", "5%"])
         return self.some(.2, lambda: f"margin:{side()} {side()} {side()} {self.r.choice(['-7px', side()])};") \
+            + self.some(.1, lambda: f"margin-{self.r.choice(['left', 'right', 'top', 'bottom', 'inline', 'block'])}:auto;") \
             + self.some(.15, lambda: f"padding:{side()} {side()};") + self.some(.1, lambda: "border:3px solid;") \
             + self.some(.1, lambda: "box-sizing:border-box;")
 
@@ -133,6 +148,7 @@ class Maker:
     def item(self, columns, rows, depth):
         style = self.some(.3, lambda: self.lines("column", columns)) + self.some(.3, lambda: self.lines("row", rows)) \
             + self.some(.1, lambda: f"grid-area:{self.r.choice('abcz')};") + self.edges() + self.limits() \
+            + self.align(["justify-self"]) + self.align(["align-self"], ["baseline"] * 3) \
             + self.some(.1, lambda: f"order:{self.r.randint(-1, 2)};") + self.some(.06, lambda: "position:relative;left:3px;top:10%;")
         if depth and self.r.random() < .2:
             return self.grid(style, depth - 1) if self.r.random() < .6 else self.flex(style)
@@ -142,7 +158,8 @@ class Maker:
         return f"<div style='{style}'>{self.content()}</div>"
 
     def content(self):
-        bits = [f"<b style='width:{self.px(70)};height:{self.px(25)}'></b>" for _ in range(self.r.choice([0, 1, 1, 2, 3]))]
+        line = self.some(.3, lambda: ";vertical-align:baseline")
+        bits = [f"<b style='width:{self.px(70)};height:{self.px(25)}{line}'></b>" for _ in range(self.r.choice([0, 1, 1, 2, 3]))]
         return "<wbr>".join(bits)
 
     def flex(self, style):
@@ -152,8 +169,9 @@ class Maker:
 
     def grid(self, style, depth):
         columns, rows = self.r.random() < .85, self.r.random() < .5
-        # Where the baseline of a grid is, is of a later package.
-        style += f"display:{self.r.choice(['grid'] * 7 + ['inline-grid;vertical-align:top'])};" +self.some(.5, lambda: f"gap:{self.r.choice([self.px(15), '3px 5%', '10% 4px'])};") \
+        style += f"display:{self.r.choice(['grid'] * 7 + ['inline-grid'])};" + self.some(.25, lambda: "grid-auto-flow:column;") \
+            + self.align(["justify-content", "align-content"], ["space-between", "space-around", "space-evenly"]) \
+            + self.align(["justify-items"]) + self.align(["align-items"], ["baseline"] * 3) + self.some(.5, lambda: f"gap:{self.r.choice([self.px(15), '3px 5%', '10% 4px'])};") \
             + (f"grid-template-columns:{self.tracks()};" if columns else "") + (f"grid-template-rows:{self.tracks()};" if rows else "") + self.some(.3, self.areas) \
             + self.some(.25, lambda: f"grid-auto-rows:{self.track()} {self.track()};") + self.some(.25, lambda: f"grid-auto-columns:{self.track()} {self.track()};")
         return f"<div style='{style}'>" + "".join(self.item(columns, rows, depth) for _ in range(self.r.randint(0, 12))) + "</div>"

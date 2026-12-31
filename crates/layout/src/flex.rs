@@ -237,7 +237,7 @@ impl Flex {
             Length::Auto => limits[self.main].size,
             l => resolve_if_known(l, self.known[self.main]).map(|b| (b - outside).max(0.0)),
         };
-        let align = match self.align_of(s.align_self) {
+        let align = match align_of(s.align_self, self.align_items) {
             AlignItems::Baseline if auto_margin[self.cross] != [false; 2] => AlignItems::FlexStart,
             align => align,
         };
@@ -285,17 +285,6 @@ impl Flex {
             content_height: 0.0,
             first: None,
             at: [0.0; 2],
-        }
-    }
-
-    fn align_of(&self, align: AlignSelf) -> AlignItems {
-        match align {
-            AlignSelf::Auto => self.align_items,
-            AlignSelf::Stretch => AlignItems::Stretch,
-            AlignSelf::FlexStart => AlignItems::FlexStart,
-            AlignSelf::FlexEnd => AlignItems::FlexEnd,
-            AlignSelf::Center => AlignItems::Center,
-            AlignSelf::Baseline => AlignItems::Baseline,
         }
     }
 
@@ -587,7 +576,7 @@ impl Flex {
     fn leave_positioned<M: TextMeasurer>(&self, tree: &mut BoxTree, id: BoxId, cx: &Cx<M>) {
         let content = tree.get(id).dimensions.content;
         let main = match self.justify {
-            JustifyContent::FlexStart | JustifyContent::SpaceBetween => 0.0,
+            JustifyContent::Normal | JustifyContent::FlexStart | JustifyContent::SpaceBetween => 0.0,
             JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => {
                 0.5
             }
@@ -601,13 +590,9 @@ impl Flex {
             let align = style_of(cx.styled, tree.get(child).style).align_self;
             let mut point = [0.0; 2];
             point[self.main] = if self.reverse { 1.0 - main } else { main };
-            point[self.cross] = match self.align_of(align) {
-                AlignItems::Stretch | AlignItems::FlexStart | AlignItems::Baseline => 0.0,
-                AlignItems::Center => 0.5,
-                AlignItems::FlexEnd => 1.0,
-            };
-            let x = content.x + self.size[X] * point[X];
-            let y = content.y + self.size[Y] * point[Y];
+            point[self.cross] = point_of(align_of(align, self.align_items));
+            let x = content.x + cut(self.size[X] * point[X]);
+            let y = content.y + cut(self.size[Y] * point[Y]);
             set_static_position(tree, child, x, y);
             tree.memo[child.index()].static_align = point;
         }
@@ -630,6 +615,27 @@ impl Flex {
             first,
             last: first,
         }
+    }
+}
+
+/// The alignment of an item in a container with this `align-items`, or the same across.
+pub(crate) fn align_of(own: AlignSelf, items: AlignItems) -> AlignItems {
+    match own {
+        AlignSelf::Auto => items,
+        AlignSelf::Stretch => AlignItems::Stretch,
+        AlignSelf::FlexStart => AlignItems::FlexStart,
+        AlignSelf::FlexEnd => AlignItems::FlexEnd,
+        AlignSelf::Center => AlignItems::Center,
+        AlignSelf::Baseline => AlignItems::Baseline,
+    }
+}
+
+/// The `Memo::static_align` of a box that is aligned so.
+pub(crate) fn point_of(align: AlignItems) -> f32 {
+    match align {
+        AlignItems::Stretch | AlignItems::FlexStart | AlignItems::Baseline => 0.0,
+        AlignItems::Center => 0.5,
+        AlignItems::FlexEnd => 1.0,
     }
 }
 
@@ -712,14 +718,14 @@ fn flex_line(items: &mut [Item], main: usize, room: f32) {
 
 /// Where the first of `n` items starts, and what is between two of them besides the gap, with
 /// `free` space, which may be negative.
-fn justified(justify: JustifyContent, free: f32, n: f32, reverse: bool) -> (f32, f32) {
+pub(crate) fn justified(justify: JustifyContent, free: f32, n: f32, reverse: bool) -> (f32, f32) {
     let shared = free.max(0.0);
     match justify {
         // Too long, they do not leave the container at its left or top edge.
         JustifyContent::SpaceAround | JustifyContent::SpaceEvenly if reverse && free < 0.0 => {
             (free, 0.0)
         }
-        JustifyContent::FlexStart => (0.0, 0.0),
+        JustifyContent::Normal | JustifyContent::FlexStart => (0.0, 0.0),
         JustifyContent::FlexEnd => (free, 0.0),
         JustifyContent::Center => (free / 2.0, 0.0),
         JustifyContent::SpaceBetween if n > 1.0 => (0.0, shared / (n - 1.0)),

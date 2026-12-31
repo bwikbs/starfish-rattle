@@ -1,8 +1,10 @@
-//! Which tracks the items of a grid are in (CSS Grid 1 §8.3, §8.5), by row and `sparse`.
+//! How many tracks a grid has, and which of them its items are in (CSS Grid 1 §7.2.3, §8.3, §8.5), always `sparse`.
 
-use starfish_style::{Areas, GridLine, GridStyle, TrackList};
+use starfish_style::{Areas, Breadth, GridLine, GridStyle, Length, TrackList};
 
+use super::tracks::units;
 use super::{FEW, MAX_WORK};
+use crate::sizes::{Limits, gap, resolve_if_known};
 
 /// The most that the spans of the items of a grid have in all along one axis, before that is `FEW`.
 // shortcut: the items after that have a span of 1; raise it if a page needs more.
@@ -23,11 +25,16 @@ pub(super) struct Axis<'a> {
     pub list: Option<&'a TrackList>,
     pub areas: Option<&'a Areas>,
     pub explicit: u32,
+    /// How often the tracks of an `auto-fill` or `auto-fit` are there.
+    pub repeats: u32,
 }
 
-/// The lines with a name, from 0 and in order.
+/// The lines with a name.
 struct Named<'a> {
+    /// From 0 and in order, with an `auto-fill` there once.
     lines: &'a [u32],
+    /// Where that starts, how many tracks it has, how often it is there, and if the name is between two of these.
+    repeat: Option<(i32, i32, i32, bool)>,
     /// That of an area, if it is none of `lines`.
     edge: Option<u32>,
     /// The last explicit one.
@@ -35,12 +42,22 @@ struct Named<'a> {
 }
 
 impl<'a> Axis<'a> {
-    pub(super) fn new(axis: usize, style: &'a GridStyle, limit: u32) -> Axis<'a> {
+    /// `room` is the size of the grid along it.
+    pub(super) fn new(axis: usize, style: &'a GridStyle, limit: u32, room: Limits, gap: Length) -> Axis<'a> {
         let list = if axis == 0 { style.columns.as_deref() } else { style.rows.as_deref() };
         let areas = style.areas.as_deref();
+        let repeats = list.filter(|list| list.repeat.is_some()).map_or(1, |list| repeats(list, limit, room, gap));
+        let mut axis = Axis { axis, list, areas, explicit: 0, repeats };
         let tracks = list.map_or(&[][..], |list| &list.tracks[..]).iter();
-        let count = tracks.fold(0u32, |n, (times, sizes)| n.saturating_add(times.saturating_mul(sizes.len() as u32)));
-        Axis { axis, list, areas, explicit: count.max(areas.map_or(0, |a| a.size[axis])).min(limit) }
+        let counts = tracks.map(|(times, sizes)| axis.often(*times).saturating_mul(sizes.len() as u32));
+        let count = counts.fold(0, u32::saturating_add);
+        axis.explicit = count.max(areas.map_or(0, |a| a.size[axis.axis])).min(limit);
+        axis
+    }
+
+    /// `times` of a `TrackList` in this grid.
+    pub(super) fn often(&self, times: u32) -> u32 {
+        if times == 0 { self.repeats } else { times }
     }
 
     fn named(&self, name: &str) -> Named<'a> {
@@ -50,35 +67,80 @@ impl<'a> Axis<'a> {
             Some(area[self.axis][side])
         };
         let edge = side("-start", 0).or_else(|| side("-end", 1));
-        Named { lines, edge: edge.filter(|e| lines.binary_search(e).is_err()), last: self.explicit as i32 }
+        let repeat = self.list.and_then(|list| {
+            let len = list.tracks.iter().find(|(times, _)| *times == 0)?.1.len();
+            let of = list.repeat.as_ref()?;
+            Some((of.line as i32, len as i32, self.repeats as i32, of.joints.contains(name)))
+        });
+        let mut named = Named { lines, repeat, edge: None, last: self.explicit as i32 };
+        named.edge = edge.filter(|e| named.before(*e as i32) == named.before(*e as i32 + 1));
+        named
     }
+}
+
+/// How often the tracks of the `auto-fill` in `list` are there (§7.2.3.2): as often as they fit in the size or the
+/// maximum of the grid, or until they reach its minimum.
+fn repeats(list: &TrackList, limit: u32, room: Limits, gap_: Length) -> u32 {
+    let most = room.size.or((room.max < f32::INFINITY).then_some(room.max.max(room.min)));
+    let size = most.unwrap_or(room.min);
+    // As in Chrome, a percentage is not of the maximum, and in the gap of a size only.
+    let basis = room.size.unwrap_or(room.min);
+    // After too much work, a long list is not looked at for each grid.
+    let is_long = || list.tracks.iter().map(|(_, sizes)| sizes.len()).sum::<usize>() > FEW as usize;
+    if size <= 0.0 || limit == FEW && is_long() {
+        return 1;
+    }
+    let gap = units(gap(gap_, room.size));
+    let of = |b: Breadth| if let Breadth::Length(l) = b { resolve_if_known(l, Some(basis)).map(units) } else { None };
+    let (mut each, mut left) = (1, units(size) + gap);
+    for (times, sizes) in &list.tracks {
+        // One that is repeated counts as no less than 1 px.
+        let least = if *times == 0 { 64 } else { 0 };
+        let size = sizes.iter().map(|s| of(s.max).max(of(s.min)).unwrap_or(0).max(least) + gap).sum::<i64>();
+        if *times == 0 {
+            each = size;
+        } else {
+            left = left.saturating_sub(size.saturating_mul(i64::from(*times)));
+        }
+    }
+    // As in Chrome, less than 1/64 of them more is not one more.
+    let n = if most.is_some() { left / each } else { (left.saturating_mul(64) / each).saturating_add(63) / 64 };
+    n.clamp(1, i64::from(limit)) as u32
 }
 
 /// After the last explicit line and before the first one, each line has every name (§8.3).
 impl Named<'_> {
     /// How many are before `line`.
     fn before(&self, line: i32) -> i32 {
-        let edge = self.edge.is_some_and(|e| (e as i32) < line);
-        self.lines.partition_point(|l| (*l as i32) < line) as i32 + i32::from(edge)
+        let below = |line: i32| self.lines.partition_point(|l| (*l as i32) < line) as i32;
+        let edge = i32::from(self.edge.is_some_and(|e| (e as i32) < line));
+        let Some((start, len, times, joint)) = self.repeat.filter(|repeat| line > repeat.0) else {
+            return below(line) + edge;
+        };
+        // From the first line of the repetitions on: how many of them are whole, and what is in the last one.
+        let (end, last) = (start + len, start + len * times);
+        let steps = line.min(last) - start - 1;
+        let whole = below(end) - below(start + 1) + i32::from(joint);
+        let behind = (below(line - (last - end)) - below(end)).max(0);
+        steps / len * whole + below(start + 1 + steps % len) + behind + edge
     }
 
     fn get(&self, i: i32) -> Option<i32> {
-        let mut i = usize::try_from(i).ok()?;
-        if let Some(edge) = self.edge {
-            let at = self.lines.partition_point(|l| *l < edge);
-            if i == at {
-                return Some(edge as i32);
-            }
-            i -= usize::from(i > at);
+        let (mut from, mut to) = (0, self.last + 1);
+        if i < 0 || i >= self.before(to) {
+            return None;
         }
-        self.lines.get(i).map(|l| *l as i32)
+        while from + 1 < to {
+            let middle = (from + to) / 2;
+            if self.before(middle) > i { to = middle } else { from = middle }
+        }
+        Some(from)
     }
 
     /// The `n`th after `line`.
     fn after(&self, line: i32, n: i32) -> i32 {
         let i = self.before(line + 1) + n - 1;
-        let count = self.lines.len() as i32 + i32::from(self.edge.is_some());
-        self.get(i).unwrap_or(self.last.max(line) + i + 1 - count)
+        self.get(i).unwrap_or(self.last.max(line) + i + 1 - self.before(self.last + 1))
     }
 
     /// The `n`th back from `line`.
@@ -140,9 +202,26 @@ pub(super) struct Places {
     pub count: [u32; 2],
 }
 
-/// Place the items: those with both places, then those with a row, then the others, none before the last one. What
-/// makes too much of all spans is cut from `items`. The rows that this goes through are added to `work`.
-pub(super) fn place(items: &mut [Want], explicit: [u32; 2], work: &mut usize) -> Places {
+/// `place`, or the same by column.
+pub(super) fn place_along(by_column: bool, items: &mut [Want], mut explicit: [u32; 2], work: &mut usize) -> Places {
+    if !by_column {
+        return place(items, explicit, work);
+    }
+    let turn = |w: &mut Want| {
+        w.at.reverse();
+        w.len.reverse();
+    };
+    items.iter_mut().for_each(turn);
+    explicit.reverse();
+    let mut places = place(items, explicit, work);
+    items.iter_mut().for_each(turn);
+    places.at.iter_mut().chain([&mut places.before, &mut places.count]).for_each(|pair| pair.reverse());
+    places
+}
+
+/// Place the items by row: those with both places, then those with a row, then the others, none before the last one.
+/// What makes too much of all spans is cut from `items`. The rows that this goes through are added to `work`.
+fn place(items: &mut [Want], explicit: [u32; 2], work: &mut usize) -> Places {
     let mut left = [if *work > MAX_WORK { FEW } else { MAX_SPANS }; 2];
     let mut before = [0u32; 2];
     for w in items.iter_mut() {
@@ -287,12 +366,12 @@ mod tests {
             ([Number(5000), Span(5000)], (Some(99), 100)),
             ([Number(-5000), Auto], (Some(-96), 1)),
         ] {
-            let axis = Axis { axis: 0, list: None, areas: None, explicit: 3 };
+            let axis = Axis { axis: 0, list: None, areas: None, explicit: 3, repeats: 1 };
             assert_eq!(want(&lines, axis, 100), want_, "{lines:?}");
         }
         // Nor are those that a name gives.
-        let list = TrackList { tracks: vec![], lines: [("a".to_string(), vec![0, 200])].into() };
-        let axis = Axis { axis: 0, list: Some(&list), areas: None, explicit: 100 };
+        let list = TrackList { lines: [("a".to_string(), vec![0, 200])].into(), ..TrackList::default() };
+        let axis = Axis { axis: 0, list: Some(&list), areas: None, explicit: 100, repeats: 1 };
         for (lines, want_) in [
             ([GridLine::Name("a".into(), 2), Auto], (Some(100), 1)),
             ([GridLine::Name("b".into(), 5000), Auto], (Some(100), 1)),
