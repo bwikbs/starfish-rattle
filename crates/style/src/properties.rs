@@ -874,16 +874,23 @@ fn flex_direction_of(comps: &[Component]) -> Option<FlexDirection> {
     ])
 }
 
+/// `first baseline` is `baseline`.
+fn without_first(comps: &[Component]) -> &[Component] {
+    match comps {
+        [first, line] if is_word(first, "first") && is_word(line, "baseline") => &comps[1..],
+        _ => comps,
+    }
+}
+
 /// The values of a `place-*` property: what is down, and across, which is the same if there is only one.
 fn place_of<A, B>(
     comps: &[Component],
     down: impl Fn(&[Component]) -> Option<A>,
     across: impl Fn(&[Component]) -> Option<B>,
 ) -> Option<(A, B)> {
-    match comps {
-        [_, _] => Some((down(&comps[..1])?, across(&comps[1..])?)),
-        _ => Some((down(comps)?, across(comps)?)),
-    }
+    // A value can have two words.
+    let both = |at: usize| Some((down(comps.get(..at)?)?, across(comps.get(at..)?)?));
+    both(1).or_else(|| both(2)).or_else(|| Some((down(comps)?, across(comps)?)))
 }
 
 fn justify_content_of(comps: &[Component]) -> Option<JustifyContent> {
@@ -893,7 +900,7 @@ fn justify_content_of(comps: &[Component]) -> Option<JustifyContent> {
 
 /// `baseline` is `start`, as nothing else is aligned with a grid.
 fn align_content_of(comps: &[Component]) -> Option<JustifyContent> {
-    one_of(comps, &[("baseline", JustifyContent::FlexStart)]).or_else(|| distribution_of(comps))
+    one_of(without_first(comps), &[("baseline", JustifyContent::FlexStart)]).or_else(|| distribution_of(comps))
 }
 
 fn distribution_of(comps: &[Component]) -> Option<JustifyContent> {
@@ -918,7 +925,7 @@ fn justify_items_of(comps: &[Component]) -> Option<AlignItems> {
 
 /// `normal` is `stretch`.
 fn align_items_of(comps: &[Component]) -> Option<AlignItems> {
-    one_of(comps, &[
+    one_of(without_first(comps), &[
         ("normal", AlignItems::Stretch),
         ("stretch", AlignItems::Stretch),
         ("flex-start", AlignItems::FlexStart),

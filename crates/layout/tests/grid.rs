@@ -331,6 +331,8 @@ fn alignment_of_items() {
         ("fit-content() and a span", "{grid-template-columns:fit-content(40px) fit-content(200px)|{grid-column:span 2|[50]~[50]~[50]}{|}{|}}", "0 0 300 10, 0 0 150 10, 0 10 40 0, 40 10 110 0"),
         ("fit-content() next to each other", "{grid-template-columns:repeat(3,fit-content(40px)) auto|{grid-column:span 3|[50]~[50]~[50]~[50]}{|}}", "0 0 300 20, 0 0 120 20, 120 0 180 20"),
         ("fit-content() that is full", "{justify-content:start;grid-template-columns:fit-content(0) minmax(auto,max-content)|{grid-column:2|[20]}{grid-column:span 2|[50]~[50]~[50]}}", "0 0 300 20, 30 0 120 10, 0 10 150 10"),
+        ("fit-content() that leaves some for the others", "{justify-content:start;grid-template-columns:auto fit-content(46px)|{grid-column:span 2|[59]~[36]}{min-width:33px|}}", "0 0 300 10, 0 0 95 10, 0 10 49 0"),
+        ("fit-content() that leaves some, a fixed limit", "{justify-content:start;grid-template-columns:minmax(0,40px) auto fit-content(46px)|{grid-column:span 3|[59]~[36]}{grid-column:2;min-width:33px|}}", "0 0 300 10, 0 0 99 10, 40 10 33 0"),
         ("fit-content() that is nearly full", "{justify-content:start;grid-template-columns:minmax(auto,max-content) fit-content(30px)|{|[20]}{|[10]}{grid-column:span 2|[30]~[30]~[30]~[30]}}", "0 0 300 20, 0 0 90 10, 90 0 30 10, 0 10 120 10"),
         ("a row of fit-content() in no height", "{grid-template-rows:fit-content(10%)|{overflow:hidden|[200]~[200]~[200]}{|[20]}}", "0 0 300 40, 0 0 300 4, 0 4 300 36"),
         ("rows of fit-content()", "{height:200px;grid-template-rows:fit-content(15px) fit-content(10%)|{|[200]~[200]~[200]}{|[20]}}", "0 0 300 200, 0 0 300 30, 0 30 300 10"),
@@ -367,6 +369,7 @@ fn baselines() {
     check(&[
         ("a row makes room", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{padding-top:20px|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|[10]}}", "0 0 300 50, 0 10 100 30, 100 20 100 20, 200 40 100 10"),
         ("in the first of its rows", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{grid-row:span 2|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}{|<b style='width:10px;height:9px;vertical-align:baseline'></b>}}", "0 0 300 39, 0 0 100 30, 100 10 100 20, 200 10 100 20, 100 34 100 5, 200 30 100 9"),
+        ("of the grid: the next item if the first has none", "{align-items:baseline;grid-template-columns:100px 100px|{display:grid;grid-template:1fr 1fr/auto auto|{|}{max-height:50%;align-self:baseline|}{|[9]}}{|}}", "0 0 300 20, 0 0 100 20, 0 0 54.5 10, 54.5 0 45.5 0, 0 10 54.5 10, 100 10 100 0"),
         ("only some", "{grid-template-columns:100px 100px 100px;grid-template-rows:50px|{align-self:baseline|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{align-self:baseline|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 0 100 30, 100 10 100 20, 200 0 100 50"),
         ("one without a line, and an image", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{height:30px;margin:5px 0|}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}<img src=a>}", "0 0 300 40, 0 5 100 30, 100 15 100 20, 200 15 40 20"),
         ("across it is the start", "{grid-template-columns:100px;justify-items:baseline|{|[10]}}", "0 0 300 10, 0 0 10 10"),
@@ -575,6 +578,9 @@ fn tables_that_do_not_stretch() {
         ("justify-items:start", "", "20%", [(0.0, 0.0), (40.0, 0.0)]),
         ("", "", "20%", [(0.0, 0.0), (60.0, 0.0)]),
         ("justify-items:end;grid-template-columns:150px", "", "20%", [(0.0, 0.0), (40.0, 0.0)]),
+        ("justify-items:end;grid-template-columns:30px", "width:20px", "", [(-50.0, 0.0), (-10.0, 0.0)]),
+        ("justify-items:center;grid-template-columns:30px", "max-width:20px", "", [(-25.0, 0.0), (15.0, 0.0)]),
+        ("grid-template-columns:30px", "width:20px;margin-left:auto", "", [(0.0, 0.0), (40.0, 0.0)]),
         ("align-items:end;grid-template-rows:30px", "height:5px", "", [(0.0, 20.0), (150.0, 20.0)]),
         ("align-items:center;grid-template-rows:30px", "height:4px", "", [(0.0, 10.0), (150.0, 10.0)]),
     ] {
@@ -656,6 +662,11 @@ fn many_tracks_end() {
         assert!(tree.preorder().len() > 10_000);
         lay_out(&format!("<div style='{grid}'></div>").repeat(20_000), "");
     }
+    // Few tracks, but each item is over all of them.
+    let css = format!("body,p{{margin:0}}div{{display:grid;grid-auto-flow:column;grid-template-rows:{}}}p{{grid-area:1/1/-1}}i{{grid-column:9000}}", "0 ".repeat(8000));
+    let last = "<div style='width:100px;grid-template-columns:repeat(9000,1px)'><i></i>";
+    let tree = lay_out(&(format!("<div>{}</div>", "<p></p>".repeat(100)).repeat(100) + last), &css);
+    assert_eq!(tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).fold(0.0, f32::max), 99.0);
     // The list is gone through for each grid, until that is too much.
     let css = format!("body,p{{margin:0}}p{{display:grid;width:4100px;grid-template-columns:{} repeat(auto-fill,1px)}}i{{grid-column:-1}}", "1px ".repeat(4000));
     let few = "<p style='width:50px;grid-template-columns:repeat(auto-fill,1px)'><i></i>";

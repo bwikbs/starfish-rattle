@@ -276,16 +276,18 @@ fn fit_bases(tracks: &mut [Track], gap: i64, items: &[Need], group: &[(u32, usiz
     }
 }
 
-/// Share the rest of `space` among those that are `first`, or among all if none of these can take some: then in the
-/// order they are in, as in Chrome. None takes more than its `most`.
+/// Share the rest of `space` among those that are `first`, and what these cannot take among all: if they take nothing,
+/// in the order they are in, as in Chrome. None takes more than its `most`.
 fn grow(space: &mut i64, parts: &mut [Part], most: impl Fn(&Part) -> i64, first: impl Fn(&Part) -> bool) {
     if parts.iter().any(|p| first(p) && most(p) > 0) {
         parts.iter_mut().for_each(|p| p.can = if first(p) { most(p) } else { 0 });
         parts.sort_by_key(|p| (p.can, p.track));
+        share(space, parts);
+        parts.iter_mut().for_each(|p| p.can = if first(p) { 0 } else { most(p) });
     } else {
         parts.iter_mut().for_each(|p| p.can = most(p));
-        parts.sort_by_key(|p| p.can);
     }
+    parts.sort_by_key(|p| p.can);
     share(space, parts);
 }
 

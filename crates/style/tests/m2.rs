@@ -379,14 +379,14 @@ fn alignment_values() {
     );
     assert_eq!(p_style("justify-content: center").justify_content, J::Center);
     let bad = [
-        "left", "right", "space-between", "end end", "bogus",
+        "left", "right", "space-between", "end end", "bogus", "first", "first end", "baseline first", "first first baseline",
         // Not supported.
-        "first baseline", "last baseline", "safe end",
+        "last baseline", "safe end",
     ];
     use AlignItems as I;
     let items = [
         ("normal", I::Stretch), ("stretch", I::Stretch), ("flex-start", I::FlexStart), ("start", I::FlexStart),
-        ("flex-end", I::FlexEnd), ("end", I::FlexEnd), ("self-start", I::FlexStart), ("self-end", I::FlexEnd), ("baseline", I::Baseline),
+        ("flex-end", I::FlexEnd), ("end", I::FlexEnd), ("self-start", I::FlexStart), ("self-end", I::FlexEnd), ("baseline", I::Baseline), ("first baseline", I::Baseline),
     ];
     check("align-items", "center", |s| s.align_items, &items, &bad);
     check("align-items", "center", |s| s.align_items, &[], &["auto"]);
@@ -413,10 +413,12 @@ fn alignment_values() {
     // What is down comes first, and one value is for both.
     check("place-content", "center", |s| (s.align_content, s.justify_content), &[
         ("end", (J::FlexEnd, J::FlexEnd)), ("start right", (J::FlexStart, J::FlexEnd)), ("stretch space-around", (J::Normal, J::SpaceAround)),
-        ("baseline", (J::FlexStart, J::FlexStart)), ("baseline end", (J::FlexStart, J::FlexEnd)),
-    ], &["left", "left center", "center baseline", "auto", "start end center", ""]);
+        ("baseline", (J::FlexStart, J::FlexStart)), ("baseline end", (J::FlexStart, J::FlexEnd)), ("first baseline", (J::FlexStart, J::FlexStart)),
+        ("first baseline end", (J::FlexStart, J::FlexEnd)),
+    ], &["left", "left center", "center baseline", "center first baseline", "auto", "start end center", ""]);
     check("place-items", "center", |s| (s.align_items, s.justify_items), &[
         ("end", (I::FlexEnd, I::FlexEnd)), ("start right", (I::FlexStart, I::FlexEnd)), ("baseline stretch", (I::Baseline, I::Stretch)),
+        ("first baseline end", (I::Baseline, I::FlexEnd)), ("end first baseline", (I::FlexEnd, I::Baseline)), ("first baseline", (I::Baseline, I::Baseline)),
     ], &["left", "left center", "auto", "center auto", "space-between", "start end center", ""]);
     check("place-self", "center", |s| (s.align_self, s.justify_self), &[
         ("auto", (S::Auto, S::Auto)), ("start left", (S::FlexStart, S::FlexStart)), ("auto end", (S::Auto, S::FlexEnd)),

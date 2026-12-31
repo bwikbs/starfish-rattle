@@ -27,10 +27,10 @@ use tracks::{AUTO, Need, Room, Track, size_tracks, units};
 const X: usize = 0;
 const Y: usize = 1;
 
-/// The most tracks that the grids of a page have in all, with the rows that are gone through to place their items, each
-/// time that one is laid out, before their numbers go no further than `FEW`. A few bytes make a grid of `MAX_LINE`
-/// tracks each way, or items that are in the way of each other in as many rows. 10,000 items of one cell in
-/// three columns are 30,000 of it.
+/// The most tracks that the grids of a page have in all, with those that each item is over and the rows that are gone
+/// through to place it, each time that one is laid out, before their numbers go no further than `FEW`. A few bytes make
+/// a grid of `MAX_LINE` tracks each way, or items that are in the way of each other in as many rows. 10,000 items of
+/// one cell in three columns are 50,000 of it.
 // shortcut: the lines of the grids after that are cut, and an item for which the first place is not free goes below or
 // after all others; raise it if a page needs more.
 const MAX_WORK: usize = 20_000_000;
@@ -211,6 +211,8 @@ impl Grid {
         tree.grid_work += places.count[X] as usize + places.count[Y] as usize;
         let columns = sets(axes[X], style.auto_columns.as_deref(), &places, &mut items);
         let rows = sets(axes[Y], style.auto_rows.as_deref(), &places, &mut items);
+        // What sizes the tracks goes through those of each item. In one grid `MAX_SPANS` bounds that.
+        tree.grid_work += items.iter().flat_map(|i| i.range).map(|[first, last]| last - first).sum::<usize>();
         Grid { gaps, content, sets: [columns, rows], tracks: [(vec![], 0), (vec![], 0)], items }
     }
 
@@ -296,7 +298,13 @@ impl Grid {
             for item in self.items.iter_mut().filter(|i| i.align[Y] == AlignItems::Baseline) {
                 let rows = &self.sets[Y][item.range[Y][0]..item.range[Y][1]];
                 let is_known = rows.iter().all(|(size, _)| is_fixed(size.min) && is_fixed(size.max));
-                let Some(ascent) = ascent_of(tree, item, [is_known, has_areas], styled) else { continue };
+                let Some(ascent) = ascent_of(tree, item, [is_known, has_areas], styled) else {
+                    // Nor is it the one that the grid has its own from.
+                    if has_areas {
+                        item.align[Y] = AlignItems::FlexStart;
+                    }
+                    continue;
+                };
                 let line = lines.entry(item.first[Y]).or_insert(ascent);
                 if round == 0 {
                     *line = line.max(ascent);
@@ -470,7 +478,13 @@ fn width_in<M: TextMeasurer>(tree: &mut BoxTree, item: &Item, cx: &Cx<M>) -> f32
         None if tree.get(item.id).part == Some(TablePart::Table) => table_widths(tree, item.id, false, cx).fit(room),
         None => content_widths(tree, item.id, height, cx).fit(room),
     };
-    limits.clamp(own)
+    let width = limits.clamp(own);
+    // A table is no narrower than its columns.
+    if tree.get(item.id).part == Some(TablePart::Table) {
+        width.max(content_widths(tree, item.id, None, cx).min)
+    } else {
+        width
+    }
 }
 
 /// The limits of the content width of `item`, what its area leaves for that, and its height as far as `across` knew it.
