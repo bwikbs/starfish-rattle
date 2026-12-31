@@ -29,8 +29,8 @@ starfish render http://127.0.0.1:8000/ -o out.png
   all combinators, `:first-child`, `:nth-child()`, `:not()` and the like, `::before` and `::after`, `@media`, `var()`,
   `calc()`, `!important`, `style=`, and presentational attributes.
 
-Not yet: `subgrid` and `dense` in a grid, `align-content` in a flexbox, turning and scaling by `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial gradients,
-background images, CFF fonts, right-to-left text,
+Not yet: `subgrid` and `dense` in a grid, `align-content` in a flexbox, turning and scaling by `transform` outside of an `<svg>`, justified text, `position: sticky`, dashed and dotted borders, radial and conic gradients,
+the `alt` text of missing images, `display: flow-root`, list markers inside of the text, background images, CFF fonts, right-to-left text,
 kerning between a letter and a space, other encodings such as EUC-KR, what is in an `<iframe>`, `<video>` or `<canvas>`, dashes, gradients, masks, images and text in an `<svg>`, SVG files, JavaScript, `https:`, and
 compressed responses.
 [docs/PLAN-M2.md](docs/PLAN-M2.md), 1.2, [docs/PLAN-M2B.md](docs/PLAN-M2B.md), 2.4 and 8,
@@ -47,8 +47,8 @@ compressed responses.
 - A font from another server than that of the page is used only if that server allows it with `Access-Control-Allow-Origin`, as in
   a browser. For a local file every server is another one. Only the fonts that the text needs are asked for.
 - A server has 10 seconds for a page, and then 30 for all that is in it. A lookup of a name can take longer.
-- These limits are for loading. **Nothing limits the time and memory of drawing**: a page of a few megabytes that is made for it can
-  take minutes or gigabytes. For a page that you do not trust, set limits from outside, such as with `timeout` and `ulimit -v`.
+- These limits are for loading. **Nothing limits the time and memory of drawing**: a page of under a megabyte that is made for it
+  can take a minute, and one of a few megabytes gigabytes. For a page that you do not trust, set limits from outside, such as with `timeout` and `ulimit -v`.
 - A page that comes with an error, such as 404, is drawn. Its status is on stderr, and the exit code is 0.
 
 ## Notes
