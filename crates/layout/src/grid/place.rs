@@ -1,6 +1,6 @@
 //! Which tracks the items of a grid are in (CSS Grid 1 §8.3, §8.5), by row and `sparse`.
 
-use starfish_style::GridLine;
+use starfish_style::{Areas, GridLine, GridStyle, TrackList};
 
 use super::{FEW, MAX_WORK};
 
@@ -16,25 +16,117 @@ pub(super) struct Want {
     pub len: [u32; 2],
 }
 
-/// The place that two lines give along an axis with this many `explicit` tracks. No number is above `limit`.
-pub(super) fn want(lines: [GridLine; 2], explicit: u32, limit: u32) -> (Option<i32>, u32) {
-    let end = explicit as i32;
-    let line = |n: i32| {
-        let n = n.clamp(-(limit as i32), limit as i32);
-        if n > 0 { n - 1 } else { end + 1 + n }
+/// What names the lines along an axis, and how many explicit tracks there are.
+#[derive(Clone, Copy)]
+pub(super) struct Axis<'a> {
+    pub axis: usize,
+    pub list: Option<&'a TrackList>,
+    pub areas: Option<&'a Areas>,
+    pub explicit: u32,
+}
+
+/// The lines with a name, from 0 and in order.
+struct Named<'a> {
+    lines: &'a [u32],
+    /// That of an area, if it is none of `lines`.
+    edge: Option<u32>,
+    /// The last explicit one.
+    last: i32,
+}
+
+impl<'a> Axis<'a> {
+    pub(super) fn new(axis: usize, style: &'a GridStyle, limit: u32) -> Axis<'a> {
+        let list = if axis == 0 { style.columns.as_deref() } else { style.rows.as_deref() };
+        let areas = style.areas.as_deref();
+        let tracks = list.map_or(&[][..], |list| &list.tracks[..]).iter();
+        let count = tracks.fold(0u32, |n, (times, sizes)| n.saturating_add(times.saturating_mul(sizes.len() as u32)));
+        Axis { axis, list, areas, explicit: count.max(areas.map_or(0, |a| a.size[axis])).min(limit) }
+    }
+
+    fn named(&self, name: &str) -> Named<'a> {
+        let lines = self.list.and_then(|list| list.lines.get(name)).map_or(&[][..], |lines| &lines[..]);
+        let side = |suffix: &str, side: usize| {
+            let area = self.areas?.lines.get(name.strip_suffix(suffix)?)?;
+            Some(area[self.axis][side])
+        };
+        let edge = side("-start", 0).or_else(|| side("-end", 1));
+        Named { lines, edge: edge.filter(|e| lines.binary_search(e).is_err()), last: self.explicit as i32 }
+    }
+}
+
+/// After the last explicit line and before the first one, each line has every name (§8.3).
+impl Named<'_> {
+    /// How many are before `line`.
+    fn before(&self, line: i32) -> i32 {
+        let edge = self.edge.is_some_and(|e| (e as i32) < line);
+        self.lines.partition_point(|l| (*l as i32) < line) as i32 + i32::from(edge)
+    }
+
+    fn get(&self, i: i32) -> Option<i32> {
+        let mut i = usize::try_from(i).ok()?;
+        if let Some(edge) = self.edge {
+            let at = self.lines.partition_point(|l| *l < edge);
+            if i == at {
+                return Some(edge as i32);
+            }
+            i -= usize::from(i > at);
+        }
+        self.lines.get(i).map(|l| *l as i32)
+    }
+
+    /// The `n`th after `line`.
+    fn after(&self, line: i32, n: i32) -> i32 {
+        let i = self.before(line + 1) + n - 1;
+        let count = self.lines.len() as i32 + i32::from(self.edge.is_some());
+        self.get(i).unwrap_or(self.last.max(line) + i + 1 - count)
+    }
+
+    /// The `n`th back from `line`.
+    fn back(&self, line: i32, n: i32) -> i32 {
+        let i = self.before(line) - n;
+        self.get(i).unwrap_or(line.min(0) + i)
+    }
+}
+
+/// The place that two lines give along an axis. No number is above `limit`.
+pub(super) fn want(lines: &[GridLine; 2], axis: Axis, limit: u32) -> (Option<i32>, u32) {
+    let (last, most) = (axis.explicit as i32, limit as i32);
+    let line = |side: usize| {
+        let (name, n) = match &lines[side] {
+            GridLine::Number(n) => {
+                let n = (*n).clamp(-most, most);
+                return Some(if n > 0 { n - 1 } else { last + 1 + n });
+            }
+            GridLine::Name(name, n) => (name, *n),
+            _ => return None,
+        };
+        let edge = if n == 0 { axis.named(&format!("{name}{}", ["-start", "-end"][side])).get(0) } else { None };
+        let found = edge.unwrap_or_else(|| match axis.named(name) {
+            named if n < 0 => named.back(last + 1, -n),
+            named => named.after(-1, n.max(1)),
+        });
+        Some(found.clamp(-most, most))
     };
     let span = |n: u32| n.min(limit);
-    match lines {
-        [GridLine::Number(a), GridLine::Number(b)] => {
-            let (a, b) = (line(a), line(b));
-            (Some(a.min(b)), a.abs_diff(b).max(1))
+    match (line(0), line(1)) {
+        (Some(a), Some(b)) => (Some(a.min(b)), a.abs_diff(b).max(1)),
+        (Some(a), None) => match &lines[1] {
+            GridLine::Span(n) => (Some(a), span(*n)),
+            GridLine::SpanName(name, n) => (Some(a), span(axis.named(name).after(a, *n as i32).abs_diff(a))),
+            _ => (Some(a), 1),
+        },
+        (None, Some(b)) => {
+            let len = match &lines[0] {
+                GridLine::Span(n) => span(*n),
+                GridLine::SpanName(name, n) => span(axis.named(name).back(b, *n as i32).abs_diff(b)),
+                _ => 1,
+            };
+            (Some(b - len as i32), len)
         }
-        [GridLine::Number(a), GridLine::Span(n)] => (Some(line(a)), span(n)),
-        [GridLine::Number(a), GridLine::Auto] => (Some(line(a)), 1),
-        [GridLine::Span(n), GridLine::Number(b)] => (Some(line(b) - span(n) as i32), span(n)),
-        [GridLine::Auto, GridLine::Number(b)] => (Some(line(b) - 1), 1),
-        [GridLine::Span(n), _] | [GridLine::Auto, GridLine::Span(n)] => (None, span(n)),
-        [GridLine::Auto, GridLine::Auto] => (None, 1),
+        (None, None) => match lines {
+            [GridLine::Span(n), _] | [GridLine::Auto, GridLine::Span(n)] => (None, span(*n)),
+            _ => (None, 1),
+        },
     }
 }
 
@@ -195,7 +287,20 @@ mod tests {
             ([Number(5000), Span(5000)], (Some(99), 100)),
             ([Number(-5000), Auto], (Some(-96), 1)),
         ] {
-            assert_eq!(want(lines, 3, 100), want_, "{lines:?}");
+            let axis = Axis { axis: 0, list: None, areas: None, explicit: 3 };
+            assert_eq!(want(&lines, axis, 100), want_, "{lines:?}");
+        }
+        // Nor are those that a name gives.
+        let list = TrackList { tracks: vec![], lines: [("a".to_string(), vec![0, 200])].into() };
+        let axis = Axis { axis: 0, list: Some(&list), areas: None, explicit: 100 };
+        for (lines, want_) in [
+            ([GridLine::Name("a".into(), 2), Auto], (Some(100), 1)),
+            ([GridLine::Name("b".into(), 5000), Auto], (Some(100), 1)),
+            ([GridLine::Name("b".into(), -5000), Auto], (Some(-100), 1)),
+            ([Number(1), GridLine::SpanName("b".into(), 5000)], (Some(0), 100)),
+            ([GridLine::SpanName("b".into(), 5000), Number(1)], (Some(-100), 100)),
+        ] {
+            assert_eq!(want(&lines, axis, 100), want_, "{lines:?}");
         }
     }
 

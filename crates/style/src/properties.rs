@@ -13,7 +13,7 @@ use crate::computed::{
     TextAlign, TextDecorationLine, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };
 use crate::effects;
-use crate::grid;
+use crate::grid::{self, GridStyle};
 use crate::svg::{self, SvgStyle};
 use crate::values::{QUIRKY_EM, Units, length, number, positive_length, positive_number};
 
@@ -177,7 +177,9 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
             style.flex_basis = from.flex_basis;
         }
         "order" => style.order = from.order,
-        name if name.starts_with("grid-") => return grid::copy(style, from, name),
+        name if name.starts_with("grid") => {
+            return grid::copy(style, from.grid.as_deref().unwrap_or(&GridStyle::default()), name);
+        }
         "row-gap" => style.row_gap = from.row_gap,
         "column-gap" => style.column_gap = from.column_gap,
         "gap" => {
@@ -412,7 +414,6 @@ pub(crate) fn apply_declaration(
         }
         // `auto` is not valid here.
         "order" => set(&mut style.order, single(comps, integer_of)),
-        name if name.starts_with("grid-") => grid::apply(style, name, &decl.value, units).is_some(),
         "row-gap" => set(&mut style.row_gap, single(comps, gap)),
         "column-gap" => set(&mut style.column_gap, single(comps, gap)),
         "gap" => {

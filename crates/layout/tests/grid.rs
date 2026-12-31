@@ -33,9 +33,10 @@ fn lay_out(html: &str, css: &str) -> BoxTree {
 const CSS: &str = "body{margin:0;position:relative;font-size:0;line-height:0} body>div{display:grid;width:300px} \
     b{display:inline-block;height:10px;vertical-align:top}";
 
-/// `{css|..}` is a `<div>`, and `[70]` a 70 x 10 block in a line. `~` is where a line can end.
+/// `{css|..}` is a `<div>`, and `[70]` a 70 x 10 block in a line. `~` is where a line can end, a backtick is a quote,
+/// and «a» is the name of a line.
 fn expand(page: &str) -> String {
-    [("{", "<div style='"), ("|", "'>"), ("}", "</div>"), ("[", "<b style='width:"), ("]", "px'></b>"), ("~", "<wbr>")]
+    [("{", "<div style='"), ("|", "'>"), ("}", "</div>"), ("[", "<b style='width:"), ("]", "px'></b>"), ("~", "<wbr>"), ("`", "&quot;"), ("«", "["), ("»", "]")]
         .iter()
         .fold(page.to_string(), |page, (from, to)| page.replace(from, to))
 }
@@ -253,6 +254,52 @@ fn places() {
     check(&pages.iter().map(|(name, page, want)| (*name, &page[..], *want)).collect::<Vec<_>>());
 }
 
+/// `grid_named_area_*` of starfish-rs, and docs/PLAN-M6.md 1.6 with names. The style of the grid is before the first `|`.
+#[test]
+fn names_of_lines_and_areas() {
+    let pages = [
+        ("grid_named_area_placement", "width:200px;grid-template-columns:100px 100px;grid-template-rows:30px 30px;grid-template-areas:`a b` `a c`|{grid-area:a|}{grid-area:b|}{grid-area:c|}}", "0 0 200 60, 0 0 100 60, 100 0 100 30, 100 30 100 30"),
+        ("grid_named_area_multi_column", "width:200px;grid-template-columns:100px 100px;grid-template-rows:30px 30px;grid-template-areas:`hd hd` `main side`|{grid-area:hd|}{grid-area:main|}{grid-area:side|}}", "0 0 200 60, 0 0 200 30, 0 30 100 30, 100 30 100 30"),
+        ("grid_named_area_missing_takes_the_first_implicit_lines", "width:200px;grid-template-columns:100px 100px;grid-template-rows:30px;grid-template-areas:`x y`|{grid-area:nope|}}", "0 0 200 50, 210 40 10 10"),
+        ("grid_area_height_is_the_items_containing_block_height", "grid-template:`a` 200px|{grid-area:a|{height:50%|}}{grid-area:a;padding:10px|{height:50%|}}{grid-area:a;height:25%|}}", "0 0 300 200, 0 0 10 200, 0 0 10 100, 10 10 0 180, 10 10 0 90, 0 0 10 50"),
+        ("areas", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-area:b|}{grid-area:c|}{grid-area:a|}{|}}", "0 0 300 20, 20 0 10 20, 0 10 10 10, 0 0 20 10, 10 10 10 10"),
+        ("no such area", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-area:zz|}{|}}", "0 0 300 40, 40 30 10 10, 0 0 10 10"),
+        ("the case of an area", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-area:A|}{|}}", "0 0 300 40, 40 30 10 10, 0 0 10 10"),
+        ("the edges of areas", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-column:a-start/b-end;grid-row:c|}{grid-column:a-end|}{grid-column:b-start/span 2|}}", "0 0 300 30, 0 10 30 10, 20 0 10 10, 20 20 20 10"),
+        ("the columns of an area, then its rows", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-column:a|}{grid-row:b|}{|}}", "0 0 300 30, 0 20 20 10, 0 0 10 20, 20 20 10 10"),
+        ("a number is not for areas", "grid-template:`a a b` 10px `c . b` 10px/10px 10px 10px|{grid-row:1;grid-column:a 1|}{grid-row:2;grid-column:a 2|}{grid-row:3;grid-column:a-start 1|}{grid-row:4;grid-column:a-start/span b-end|}{grid-row:5;grid-column:span a-start/b-end|}}", "0 0 300 50, 40 0 10 10, 50 10 10 10, 0 20 10 10, 0 30 30 10, 0 40 30 10"),
+        ("an area is wider than the columns", "grid-template-columns:20px;grid-template-areas:`a b c d`|{grid-area:d|}{grid-area:a|}{grid-column:-1|}{grid-column:-4|}}", "0 0 300 20, 40 0 10 10, 0 0 20 10, 50 0 10 10, 20 10 10 10"),
+        ("rows of areas have the automatic sizes", "grid-auto-rows:20px 30px 40px;grid-template-rows:5px;grid-template-areas:`a` `b` `c`|{grid-area:a|}{grid-area:b|}{grid-area:c|}{|}{|}}", "0 0 300 115, 0 0 10 5, 0 5 10 20, 0 25 10 30, 0 55 10 40, 0 95 10 20"),
+        ("a row before those of areas", "grid-auto-rows:20px 30px 40px;grid-template-areas:`a` `b`|{grid-area:a|}{grid-area:b|}{grid-row:-4|}}", "0 0 300 90, 0 40 10 20, 0 60 10 30, 0 0 10 40"),
+        ("rows keep their limits", "grid-auto-rows:minmax(auto,93px)|{grid-row:6/span 4|{height:47px|}}{|{height:5px|}}}", "0 0 300 837, 0 465 10 372, 0 465 10 47, 0 0 10 93, 0 0 10 5"),
+        ("rows of areas and those after them are apart", "grid-auto-rows:auto;grid-template-areas:`.`|{grid-row:1/span 5|{height:32px|}}{grid-row:3/span 5|{height:21px|}}}", "0 0 300 40.41, 0 0 10 32, 0 0 10 32, 10 12.78 10 27.63, 10 12.78 10 21"),
+        ("areas give columns to the others", "grid-template-areas:`a a b`|{|}{|}{|}{|}}", "0 0 300 20, 0 0 10 10, 10 0 10 10, 20 0 10 10, 0 10 10 10"),
+        ("areas of no use", "grid-template-areas:`a b`;grid-template-areas:`a b` `b a`;grid-template-areas:`a b` `c`|{grid-area:b|}{|}}", "0 0 300 10, 10 0 10 10, 0 0 10 10"),
+        ("a line and the edge of an area", "grid-template-columns:10px «a-start» 10px 10px «a-start» 10px;grid-template-areas:`. a a .`|{grid-row:1;grid-column:a-start 2|}{grid-row:2;grid-column:a|}{grid-row:3;grid-column:a-start 3|}{grid-row:4;grid-column:a-start -1|}{grid-row:5;grid-column:a-start -2|}{grid-row:6;grid-column:a-start -3|}}", "0 0 300 60, 40 0 10 10, 20 10 20 10, 60 20 10 10, 40 30 10 10, 20 40 10 10, 0 50 10 10"),
+        ("the edge of an area before a line", "grid-template-columns:10px 10px 10px «a-start» 10px;grid-template-areas:`. a a .`|{grid-row:1;grid-column:a-start 1|}{grid-row:2;grid-column:a-start 2|}{grid-row:3;grid-column:a-start 3|}{grid-row:4;grid-column:a-start -1|}{grid-row:5;grid-column:a-start -2|}{grid-row:6;grid-column:a-start -3|}}", "0 0 300 60, 20 0 10 10, 40 10 10 10, 60 20 10 10, 40 30 10 10, 20 40 10 10, 0 50 10 10"),
+        ("the last line, and before the first", "grid-template-columns:10px 10px «y»|{grid-row:1;grid-column:y -1|}{grid-row:2;grid-column:span y/-6|}{grid-row:3;grid-column:span y 2/-4|}}", "0 0 300 30, 60 0 10 10, 0 10 10 10, 10 20 20 10"),
+        ("lines before and in an area", "grid-template-columns:«a-start» 10px 10px «a-end» 10px 10px;grid-template-areas:`. a a .`|{grid-row:1;grid-column:a|}{grid-row:2;grid-column:a-start 2|}{grid-row:3;grid-column:a-end 2|}{grid-row:4;grid-column:a-start -2|}{grid-row:5;grid-column:span 2 a-start/5|}{grid-row:6;grid-column:1/span 2 a-end|}}", "0 0 300 60, 0 0 20 10, 10 10 10 10, 30 20 10 10, 0 30 10 10, 0 40 40 10, 0 50 30 10"),
+        ("a line that is called as an area", "grid-template-columns:«a» 10px 10px 10px 10px;grid-template-areas:`. a a .`|{grid-row:1;grid-column:a|}{grid-row:2;grid-column:a 1|}}", "0 0 300 20, 10 0 20 10, 0 10 10 10"),
+        ("foo-start and foo-end", "grid-template-columns:10px «foo-start» 10px 10px «foo-end»|{grid-row:1;grid-column:foo|}{grid-row:2;grid-column:foo/auto|}{grid-row:3;grid-column:auto/foo|}}", "0 0 300 30, 10 0 20 10, 10 10 10 10, 20 20 10 10"),
+        ("only foo-end", "grid-template-columns:10px «foo-end» 10px 10px|{grid-row:1;grid-column:foo|}{grid-row:2;grid-column:auto/foo|}{grid-row:3;grid-column:foo/auto|}}", "0 0 300 30, 10 0 30 10, 0 10 10 10, 40 20 10 10"),
+        ("lines by name", "grid-template-columns:«x» 10px «y» 10px «x» 10px «y»|{grid-row:1;grid-column:y|}{grid-row:2;grid-column:x 2|}{grid-row:3;grid-column:x/y|}{grid-row:4;grid-column:x/y 2|}{grid-row:5;grid-column:y/x|}{grid-row:6;grid-column:x 2/x 2|}}", "0 0 300 60, 10 0 10 10, 20 10 10 10, 0 20 10 10, 0 30 30 10, 0 40 10 10, 20 50 10 10"),
+        ("lines by name and number", "grid-template-columns:«x» 10px «y» 10px «x» 10px «y»|{grid-row:1;grid-column:x -1|}{grid-row:2;grid-column:x 3|}{grid-row:3;grid-column:x 4|}{grid-row:4;grid-column:x -2|}{grid-row:5;grid-column:x -3|}{grid-row:6;grid-column:x -4|}}", "0 0 300 60, 40 0 10 10, 60 10 10 10, 70 20 10 10, 20 30 10 10, 10 40 10 10, 0 50 10 10"),
+        ("spans ahead to a name", "grid-template-columns:«x» 10px «y» 10px «x» 10px «y»|{grid-row:1;grid-column:x 2/span y|}{grid-row:2;grid-column:1/span x|}{grid-row:3;grid-column:1/span x 2|}{grid-row:4;grid-column:1/span x 3|}{grid-row:5;grid-column:7/span x|}{grid-row:6;grid-column:-7/span x|}}", "0 0 300 60, 50 0 10 10, 30 10 20 10, 30 20 40 10, 30 30 50 10, 90 40 10 10, 0 50 30 10"),
+        ("spans back to a name", "grid-template-columns:«x» 10px «y» 10px «x» 10px «y»|{grid-row:1;grid-column:span x/4|}{grid-row:2;grid-column:span x 2/4|}{grid-row:3;grid-column:span x 3/4|}{grid-row:4;grid-column:span y/x|}{grid-row:5;grid-column:span x/9|}{grid-row:6;grid-column:span 2 x/-1|}{grid-row:7;grid-column:span y/-6|}}", "0 0 300 70, 50 0 10 10, 30 10 30 10, 20 20 40 10, 20 30 10 10, 50 40 60 10, 30 50 30 10, 0 60 10 10"),
+        ("two spans with names", "grid-template-columns:«x» 10px «y» 10px «x» 10px «y»|{grid-row:1;grid-column:span x/span 2|}{grid-row:2;grid-column:span 2/span x|}{grid-row:3;grid-column:span y/span x|}{grid-row:4;grid-column:auto/span x|}{grid-row:5;grid-column:span y/auto|}}", "0 0 300 50, 0 0 10 10, 0 10 20 10, 0 20 10 10, 0 30 10 10, 0 40 10 10"),
+        ("lines without a name", "grid-template-columns:repeat(3,10px)|{grid-row:1;grid-column:zz|}{grid-row:2;grid-column:zz/span 2|}{grid-row:3;grid-column:span zz|}{grid-row:4;grid-column:2/span zz|}{grid-row:5;grid-column:zz 3|}{grid-row:6;grid-column:zz -2|}{grid-row:7;grid-column:zz/zz 2|}{grid-row:8;grid-column:span zz 2/-1|}}", "0 0 300 80, 60 0 10 10, 60 10 20 10, 0 20 10 10, 30 30 30 10, 80 40 10 10, 0 50 10 10, 60 60 10 10, 0 70 50 10"),
+        ("a line has a name once", "grid-template-columns:«a a» 10px repeat(2,«a» 10px «a»)|{grid-row:1;grid-column:a 2|}{grid-row:2;grid-column:a 3|}{grid-row:3;grid-column:a 4|}{grid-row:4;grid-column:a 5|}}", "0 0 300 40, 10 0 10 10, 20 10 10 10, 30 20 10 10, 40 30 10 10"),
+        ("names in repeat()", "grid-template-columns:repeat(30,«k» 1px «l»)|{grid-row:1;grid-column:k 29|}{grid-row:2;grid-column:l 30|}{grid-row:3;grid-column:l 31|}{grid-row:4;grid-column:k -1|}{grid-row:5;grid-column:k -30|}{grid-row:6;grid-column:k -31|}{grid-row:7;grid-column:span l 3/k -1|}}", "0 0 300 70, 38 0 1 10, 40 10 10 10, 50 20 10 10, 39 30 1 10, 10 40 1 10, 0 50 10 10, 36 60 3 10"),
+        ("names of rows", "grid-template-rows:«p» 10px «q» 10px;grid-template-columns:repeat(3,10px)|{grid-row:q|}{grid-row:p/span q|}{grid-column:p|}}", "0 0 300 20, 0 10 10 10, 0 0 10 10, 40 0 10 10"),
+        ("names of colors, and case", "grid-template-columns:«red» 10px «\\31 a» 10px «Red» 10px «none» 10px|{grid-row:1;grid-column:red|}{grid-row:2;grid-column:Red|}{grid-row:3;grid-column:\\31 a|}{grid-row:4;grid-column:none|}{grid-row:5;grid-column:RED|}}", "0 0 300 50, 0 0 10 10, 20 10 10 10, 10 20 10 10, 30 30 10 10, 50 40 10 10"),
+        ("names that are not valid", "grid-template-columns:repeat(3,10px)|{grid-column:2;grid-column:a b|}{grid-column:2;grid-column:span auto|}{grid-column:2;grid-column:a 0|}{grid-column:2;grid-column:2 span a|}}", "0 0 300 40, 10 0 10 10, 10 10 10 10, 10 20 10 10, 10 30 10 10"),
+        ("grid", "grid:`a a` 10px `. b`/20px «m» 30px «n»|{grid-area:b|}{grid-column:m|}{grid-area:a|}{grid-area:n|}}", "0 0 300 10, 20 10 30 0, 20 10 30 0, 0 0 50 10, 50 10 250 0"),
+        ("grid, auto-flow", "grid-template-areas:`q q q`;grid:auto-flow 5px 7px/10px 20px|{|}{|}{|}{grid-column:q|}}", "0 0 300 5, 0 0 10 5, 10 0 20 5, 30 0 135 5, 165 0 135 5"),
+    ];
+    let pages: Vec<_> = pages.iter().map(|(name, page, want)| (*name, format!("{{grid-auto-rows:10px;grid-auto-columns:10px;{page}"), *want)).collect();
+    check(&pages.iter().map(|(name, page, want)| (*name, &page[..], *want)).collect::<Vec<_>>());
+}
+
 #[test]
 fn kinds_of_items_and_of_holders() {
     check(&[
@@ -363,6 +410,8 @@ fn many_tracks_end() {
     assert!(boxes.iter().any(|r| r.x == 9999.0) && boxes.iter().any(|r| r.width == 10_000.0));
     let item = "<div style='grid-area:span 10000/span 10000'></div>";
     lay_out(&format!("<div style='display:grid;grid-template-columns:repeat(10000,1px)'>{}", item.repeat(20_000)), "");
+    let item = "<div style='grid-column:a 9999/span a 5000'></div><div style='grid-column:span zz 9999/zz -9999'></div>";
+    lay_out(&format!("<div style='display:grid;grid-template-columns:repeat(10000,[a] 1px)'>{}", item.repeat(10_000)), "");
 }
 
 #[test]

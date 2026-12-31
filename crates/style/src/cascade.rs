@@ -9,6 +9,7 @@ use crate::computed::{
     BorderStyle, ComputedStyle, Decoration, Display, Float, FontSizeKind, FontWeight, LineHeight, Overflow, Position,
 };
 use crate::effects;
+use crate::grid;
 use crate::properties::{
     Families, Font, FontFamilies, MEDIUM, Pending, apply_declaration, apply_wide_keyword, border_widths,
     color_or_current, fit_font_size, font_family_of, font_of, font_size_of, is_word, line_height_of, single,
@@ -206,6 +207,10 @@ pub(crate) fn cascade(
                     style.line_height = font.line_height;
                 }
                 font.is_some()
+            }
+            // Not the old names of the gaps.
+            name if name.starts_with("grid") && !name.ends_with("gap") => {
+                vars.grid(m.source_order, name, &value.raw, &units).is_some_and(|from| grid::copy(style, &from, name))
             }
             name => {
                 let is_ua = m.origin == Origin::UserAgent;
