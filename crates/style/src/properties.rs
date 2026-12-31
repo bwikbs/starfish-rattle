@@ -168,6 +168,12 @@ fn copy(style: &mut ComputedStyle, from: &ComputedStyle, name: &str, is_parent: 
         "justify-content" => style.justify_content = from.justify_content,
         "align-items" => style.align_items = from.align_items,
         "align-self" => style.align_self = from.align_self,
+        "align-content" => style.align_content = from.align_content,
+        "justify-items" => style.justify_items = from.justify_items,
+        "justify-self" => style.justify_self = from.justify_self,
+        "place-content" => (style.align_content, style.justify_content) = (from.align_content, from.justify_content),
+        "place-items" => (style.align_items, style.justify_items) = (from.align_items, from.justify_items),
+        "place-self" => (style.align_self, style.justify_self) = (from.align_self, from.justify_self),
         "flex-grow" => style.flex_grow = from.flex_grow,
         "flex-shrink" => style.flex_shrink = from.flex_shrink,
         "flex-basis" => style.flex_basis = from.flex_basis,
@@ -403,7 +409,25 @@ pub(crate) fn apply_declaration(
         }
         "justify-content" => set(&mut style.justify_content, justify_content_of(comps)),
         "align-items" => set(&mut style.align_items, align_items_of(comps)),
-        "align-self" => set(&mut style.align_self, align_self_of(comps)),
+        "align-self" => set(&mut style.align_self, align_self_of(comps, align_items_of)),
+        "align-content" => set(&mut style.align_content, align_content_of(comps)),
+        "justify-items" => set(&mut style.justify_items, justify_items_of(comps)),
+        "justify-self" => set(&mut style.justify_self, align_self_of(comps, justify_items_of)),
+        "place-content" => {
+            let both = place_of(comps, align_content_of, justify_content_of);
+            // `baseline` alone.
+            let both = both.or(align_content_of(comps).map(|a| (a, JustifyContent::FlexStart)));
+            both.map(|both| (style.align_content, style.justify_content) = both).is_some()
+        }
+        "place-items" => {
+            let both = place_of(comps, align_items_of, justify_items_of);
+            both.map(|both| (style.align_items, style.justify_items) = both).is_some()
+        }
+        "place-self" => {
+            let own = |c: &[Component]| align_self_of(c, justify_items_of);
+            let both = place_of(comps, |c| align_self_of(c, align_items_of), own);
+            both.map(|both| (style.align_self, style.justify_self) = both).is_some()
+        }
         "flex-grow" => set(&mut style.flex_grow, single(comps, positive_number)),
         "flex-shrink" => set(&mut style.flex_shrink, single(comps, positive_number)),
         "flex-basis" => set(&mut style.flex_basis, single(comps, size)),
@@ -850,16 +874,36 @@ fn flex_direction_of(comps: &[Component]) -> Option<FlexDirection> {
     ])
 }
 
-/// In a flex container `normal` is `flex-start`.
+/// The values of a `place-*` property: what is down, and across, which is the same if there is only one.
+fn place_of<A, B>(
+    comps: &[Component],
+    down: impl Fn(&[Component]) -> Option<A>,
+    across: impl Fn(&[Component]) -> Option<B>,
+) -> Option<(A, B)> {
+    match comps {
+        [_, _] => Some((down(&comps[..1])?, across(&comps[1..])?)),
+        _ => Some((down(comps)?, across(comps)?)),
+    }
+}
+
 fn justify_content_of(comps: &[Component]) -> Option<JustifyContent> {
+    let sides = [("left", JustifyContent::FlexStart), ("right", JustifyContent::FlexEnd)];
+    one_of(comps, &sides).or_else(|| distribution_of(comps))
+}
+
+/// `baseline` is `start`, as nothing else is aligned with a grid.
+fn align_content_of(comps: &[Component]) -> Option<JustifyContent> {
+    one_of(comps, &[("baseline", JustifyContent::FlexStart)]).or_else(|| distribution_of(comps))
+}
+
+fn distribution_of(comps: &[Component]) -> Option<JustifyContent> {
     one_of(comps, &[
-        ("normal", JustifyContent::FlexStart),
+        ("normal", JustifyContent::Normal),
+        ("stretch", JustifyContent::Normal),
         ("flex-start", JustifyContent::FlexStart),
         ("start", JustifyContent::FlexStart),
-        ("left", JustifyContent::FlexStart),
         ("flex-end", JustifyContent::FlexEnd),
         ("end", JustifyContent::FlexEnd),
-        ("right", JustifyContent::FlexEnd),
         ("center", JustifyContent::Center),
         ("space-between", JustifyContent::SpaceBetween),
         ("space-around", JustifyContent::SpaceAround),
@@ -867,25 +911,33 @@ fn justify_content_of(comps: &[Component]) -> Option<JustifyContent> {
     ])
 }
 
-/// In a flex container `normal` is `stretch`.
+fn justify_items_of(comps: &[Component]) -> Option<AlignItems> {
+    let sides = [("left", AlignItems::FlexStart), ("right", AlignItems::FlexEnd)];
+    one_of(comps, &sides).or_else(|| align_items_of(comps))
+}
+
+/// `normal` is `stretch`.
 fn align_items_of(comps: &[Component]) -> Option<AlignItems> {
     one_of(comps, &[
         ("normal", AlignItems::Stretch),
         ("stretch", AlignItems::Stretch),
         ("flex-start", AlignItems::FlexStart),
         ("start", AlignItems::FlexStart),
+        ("self-start", AlignItems::FlexStart),
         ("flex-end", AlignItems::FlexEnd),
         ("end", AlignItems::FlexEnd),
+        ("self-end", AlignItems::FlexEnd),
         ("center", AlignItems::Center),
         ("baseline", AlignItems::Baseline),
     ])
 }
 
-fn align_self_of(comps: &[Component]) -> Option<AlignSelf> {
+/// `auto`, or what `items` takes.
+fn align_self_of(comps: &[Component], items: impl Fn(&[Component]) -> Option<AlignItems>) -> Option<AlignSelf> {
     if single(comps, auto).is_some() {
         return Some(AlignSelf::Auto);
     }
-    align_items_of(comps).map(|a| match a {
+    items(comps).map(|a| match a {
         AlignItems::Stretch => AlignSelf::Stretch,
         AlignItems::FlexStart => AlignSelf::FlexStart,
         AlignItems::FlexEnd => AlignSelf::FlexEnd,

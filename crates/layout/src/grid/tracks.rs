@@ -47,6 +47,8 @@ pub(super) struct Track {
     limit: i64,
     /// The limit that it began with.
     fixed: i64,
+    /// How far its items can raise the limit, for `fit-content()`.
+    cap: i64,
     /// Its limit is from its items, and can still grow.
     growable: bool,
     /// One more than what items of the same span add to it, or 0 if none of them has to do with it.
@@ -64,11 +66,12 @@ impl Track {
             },
             Breadth::Auto => (Kind::Auto, 0),
             Breadth::MinContent => (Kind::MinContent, 0),
-            Breadth::MaxContent => (Kind::MaxContent, 0),
+            Breadth::MaxContent | Breadth::FitContent(_) => (Kind::MaxContent, 0),
             Breadth::Fr(_) => (Kind::Flex, 0),
         };
         let ((min, base), (max, limit)) = (of(size.min), of(size.max));
         let limit = if max == Kind::Fixed { limit.max(base) } else { INFINITE };
+        let cap = if let Breadth::FitContent(l) = size.max { resolve_if_known(l, basis) } else { None };
         Track {
             count,
             min,
@@ -77,6 +80,7 @@ impl Track {
             base,
             limit,
             fixed: limit,
+            cap: cap.map_or(INFINITE, |v| units(v.max(0.0)) * count),
             growable: false,
             added: 0,
         }
@@ -85,6 +89,11 @@ impl Track {
     /// What it has at most, as far as that is known.
     fn most(&self) -> i64 {
         if self.limit == INFINITE { self.base } else { self.limit }
+    }
+
+    /// How far its limit can still grow.
+    fn growth(&self) -> i64 {
+        if self.cap == INFINITE { INFINITE } else { (self.cap - self.most()).max(0) }
     }
 }
 
@@ -161,8 +170,8 @@ fn share(space: &mut i64, parts: &mut [Part]) {
     }
 }
 
-/// Find the `base` of the `tracks`, which hold the `items`.
-pub(super) fn size_tracks(tracks: &mut [Track], room: Room, gap: i64, items: &[Need]) {
+/// Find the `base` of the `tracks`, which hold the `items`. If it `stretches`, `auto` ones take what is left.
+pub(super) fn size_tracks(tracks: &mut [Track], room: Room, gap: i64, items: &[Need], stretches: bool) {
     // Those over a flexible track are last, and the others go by their span (§12.5).
     let key = |i: &usize| {
         let flexes = tracks[items[*i].range()].iter().any(|t| t.max == Kind::Flex);
@@ -189,7 +198,9 @@ pub(super) fn size_tracks(tracks: &mut [Track], room: Room, gap: i64, items: &[N
     }
     expand_flexible(tracks, room, gap, items);
     // §12.8
-    if let Room::Definite(room) = room {
+    if let Room::Definite(room) = room
+        && stretches
+    {
         share_out(tracks, left(tracks, room), true, |t| t.max == Kind::Auto);
     }
 }
@@ -254,7 +265,7 @@ fn fit_bases(tracks: &mut [Track], gap: i64, items: &[Need], group: &[(u32, usiz
                     Kind::MinContent => round < 2,
                     Kind::Fixed | Kind::Flex => false,
                 };
-                grow(&mut space, &mut parts, |p| is_content(&over[p.track]));
+                grow(&mut space, &mut parts, |_| INFINITE, |p| is_content(&over[p.track]));
             }
             plan(over, &parts);
         }
@@ -265,14 +276,15 @@ fn fit_bases(tracks: &mut [Track], gap: i64, items: &[Need], group: &[(u32, usiz
     }
 }
 
-/// Share the rest of `space` among those that are `first`, or among all if none is: then in the order they are in, as
-/// in Chrome.
-fn grow(space: &mut i64, parts: &mut [Part], first: impl Fn(&Part) -> bool) {
-    if parts.iter().any(&first) {
-        parts.iter_mut().for_each(|p| p.can = if first(p) { INFINITE } else { 0 });
+/// Share the rest of `space` among those that are `first`, or among all if none of these can take some: then in the
+/// order they are in, as in Chrome. None takes more than its `most`.
+fn grow(space: &mut i64, parts: &mut [Part], most: impl Fn(&Part) -> i64, first: impl Fn(&Part) -> bool) {
+    if parts.iter().any(|p| first(p) && most(p) > 0) {
+        parts.iter_mut().for_each(|p| p.can = if first(p) { most(p) } else { 0 });
         parts.sort_by_key(|p| (p.can, p.track));
     } else {
-        parts.iter_mut().for_each(|p| p.can = INFINITE);
+        parts.iter_mut().for_each(|p| p.can = most(p));
+        parts.sort_by_key(|p| p.can);
     }
     share(space, parts);
 }
@@ -328,10 +340,8 @@ fn fit_limits(tracks: &mut [Track], gap: i64, items: &[Need], group: &[(u32, usi
             }
             let need = if is_min { item.min } else { item.max };
             let mut space = (need - item.gaps(gap) - over.iter().map(Track::most).sum::<i64>()).max(0);
-            grow(&mut space, &mut parts, |p| {
-                let t = &over[p.track];
-                t.limit == INFINITE || t.growable
-            });
+            let is_open = |p: &Part| over[p.track].limit == INFINITE || over[p.track].growable;
+            grow(&mut space, &mut parts, |p| over[p.track].growth(), is_open);
             plan(over, &parts);
         }
         settle(tracks, items, group, |t| {
@@ -419,7 +429,7 @@ mod tests {
             Need { range, span, least: None, outside: 0, min: units(min), max: units(max) }
         };
         let items: Vec<Need> = items.iter().map(|i| need(*i)).collect();
-        size_tracks(&mut tracks, room, units(gap), &items);
+        size_tracks(&mut tracks, room, units(gap), &items, true);
         tracks.iter().map(|t| t.base as f32 / 64.0).collect()
     }
 
@@ -473,7 +483,7 @@ mod tests {
         assert_eq!(sizes(&[AUTO, fr(1.0)], definite(300.0), 0.0, &[(0, 2, 400.0, 400.0)]), [0.0, 300.0]);
         let least = Need { range: [0, 2], span: 2, least: Some(units(400.0)), outside: 0, min: 0, max: 0 };
         let mut tracks = [fr(1.0), fr(3.0)].map(|t| Track::new(&t, 1, None));
-        size_tracks(&mut tracks, definite(300.0), 0, &[least]);
+        size_tracks(&mut tracks, definite(300.0), 0, &[least], true);
         assert_eq!(tracks.map(|t| t.base), [100 * 64, 300 * 64]);
         // The larger spans come later, whatever the order of the items.
         let mixed = [(0, 2, 100.0, 100.0), (0, 1, 40.0, 40.0), (1, 1, 10.0, 10.0)];
@@ -501,7 +511,7 @@ mod tests {
     fn tracks_that_are_alike_are_one() {
         let of = |counts: &[u32], size: &TrackSize| {
             let mut tracks: Vec<Track> = counts.iter().map(|n| Track::new(size, *n, None)).collect();
-            size_tracks(&mut tracks, Room::Definite(5306), 0, &[]);
+            size_tracks(&mut tracks, Room::Definite(5306), 0, &[], true);
             tracks.iter().map(|t| t.base).collect::<Vec<_>>()
         };
         assert_eq!(of(&[2, 2, 1, 1], &AUTO), [1768, 1769, 884, 885]);

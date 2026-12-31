@@ -217,7 +217,11 @@ impl Axis {
             }
             (Some(start), None) => start,
             (None, Some(end)) => self.size - end - outer,
-            (None, None) => cut(self.at - outer * self.align),
+            (None, None) => {
+                // As in Chrome, what is left is cut toward zero, also if that is less than nothing.
+                let room = self.room();
+                cut(self.at - room * self.align + cut((room - outer) * self.align))
+            }
         }
     }
 }

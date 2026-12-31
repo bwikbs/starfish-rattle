@@ -7,7 +7,7 @@ use starfish_html::parse;
 use starfish_layout::{BoxKind, BoxTree, FontQuery, ImageSizes, LineMetrics, NodeId, TextMeasurer, Viewport, layout};
 use starfish_style::style_tree;
 
-/// 10 px for each character, in lines of 20.
+/// 10 px for each character, in lines of 20. Nothing is above a baseline in a font of size 0.
 struct Tens;
 
 impl TextMeasurer for Tens {
@@ -15,7 +15,10 @@ impl TextMeasurer for Tens {
         text.chars().count() as f32 * 10.0
     }
 
-    fn line_metrics(&self, _: &FontQuery) -> LineMetrics {
+    fn line_metrics(&self, font: &FontQuery) -> LineMetrics {
+        if font.size == 0.0 {
+            return LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0, x_height: 0.0 };
+        }
         LineMetrics { ascent: 15.0, descent: 4.0, line_gap: 0.0, x_height: 0.0 }
     }
 }
@@ -300,6 +303,215 @@ fn names_of_lines_and_areas() {
     check(&pages.iter().map(|(name, page, want)| (*name, &page[..], *want)).collect::<Vec<_>>());
 }
 
+/// `justify-*` and `align-*` of the items, and their `auto` margins.
+#[test]
+fn alignment_of_items() {
+    check(&[
+        ("grid_justify_align_items_center", "{width:100px;grid-template-columns:100px;grid-template-rows:50px;justify-items:center;align-items:center|{width:40px;height:20px|}}", "0 0 100 50, 30 15 40 20"),
+        ("grid_align_self_overrides_container", "{width:200px;grid-template-columns:100px 100px;grid-template-rows:50px;align-items:start|{height:20px;align-self:end|}{height:20px|}}", "0 0 200 50, 0 30 100 20, 100 0 100 20"),
+        ("grid_justify_self_start_vs_stretch_default", "{width:200px;grid-template-columns:100px 100px;grid-template-rows:50px;|{width:30px;justify-self:start|}{|}}", "0 0 200 50, 0 0 30 50, 100 0 100 50"),
+        ("grid_justify_self_end", "{width:100px;grid-template-columns:100px;grid-template-rows:50px|{width:40px;justify-self:end|}}", "0 0 100 50, 60 0 40 50"),
+        ("grid_auto_width_non_stretch_both_axes", "{width:200px;grid-template-columns:100px 100px;grid-template-rows:50px;|{padding:5px;justify-self:start;align-self:start|[10]}{|}}", "0 0 200 50, 5 5 10 10, 100 0 100 50"),
+        ("place-items", "{grid-template-columns:100px 100px;grid-template-rows:50px;place-items:end center|{|[30]}{place-self:start end|[30]}}", "0 0 300 50, 35 40 30 10, 170 0 30 10"),
+        ("left and right", "{grid-template-columns:100px 100px;grid-template-rows:50px;justify-items:right|{|[30]}{justify-self:left|[30]}}", "0 0 300 50, 70 0 30 50, 100 0 30 50"),
+        ("no wider than the column", "{grid-template-columns:100px 100px;grid-template-rows:50px;justify-items:start|{|[70]~[70]}{min-width:120px|[10]}}", "0 0 300 50, 0 0 100 50, 100 0 120 50"),
+        ("too large, it goes over the start", "{grid-template-columns:100px 100px;grid-template-rows:50px;place-items:center|{width:120px;height:70px|}{width:120px;height:70px;place-self:end|}}", "0 0 300 50, -10 -10 120 70, 80 -20 120 70"),
+        ("stretched up to a limit", "{grid-template-columns:100px 100px;grid-template-rows:50px;|{max-width:60px;max-height:20px|[10]}{min-height:60px;margin:5px|}}", "0 0 300 50, 0 0 60 20, 105 5 90 60"),
+        ("1/64 px is cut", "{grid-template-columns:100px 100px;grid-template-rows:50px;place-items:center|{width:10.02px;height:10.02px|}{width:110.02px;height:60.02px|}}", "0 0 300 50, 44.98 19.98 10.02 10.02, 95 -5 110.02 60.02"),
+        ("auto margins", "{grid-template-columns:100px 100px;grid-template-rows:50px;|{margin:auto|[30]}{margin-left:auto;margin-bottom:auto|[30]}}", "0 0 300 50, 35 20 30 10, 170 0 30 10"),
+        ("auto margins at the end", "{grid-template-columns:100px 100px;grid-template-rows:50px;|{margin-right:auto;margin-top:auto|[30]}{margin-inline:auto|[30]}}", "0 0 300 50, 0 40 30 10, 135 0 30 50"),
+        ("auto margins go before", "{grid-template-columns:100px 100px;grid-template-rows:50px;place-items:end|{margin-right:auto;margin-bottom:auto|[30]}{align-items:baseline;margin-block:auto|[30]}}", "0 0 300 50, 0 0 30 10, 170 20 30 10"),
+        ("auto margins of what is too large", "{grid-template-columns:100px 100px;grid-template-rows:50px;|{margin:auto;width:120px;height:70px|}{margin-left:auto;margin-top:auto;width:120px;height:70px|}}", "0 0 300 50, 0 0 120 70, 100 0 120 70"),
+        ("auto margins and a baseline", "{grid-template-columns:100px 100px;grid-template-rows:50px;align-items:baseline|{margin-top:auto|[30]}{padding-top:9px|[30]}}", "0 0 300 50, 0 40 100 10, 100 9 100 10"),
+        ("an image", "{grid-template-columns:100px 100px;grid-template-rows:50px;place-items:center|<img src=a><img src=a style='margin:auto 0 0 auto'>}", "0 0 300 50, 30 15 40 20, 160 30 40 20"),
+        ("an image goes to the start", "{grid-template-columns:100px 100px;grid-template-rows:50px;|<img src=a><img src=a style='align-self:end;justify-self:end'>}", "0 0 300 50, 0 0 40 20, 160 30 40 20"),
+        ("grid_fit_content_caps_column", "{grid-template-columns:fit-content(40px) 1fr|{|[20]~[20]~[20]~[20]}{|}}", "0 0 300 20, 0 0 40 20, 40 0 260 20"),
+        ("fit-content()", "{grid-template-columns:fit-content(40px) fit-content(40px) fit-content(40px) fit-content(10%)|{|[20]}{|[50]~[20]}{|[30]~[30]}{|[25]~[25]}}", "0 0 300 20, 0 0 20 20, 20 0 50 20, 70 0 40 20, 110 0 30 20"),
+        ("fit-content() does not stretch", "{grid-template-columns:fit-content(40px) auto|{|[20]}{|[20]}}", "0 0 300 10, 0 0 20 10, 20 0 280 10"),
+        ("fit-content() and a span", "{grid-template-columns:fit-content(40px) fit-content(200px)|{grid-column:span 2|[50]~[50]~[50]}{|}{|}}", "0 0 300 10, 0 0 150 10, 0 10 40 0, 40 10 110 0"),
+        ("fit-content() next to each other", "{grid-template-columns:repeat(3,fit-content(40px)) auto|{grid-column:span 3|[50]~[50]~[50]~[50]}{|}}", "0 0 300 20, 0 0 120 20, 120 0 180 20"),
+        ("fit-content() that is full", "{justify-content:start;grid-template-columns:fit-content(0) minmax(auto,max-content)|{grid-column:2|[20]}{grid-column:span 2|[50]~[50]~[50]}}", "0 0 300 20, 30 0 120 10, 0 10 150 10"),
+        ("fit-content() that is nearly full", "{justify-content:start;grid-template-columns:minmax(auto,max-content) fit-content(30px)|{|[20]}{|[10]}{grid-column:span 2|[30]~[30]~[30]~[30]}}", "0 0 300 20, 0 0 90 10, 90 0 30 10, 0 10 120 10"),
+        ("a row of fit-content() in no height", "{grid-template-rows:fit-content(10%)|{overflow:hidden|[200]~[200]~[200]}{|[20]}}", "0 0 300 40, 0 0 300 4, 0 4 300 36"),
+        ("rows of fit-content()", "{height:200px;grid-template-rows:fit-content(15px) fit-content(10%)|{|[200]~[200]~[200]}{|[20]}}", "0 0 300 200, 0 0 300 30, 0 30 300 10"),
+        ("fit-content() in a float", "{width:auto;float:left;grid-template-columns:fit-content(40px) fit-content(90px)|{|[30]~[30]}{|[30]~[30]}}", "0 0 100 20, 0 0 40 20, 40 0 60 20"),
+    ]);
+}
+
+/// `justify-content` and `align-content`.
+#[test]
+fn alignment_of_tracks() {
+    check(&[
+        ("grid_justify_content_space_between", "{grid-template-columns:50px 50px 50px;justify-content:space-between|{|}{|}{|}}", "0 0 300 0, 0 0 50 0, 125 0 50 0, 250 0 50 0"),
+        ("grid_justify_content_center", "{grid-template-columns:50px 50px 50px;justify-content:center|{|}{|}{|}}", "0 0 300 0, 75 0 50 0, 125 0 50 0, 175 0 50 0"),
+        ("grid_justify_content_end", "{grid-template-columns:50px 50px 50px;justify-content:end|{|}{|}{|}}", "0 0 300 0, 150 0 50 0, 200 0 50 0, 250 0 50 0"),
+        ("grid_justify_content_fr_no_distribution", "{grid-template-columns:1fr 1fr;justify-content:space-between|{|}{|}}", "0 0 300 0, 0 0 150 0, 150 0 150 0"),
+        ("grid_align_content_center_definite_height", "{width:100px;height:200px;grid-template-columns:100px;grid-template-rows:50px 50px;align-content:center|{|}{|}}", "0 0 100 200, 0 50 100 50, 0 100 100 50"),
+        ("what is between goes to what is over it", "{grid-template-columns:50px 50px 50px;gap:6px;justify-content:space-around|{grid-column:span 2|}{|}{|}{|}}", "0 0 300 6, 23 0 152 0, 227 0 50 0, 23 6 50 0, 125 6 50 0"),
+        ("space-evenly", "{height:100px;grid-template-columns:50px 50px 50px;grid-auto-rows:10px;place-content:space-evenly|{|}{|}{|}{|}}", "0 0 300 100, 37.5 26.66 50 10, 125 26.66 50 10, 212.5 26.66 50 10, 37.5 63.31 50 10"),
+        ("too large", "{width:100px;height:10px;grid-template-columns:50px 50px 50px;grid-template-rows:30px;place-content:center|{|}{|}}", "0 0 100 10, -25 -10 50 30, 25 -10 50 30"),
+        ("too large, at the end", "{width:100px;height:10px;grid-template-columns:50px 50px 50px;grid-template-rows:30px;place-content:end|{|}{|}}", "0 0 100 10, -50 -20 50 30, 0 -20 50 30"),
+        ("too large, with what is between", "{width:100px;height:10px;grid-template-columns:50px 50px 50px;grid-template-rows:30px;place-content:space-between|{|}{|}}", "0 0 100 10, 0 0 50 30, 50 0 50 30"),
+        ("one track", "{height:100px;grid-template:20px/50px;align-content:space-around;justify-content:space-between|{|}}", "0 0 300 100, 0 40 50 20"),
+        ("only normal and stretch make tracks larger", "{height:100px;grid-template-columns:auto auto;place-content:start|{|[30]}{|[30]}}", "0 0 300 100, 0 0 30 10, 30 0 30 10"),
+        ("stretch", "{height:100px;grid-template-columns:auto auto;place-content:stretch|{|[30]}{|[30]}}", "0 0 300 100, 0 0 150 100, 150 0 150 100"),
+        ("in min-height", "{min-height:100px;align-content:end;grid-auto-rows:10px|{|}{|}}", "0 0 300 100, 0 80 300 10, 0 90 300 10"),
+        ("in max-height", "{max-height:15px;align-content:end;grid-auto-rows:10px|{|}{|}}", "0 0 300 15, 0 -5 300 10, 0 5 300 10"),
+        ("no tracks", "{height:100px;place-content:center|}", "0 0 300 100"),
+    ]);
+}
+
+/// Items on one line, and the line of the grid itself.
+#[test]
+fn baselines() {
+    check(&[
+        ("a row makes room", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{padding-top:20px|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|[10]}}", "0 0 300 50, 0 10 100 30, 100 20 100 20, 200 40 100 10"),
+        ("in the first of its rows", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{grid-row:span 2|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}{|<b style='width:10px;height:9px;vertical-align:baseline'></b>}}", "0 0 300 39, 0 0 100 30, 100 10 100 20, 200 10 100 20, 100 34 100 5, 200 30 100 9"),
+        ("only some", "{grid-template-columns:100px 100px 100px;grid-template-rows:50px|{align-self:baseline|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{align-self:baseline|<b style='width:10px;height:20px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 0 100 30, 100 10 100 20, 200 0 100 50"),
+        ("one without a line, and an image", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{height:30px;margin:5px 0|}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}<img src=a>}", "0 0 300 40, 0 5 100 30, 100 15 100 20, 200 15 40 20"),
+        ("across it is the start", "{grid-template-columns:100px;justify-items:baseline|{|[10]}}", "0 0 300 10, 0 0 10 10"),
+        ("what is cut, a part of no height", "{align-items:baseline;grid-template-columns:100px 100px 100px;height:50px;grid-template-rows:0|{height:50%;overflow:hidden|<b style='width:10px;height:11px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 5 100 0, 100 0 100 5"),
+        ("both ways, it is only down", "{align-items:baseline;grid-template-columns:100px 100px 100px;justify-items:baseline|{|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}}", "0 0 300 30, 0 0 10 30, 100 10 10 20"),
+        ("one with an auto margin is not one of them", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{margin-top:auto|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:20px;vertical-align:baseline'></b>}}", "0 0 300 30, 0 0 100 30, 100 0 100 20"),
+        ("what is cut, a part of rows that are not known", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{height:50%;overflow:hidden|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:12px;vertical-align:baseline'></b>}{grid-row:2|}}", "0 0 300 30, 0 0 100 15, 100 3 100 12, 0 30 100 0"),
+        ("it goes down more than the row can be high", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:minmax(auto,20px)|{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}{|<b style='width:10px;height:40px;vertical-align:baseline'></b>}{grid-row:2|}}", "0 0 300 35, 0 35 100 5, 100 0 100 40, 0 35 100 0"),
+        ("what is cut has it inside", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{height:15px;overflow:hidden|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{|<b style='width:10px;height:5px;vertical-align:baseline'></b>}{height:15px;overflow:hidden|<div style='margin-top:-20px'><b style='width:10px;height:5px;vertical-align:baseline'></b></div>}}", "0 0 300 30, 0 0 100 15, 100 10 100 5, 200 15 100 15, 200 -5 100 5"),
+        ("the least height goes without it", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:minmax(auto,20px)|{min-height:38px|<b style='width:10px;height:15px;vertical-align:baseline'></b>}{|<b style='width:10px;height:25px;vertical-align:baseline'></b>}{grid-row:2|}}", "0 0 300 38, 0 10 100 38, 100 0 100 25, 0 38 100 0"),
+        ("and a height with it", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:minmax(auto,20px)|{height:38px|<b style='width:10px;height:15px;vertical-align:baseline'></b>}{|<b style='width:10px;height:25px;vertical-align:baseline'></b>}{grid-row:2|}}", "0 0 300 48, 0 10 100 38, 100 0 100 25, 0 48 100 0"),
+        ("a part of rows that are not known", "{align-items:baseline;grid-template-columns:100px 100px 100px;|{padding-top:9px;height:50%|}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 10, 0 9 100 5, 100 0 100 10"),
+        ("a part of rows that are known", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:50px|{padding-top:9px;height:50%|}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 9 100 25, 100 24 100 10"),
+        ("a part of rows that are a part", "{align-items:baseline;grid-template-columns:100px 100px 100px;height:90px;grid-template-rows:50%|{padding-top:9px;height:50%|}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 90, 0 9 100 22.5, 100 21.5 100 10"),
+        ("a part of rows that are a part of nothing", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:50%|{padding-top:9px;height:50%|}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 10, 0 9 100 2.5, 100 1.5 100 10"),
+        ("a part of rows that are a part of nothing, with more below", "{align-items:baseline;grid-template-columns:100px 100px 100px;grid-template-rows:50%|{padding-top:30px;height:50%|}{padding-bottom:20px|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 30, 0 30 100 7.5, 100 27.5 100 10"),
+        ("of the grid: the first item", "{display:flex;align-items:baseline|{display:grid;grid-template-columns:20px 20px|{|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{padding-top:20px|<b style='width:10px;height:30px;vertical-align:baseline'></b>}}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 0 40 50, 0 0 20 50, 20 20 20 30, 40 20 10 10"),
+        ("of the grid: those that share one", "{display:flex;align-items:baseline|{display:grid;grid-template-columns:20px 20px|{|<b style='width:10px;height:30px;vertical-align:baseline'></b>}{align-self:baseline;padding-top:20px|<b style='width:10px;height:30px;vertical-align:baseline'></b>}}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 0 40 50, 0 0 20 50, 20 20 20 30, 40 40 10 10"),
+        ("of the grid: the first row", "{display:flex;align-items:baseline|{display:grid;grid-template-columns:20px 20px;grid-template-rows:5px 20px|{grid-row:2|<b style='width:10px;height:9px;vertical-align:baseline'></b>}{grid-row:2;grid-column:1|<b style='width:10px;height:7px;vertical-align:baseline'></b>}}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 25, 0 0 40 25, 20 5 20 20, 0 5 20 20, 40 2 10 10"),
+        ("of the grid: at the end of its area", "{display:flex;align-items:baseline|{display:grid;grid-template-rows:50px;align-items:end|{|<b style='width:10px;height:9px;vertical-align:baseline'></b>}}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 50, 0 0 10 50, 0 41 10 9, 10 40 10 10"),
+        ("of the grid: a line in the middle of its item", "{display:block|{display:inline-grid;grid-template-rows:50px|{display:flex;align-items:center|{|<img src=a>}}}<img src=a style='height:9px'>}", "0 0 300 50, 0 0 40 50, 0 0 40 50, 0 15 40 20, 0 15 40 20, 40 26 18 9"),
+        ("of the grid: no line", "{display:flex;align-items:baseline|{display:grid;grid-template-rows:50px;padding:3px|{margin:4px|}}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 56, 3 3 8 50, 7 7 0 42, 14 39 10 10"),
+        ("of the grid: no items", "{display:flex;align-items:baseline|{display:grid;grid-template-rows:50px;padding:3px|}{|<b style='width:10px;height:10px;vertical-align:baseline'></b>}}", "0 0 300 56, 3 3 0 50, 6 46 10 10"),
+    ]);
+}
+
+/// `auto-fill` and `auto-fit`.
+#[test]
+fn tracks_that_fill() {
+    check(&[
+        ("grid_auto_fill_count", "{width:350px;grid-template-columns:repeat(auto-fill,100px)|{|}{|}{|}}", "0 0 350 0, 0 0 100 0, 100 0 100 0, 200 0 100 0"),
+        ("grid_auto_fill_exact", "{grid-template-columns:repeat(auto-fill,100px);grid-auto-rows:10px|{|}{|}{|}{|}}", "0 0 300 20, 0 0 100 10, 100 0 100 10, 200 0 100 10, 0 10 100 10"),
+        ("grid_auto_fit_collapse", "{width:350px;grid-template-columns:repeat(auto-fit,100px)|{|}}", "0 0 350 0, 0 0 100 0"),
+        ("with gaps", "{grid-template-columns:repeat(auto-fill,90px);gap:16px|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 90 0, 212 0 88 0"),
+        ("with gaps, 1 px more", "{grid-template-columns:repeat(auto-fill,90px);gap:15px|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 90 0, 315 0 0 0"),
+        ("as large as the minimum", "{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))|{|}{|}{|}}", "0 0 300 0, 0 0 100 0, 100 0 100 0, 200 0 100 0"),
+        ("as large as the maximum", "{grid-template-columns:repeat(auto-fill,minmax(auto,80px))|{|[10]}{|}{|}}", "0 0 300 10, 0 0 80 10, 80 0 80 10, 160 0 80 10"),
+        ("the larger of the two", "{grid-template-columns:repeat(auto-fill,minmax(80px,20px))|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 80 0, 240 0 60 0"),
+        ("the larger of the two, the maximum", "{grid-template-columns:repeat(auto-fill,minmax(20px,80px))|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 80 0, 240 0 60 0"),
+        ("one of 0 px beside them", "{grid-template-columns:0 0 0 repeat(auto-fill,100px)|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 0 0, 300 0 0 0"),
+        ("beside others", "{grid-template-columns:50px repeat(auto-fill,40px 30px) minmax(20px,1fr) 5px|{|}{grid-column:-2|}{grid-column:-3|}}", "0 0 300 0, 0 0 50 0, 295 0 5 0, 260 0 35 0"),
+        ("at least once", "{width:50px;grid-template-columns:repeat(auto-fill,100px)|{|}{|}}", "0 0 50 0, 0 0 100 0, 0 0 100 0"),
+        ("of 0 px", "{width:20px;grid-template-columns:repeat(auto-fill,0);grid-auto-columns:7px|{grid-column:21|}{grid-column:20|}}", "0 0 20 0, 0 0 7 0, 0 0 0 0"),
+        ("of a percentage", "{grid-template-columns:repeat(auto-fill,33.3%)|{|}{grid-column:-1|}}", "0 0 300 0, 0 0 99.89 0, 299.67 0 0.33 0"),
+        ("rows in a height", "{height:100px;grid-template-rows:repeat(auto-fill,30px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 100, 0 90 300 10, 0 60 300 30"),
+        ("more rows in a least height in percent, end", "{align-items:end|{min-height:110%;display:grid;grid-template-rows:repeat(auto-fill,20px 10px)|{|[9]}{|[9]}{|[9]}}{|[9]~[200]~[200]~[200]~[200]~[200]~[200]}}", "0 0 300 100, 0 -20 300 60, 0 -20 300 20, 0 0 300 10, 0 10 300 20, 0 40 300 60"),
+        ("more rows in a least height in percent, center", "{align-items:center|{min-height:110%;display:grid;grid-template-rows:repeat(auto-fill,20px 10px)|{|[9]}{|[9]}{|[9]}}{|[9]~[200]~[200]~[200]~[200]~[200]~[200]}}", "0 0 300 100, 0 -10 300 60, 0 -10 300 20, 0 10 300 10, 0 20 300 20, 0 40 300 60"),
+        ("more rows in a least height in percent, the baseline", "{display:block|{display:inline-grid;grid-template-rows:33px;align-items:end|{min-height:110%;display:grid;grid-template-rows:repeat(auto-fill,20px 10px)|<img src=a>}}<img src=a style='height:9px'>}", "0 0 300 49, 0 16 40 33, 0 -11 40 60, 0 -11 40 20, 40 0 18 9"),
+        ("rows in no height", "{grid-template-rows:repeat(auto-fill,30px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 40, 0 30 300 10, 0 0 300 30"),
+        ("rows until min-height is full", "{min-height:100px;grid-template-rows:repeat(auto-fill,30px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 130, 0 120 300 10, 0 90 300 30"),
+        ("rows in max-height", "{max-height:100px;grid-template-rows:repeat(auto-fill,30px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 100, 0 90 300 10, 0 60 300 30"),
+        ("rows in both", "{min-height:50px;max-height:100px;grid-template-rows:repeat(auto-fill,30px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 100, 0 90 300 10, 0 60 300 30"),
+        ("rows in a maximum that is less than the minimum", "{min-height:50px;max-height:20px;grid-template-rows:repeat(auto-fill,10px)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 50, 0 50 300 10, 0 40 300 10"),
+        ("a percentage is of min-height", "{min-height:70px;max-height:134px;gap:10%;grid-template-rows:repeat(auto-fill,33.3%)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 70, 0 151.48 300 10, 0 121.19 300 23.3"),
+        ("and not of max-height", "{max-height:20px;grid-template-rows:repeat(auto-fill,33.3%)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 10, 0 66.56 300 10, 0 63.23 300 3.33"),
+        ("nearly full", "{min-height:134px;grid-template-rows:repeat(auto-fill,33.3%)|{grid-row:-1|[9]}{grid-row:-2|}}", "0 0 300 134, 0 133.83 300 10, 0 89.22 300 44.61"),
+        ("in a float", "{width:auto;max-width:200px;float:left;grid-template-columns:repeat(auto-fill,40px);gap:5px|{|}}", "0 0 175 0, 0 0 40 0"),
+        ("empty ones have no gap", "{grid-template-columns:repeat(auto-fit,50px);gap:10px;justify-content:space-between|{grid-column:2|}{grid-column:4|}}", "0 0 300 0, 0 0 50 0, 250 0 50 0"),
+        ("and those of auto-fill have", "{grid-template-columns:repeat(auto-fill,50px);gap:10px;justify-content:center|{grid-column:2|}{grid-column:4|}}", "0 0 300 0, 65 0 50 0, 185 0 50 0"),
+        ("one item with all of it", "{grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:10px|{|}}", "0 0 300 0, 0 0 300 0"),
+        ("those beside an auto-fit stay", "{grid-template-columns:20px repeat(auto-fit,50px) 20px;gap:10px|{grid-column:-1|}}", "0 0 300 0, 60 0 240 0"),
+        ("an item over some of them", "{grid-template-columns:repeat(auto-fit,50px);gap:10px|{grid-column:2/span 2|}{grid-column:5|}}", "0 0 300 0, 0 0 110 0, 120 0 50 0"),
+        ("all empty", "{height:100px;grid-template-rows:repeat(auto-fit,20px);gap:10px;align-content:end|{position:absolute|}}", "0 0 300 100, 0 0 0 0"),
+        ("all empty, in no height", "{grid-template-rows:repeat(auto-fit,20px);gap:10px|{position:absolute|}}", "0 0 300 0, 0 0 0 0"),
+        ("their names", "{grid-template-columns:«a» 20px «b» repeat(auto-fill,«c» 30px «d» 40px «e») «b f» 20px «a»|{grid-area:1/c|}{grid-area:2/c 3|}{grid-area:3/e 4|}{grid-area:4/b 2|}{grid-area:5/a 2|}{grid-area:6/d -1|}{grid-area:7/c 5|}{grid-area:8/e -4|}}", "0 0 300 0, 32.5 0 30 0, 172.5 0 30 0, 275 0 12.5 0, 242.5 0 20 0, 262.5 0 12.5 0, 202.5 0 40 0, 287.5 0 12.5 0, 0 0 12.5 0"),
+        ("one name at both of their ends", "{grid-template-columns:repeat(auto-fill,«a» 60px «a»)|{grid-area:1/a 2|}{grid-area:2/a 5|}{grid-area:3/a -1|}{grid-area:4/2/span a 3|}{grid-area:5/span a 2/5|}}", "0 0 300 0, 60 0 60 0, 240 0 60 0, 300 0 0 0, 60 0 60 0, 0 0 60 0"),
+        ("their names and areas", "{grid-template-columns:repeat(auto-fill,«x-start» 60px);grid-template-areas:`. x x`|{grid-area:1/x|}{grid-area:2/x-start 3|}{grid-area:3/x-end|}}", "0 0 300 0, 0 0 180 0, 120 0 60 0, 180 0 60 0"),
+    ]);
+}
+
+/// `grid-auto-flow: column`.
+#[test]
+fn items_that_go_down_first() {
+    check(&[
+        ("down, then across", "{grid-auto-flow:column;grid-template-rows:10px 10px;grid-auto-columns:20px|{|}{|}{|}}", "0 0 300 20, 0 0 20 10, 0 10 20 10, 20 0 20 10"),
+        ("in as many columns as there have to be", "{grid-auto-flow:column|{|[10]}{|[10]}{|[10]}}", "0 0 300 10, 0 0 100 10, 100 0 100 10, 200 0 100 10"),
+        ("one with a column goes first", "{grid-auto-flow:column;grid-template:10px 10px/20px 20px;grid-auto-columns:30px|{grid-row:span 2|}{grid-column:1|}{grid-row:2|}{|}}", "0 0 300 20, 20 0 20 20, 0 0 20 10, 40 10 30 10, 70 0 30 10"),
+        ("one row before the others", "{grid-auto-flow:column;grid-template:10px 10px/20px 20px|{grid-row:-4|}{|}{|}{|}}", "0 0 300 20, 0 0 20 0, 0 0 20 10, 0 10 20 10, 20 0 20 0"),
+        ("grid: .. / auto-flow ..", "{grid:10px 20px/auto-flow 30px 40px|{|}{|}{|}{|}{|}}", "0 0 300 30, 0 0 30 10, 0 10 30 20, 30 0 40 10, 30 10 40 20, 70 0 30 10"),
+        ("rows that fill", "{height:100px;grid-auto-flow:column;grid-template-rows:repeat(auto-fill,40px);justify-content:start|{|[9]}{|}{|[8]}}", "0 0 300 100, 0 0 9 40, 0 40 9 40, 9 0 8 40"),
+    ]);
+}
+
+/// Each as if it were alone, in the padding if the grid holds it.
+#[test]
+fn alignment_of_absolute_children() {
+    check(&[
+        ("abs_children_of_flex_and_grid_sit_where_a_sole_item_would", "{border:1px solid;padding:2px;width:100px;height:100px;align-items:end|{position:absolute;width:20px;height:10px;justify-self:center|}}", "3 3 100 100, 43 93 20 10"),
+        ("held by the grid", "{position:relative;padding:5px;width:100px;height:100px;place-items:center end|{position:absolute;width:20px;height:10px|}{position:absolute;width:20px;height:10px;place-self:end start|}}", "5 5 100 100, 90 50 20 10, 0 100 20 10"),
+        ("the area is cut to 1/64 px", "{width:100.02px;height:50.02px;place-items:center|{position:absolute;width:10.02px;height:10.02px|}{position:absolute;width:200.05px;height:200.05px|}}", "0 0 100.02 50.02, 44.98 19.98 10.02 10.02, -50.02 -75.02 200.05 200.05"),
+        ("nearer than its size", "{position:relative;width:100px;height:10001.234375px;align-items:center|{position:absolute;width:20px;height:0.140625px|}}", "0 0 100 10001.23, 0 5000.53 20 0.14"),
+        ("below its containing block", "{position:relative;height:10px;align-content:start|{display:grid;width:100px;height:10001.234375px;align-items:center|{position:absolute;width:20px;height:0.140625px|}}}", "0 0 300 10, 0 0 100 10001.23, 0 5000.55 20 0.14"),
+        ("a flex container, nearer than its size", "{display:flex;position:relative;width:100px;height:10001.234375px;align-items:center|{position:absolute;width:20px;height:0.140625px|}}", "0 0 100 10001.23, 0 5000.53 20 0.14"),
+        ("a flex container, below its containing block", "{position:relative;height:10px;align-content:start|{display:flex;width:100px;height:10001.234375px;align-items:center|{position:absolute;width:20px;height:0.140625px|}}}", "0 0 300 10, 0 0 100 10001.23, 0 5000.55 20 0.14"),
+        ("a flex container, across", "{display:flex;position:relative;width:10001.234375px;height:9px;justify-content:center|{position:absolute;width:0.140625px;height:3px|}}", "0 0 10001.23 9, 5000.53 0 0.14 3"),
+        ("an inset goes before", "{position:relative;width:100px;height:100px;place-items:end|{position:absolute;left:3px;width:20px;height:10px|}}", "0 0 100 100, 3 90 20 10"),
+    ]);
+}
+
+fn boxes(page: &str) -> Vec<[f32; 4]> {
+    let tree = lay_out(&expand(page), CSS);
+    let rects = tree.preorder().into_iter().map(|id| tree.get(id).dimensions.content);
+    rects.map(|r| [r.x, r.y, r.width, r.height]).collect()
+}
+
+/// The names of the tracks of an `auto-fill` are where they are with its number written down.
+#[test]
+fn names_of_repeated_tracks() {
+    for of in ["«a b» 10px «c» 10px «a»", "«b» 10px 10px", "10px «c» 10px «b c»", "«a» 5px «a» 5px «a» 10px", "20px"] {
+        for around in ["10px REPEAT 10px 10px", "«a» 10px «b» REPEAT «a» 10px «c» 10px «a d»"] {
+            for times in 1..5 {
+                let mut items = String::new();
+                for name in ["a", "b", "c", "d"] {
+                    items += &format!("{{grid-area:{name}|}}");
+                    for n in [-9, -3, -2, -1, 1, 2, 3, 4, 9i32] {
+                        let (m, name) = (n.abs(), format!("{name} {n}"));
+                        items += &format!("{{grid-column:{name}|}}{{grid-column:span {m} {}/{name}|}}{{grid-column:3/span {m} {}|}}", &name[..1], &name[..1]);
+                    }
+                }
+                let page = |n: &str| {
+                    let list = around.replace("REPEAT", &format!("repeat({n},{of})"));
+                    let size = 30 + 20 * times;
+                    boxes(&format!("{{width:{size}px;grid-auto-columns:7px;grid-auto-rows:3px;grid-template-areas:`. a`;grid-template-columns:{list}|{items}}}"))
+                };
+                assert_eq!(page("auto-fill"), page(&times.to_string()), "{times} times {of} in {around}");
+            }
+        }
+    }
+}
+
+/// `grid-auto-flow: column` is the page turned over.
+#[test]
+fn down_first_is_across_first_turned_over() {
+    let items = [
+        "|", "A:2|", "B:3|", "A:span 2|", "B:span 2|", "|", "A:-2;B:span 2|", "A:2/4;B:2|", "|", "B:1|", "A:span 3|", "|", "A:-6|", "|", "B:5;A:span 2|", "|",
+    ];
+    let page = |[a, b]: [&str; 2], flow: &str| {
+        let items: String = items.iter().map(|i| format!("{{{}}}", i.replace("A:", &format!("{a}:")).replace("B:", &format!("{b}:")))).collect();
+        let tracks = "grid-template-columns:repeat(4,10px);grid-template-rows:repeat(4,10px);grid-auto-rows:10px;grid-auto-columns:10px";
+        boxes(&format!("{{width:200px;height:200px;{tracks};{flow}|{items}}}")).split_off(3)
+    };
+    let turned = page(["grid-row", "grid-column"], "grid-auto-flow:column").iter().map(|r| [r[1], r[0], r[3], r[2]]).collect::<Vec<_>>();
+    assert_eq!(turned, page(["grid-column", "grid-row"], ""));
+}
+
 #[test]
 fn kinds_of_items_and_of_holders() {
     check(&[
@@ -355,6 +567,25 @@ fn like_a_flex_container() {
     }
 }
 
+/// Where the two cells begin: a table is as wide as its columns have to be, and as high as its rows.
+#[test]
+fn tables_that_do_not_stretch() {
+    for (grid, table, cell, want) in [
+        ("justify-items:start", "", "", [(0.0, 0.0), (40.0, 0.0)]),
+        ("justify-items:start", "", "20%", [(0.0, 0.0), (40.0, 0.0)]),
+        ("", "", "20%", [(0.0, 0.0), (60.0, 0.0)]),
+        ("justify-items:end;grid-template-columns:150px", "", "20%", [(0.0, 0.0), (40.0, 0.0)]),
+        ("align-items:end;grid-template-rows:30px", "height:5px", "", [(0.0, 20.0), (150.0, 20.0)]),
+        ("align-items:center;grid-template-rows:30px", "height:4px", "", [(0.0, 10.0), (150.0, 10.0)]),
+    ] {
+        let image = "<img src=a style='width:40px;height:10px'>";
+        let page = format!("{{{grid}|<table cellspacing=0 cellpadding=0 style='{table}'><td width={cell}>{image}<td>{image}</table>}}");
+        let tree = lay_out(&expand(&page), CSS);
+        let images = tree.preorder().into_iter().filter(|b| tree.get(*b).kind == BoxKind::Image);
+        assert_eq!(images.map(|b| tree.get(b).dimensions.content).map(|r| (r.x, r.y)).collect::<Vec<_>>(), want, "{page}");
+    }
+}
+
 /// In quirks mode the `<body>` is as high as the page.
 #[test]
 fn the_rows_of_a_quirky_body() {
@@ -368,7 +599,7 @@ fn the_rows_of_a_quirky_body() {
 /// Items that are measured again and again would double the work at each level.
 #[test]
 fn deep_containers_take_linear_time() {
-    let kinds: [&[&str]; 9] = [
+    let kinds: [&[&str]; 15] = [
         &["display:grid"],
         &["display:grid;grid-template-columns:1fr"],
         &["display:grid;grid-template-columns:min-content auto;grid-auto-rows:1fr"],
@@ -377,6 +608,12 @@ fn deep_containers_take_linear_time() {
         &["display:inline-grid;grid-template-columns:minmax(0,1fr)"],
         &["display:grid", "display:flex"],
         &["display:flex;flex-direction:column", "display:grid;flex:1"],
+        &["display:grid;place-items:center"],
+        &["display:grid;place-items:end;place-content:space-evenly;grid-template:50%/auto auto"],
+        &["display:grid;align-items:baseline;grid-template-columns:fit-content(50%) auto;height:50%"],
+        &["display:grid;align-items:baseline", "display:flex;align-items:baseline"],
+        &["display:grid;margin:auto;grid-template-columns:repeat(auto-fit,1px)"],
+        &["display:grid;grid-auto-flow:column;grid-template-rows:repeat(auto-fill,1px);min-height:9px;justify-self:end"],
         &["display:grid", "float:left", "display:inline-flex;flex-wrap:wrap", "display:grid;grid-auto-rows:1fr", "display:block"],
     ];
     for kind in kinds {
@@ -412,14 +649,27 @@ fn many_tracks_end() {
     lay_out(&format!("<div style='display:grid;grid-template-columns:repeat(10000,1px)'>{}", item.repeat(20_000)), "");
     let item = "<div style='grid-column:a 9999/span a 5000'></div><div style='grid-column:span zz 9999/zz -9999'></div>";
     lay_out(&format!("<div style='display:grid;grid-template-columns:repeat(10000,[a] 1px)'>{}", item.repeat(10_000)), "");
+    // As many as there can be, in a size without an end.
+    for of in ["auto-fill", "auto-fit"] {
+        let grid = format!("display:grid;align-content:space-evenly;gap:1px;grid-template-rows:repeat({of},[a] 0 0 0 [b a]);height:1e39px");
+        let tree = lay_out(&format!("<div style='{grid}'>{}", "<p style='grid-area:a 9999/1/span b 7'></p>".repeat(10_000)), "");
+        assert!(tree.preorder().len() > 10_000);
+        lay_out(&format!("<div style='{grid}'></div>").repeat(20_000), "");
+    }
+    // The list is gone through for each grid, until that is too much.
+    let css = format!("body,p{{margin:0}}p{{display:grid;width:4100px;grid-template-columns:{} repeat(auto-fill,1px)}}i{{grid-column:-1}}", "1px ".repeat(4000));
+    let few = "<p style='width:50px;grid-template-columns:repeat(auto-fill,1px)'><i></i>";
+    let tree = lay_out(&("<p><i></i></p>".repeat(6000) + few), &css);
+    let ends: Vec<_> = tree.preorder().into_iter().map(|b| tree.get(b).dimensions.content.x).filter(|x| *x > 0.0).collect();
+    assert_eq!((ends[0], ends[5999], ends[6000]), (4100.0, 100.0, 50.0));
 }
 
 #[test]
 fn huge_sizes_end() {
-    for tracks in ["1e39fr 1fr", "1e39px 1e38fr", "minmax(1e39px,-1px)", "minmax(calc(1px / 0),1e-30fr) 1e30%", "auto min-content"] {
-        for item in ["", "width:1e39px;height:1e39px", "margin:-1e39px", "min-width:1e30px;min-height:1e39%"] {
+    for tracks in ["1e39fr 1fr", "1e39px 1e38fr", "minmax(1e39px,-1px)", "minmax(calc(1px / 0),1e-30fr) 1e30%", "auto min-content", "repeat(auto-fit,1e39px) 1e39px", "fit-content(1e39px) fit-content(1e30%)"] {
+        for item in ["", "width:1e39px;height:1e39px", "margin:-1e39px", "place-self:center;width:1e39px", "align-self:baseline;height:1e39px;margin-left:auto", "min-width:1e30px;min-height:1e39%"] {
             let html = format!(
-                "<div style='display:grid;gap:1e38px;grid-template-columns:{tracks};grid-template-rows:{tracks}'>\
+                "<div style='display:grid;gap:1e38px;place-content:space-around;grid-template-columns:{tracks};grid-template-rows:{tracks}'>\
                  <div style='{item}'>x</div><div style='grid-area:span 2/span 2;{item}'>x</div>"
             );
             lay_out(&html, "");

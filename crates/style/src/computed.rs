@@ -115,6 +115,8 @@ pub enum FlexWrap {
 /// `start` and `left` are `FlexStart`, `end` and `right` are `FlexEnd`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JustifyContent {
+    /// And `stretch`: `FlexStart` in a flex container.
+    Normal,
     FlexStart,
     FlexEnd,
     Center,
@@ -394,6 +396,10 @@ pub struct ComputedStyle {
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
+    // shortcut: only a grid reads these three; let `flex.rs` do so when a page needs `align-content`.
+    pub align_content: JustifyContent,
+    pub justify_items: AlignItems,
+    pub justify_self: AlignSelf,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Length,
@@ -542,9 +548,12 @@ impl ComputedStyle {
             left: Length::Auto,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
-            justify_content: JustifyContent::FlexStart,
+            justify_content: JustifyContent::Normal,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
+            align_content: JustifyContent::Normal,
+            justify_items: AlignItems::Stretch,
+            justify_self: AlignSelf::Auto,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
@@ -672,9 +681,12 @@ mod tests {
             left: Length::Auto,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
-            justify_content: JustifyContent::FlexStart,
+            justify_content: JustifyContent::Normal,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
+            align_content: JustifyContent::Normal,
+            justify_items: AlignItems::Stretch,
+            justify_self: AlignSelf::Auto,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
