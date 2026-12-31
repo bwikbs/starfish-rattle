@@ -30,11 +30,12 @@ const Y: usize = 1;
 /// The most tracks that the grids of a page have in all, with those that each item is over and the rows that are gone
 /// through to place it, each time that one is laid out, before their numbers go no further than `FEW`. A few bytes make
 /// a grid of `MAX_LINE` tracks each way, or items that are in the way of each other in as many rows. 10,000 items of
-/// one cell in three columns are 50,000 of it.
+/// one cell in three columns are under 80,000 of it. An item that is measured again, as its grid has other rows by then,
+/// counts by its `weight`.
 // shortcut: the lines of the grids after that are cut, and an item for which the first place is not free goes below or
-// after all others; raise it if a page needs more.
+// after all others, and a grid keeps the `auto-fill` rows that it was measured with; raise it if a page needs more.
 const MAX_WORK: usize = 20_000_000;
-const FEW: u32 = 100;
+const FEW: u32 = 20;
 
 /// Lay out the content of the grid `id`, whose content x, y and width are set. `limits` is its content height, as for
 /// `layout_flex`. Only `Place` places the items and leaves the static positions.
@@ -51,7 +52,7 @@ pub(crate) fn layout_grid<M: TextMeasurer>(
     let needs = grid.across(tree, cx);
     grid.size(X, Some(width), Room::Definite(units(width)), &needs);
     grid.arrange(X, width);
-    grid.measure(tree, cx);
+    let is_again = grid.measure(tree, cx);
     grid.share_lines(tree, limits.size, false, cx.styled);
     let needs = grid.down(tree, cx);
     // What is of the height of the grid is `auto` until that is known (§12.1).
@@ -70,12 +71,14 @@ pub(crate) fn layout_grid<M: TextMeasurer>(
     let lead = (0..grid.items.len()).min_by_key(|i| key(&grid.items[*i]));
     let mut first = lead.map(|i| baseline_of(tree, &grid.items[i], cx.styled));
     if pass == Pass::Place {
+        tree.grids_again += u32::from(is_again);
         for (i, item) in grid.items.iter().enumerate() {
             let baseline = place_item(tree, id, item, cx);
             if lead == Some(i) {
                 first = Some(baseline);
             }
         }
+        tree.grids_again -= u32::from(is_again);
         leave_positioned(tree, id, height, cx.styled);
     }
     Content { height, first, last: first }
@@ -137,6 +140,8 @@ struct Grid {
     /// Their sizes, and the gap between two of them.
     tracks: [(Vec<Track>, i64); 2],
     items: Vec<Item>,
+    /// It has not as many rows as when it was last laid out, which can give it other columns.
+    turns: bool,
 }
 
 struct Item {
@@ -173,10 +178,18 @@ impl Grid {
         let content = [style.justify_content, style.align_content];
         let around = [style.justify_items, style.align_items];
         let style = style.grid.clone().unwrap_or_default();
-        let axes = [X, Y].map(|axis| Axis::new(axis, &style, limit, room[axis], gaps[axis]));
+        // A height is often known only when the grid is placed, and nested ones would each measure all in them again.
+        let was = tree.memo[id.index()].row_repeats;
+        let kept = [None, Some(was).filter(|was| *was > 0 && tree.grid_work > MAX_WORK)];
+        let axes = [X, Y].map(|axis| Axis::new(axis, &style, limit, (room[axis], gaps[axis]), kept[axis]));
+        // Without a width it is not laid out, but asked for its widths.
+        let turns = room[X].size.is_some() && was != axes[Y].repeats;
+        if turns {
+            tree.memo[id.index()].row_repeats = axes[Y].repeats;
+        }
         let explicit = axes.map(|a| a.explicit);
         let (mut items, mut wants) = (Vec::new(), Vec::new());
-        for id in b.children.iter().copied().filter(|c| tree.get(*c).level != Level::Positioned) {
+        for id in tree.get(id).children.iter().copied().filter(|c| tree.get(*c).level != Level::Positioned) {
             let b = tree.get(id);
             // An anonymous box has the initial values.
             let own = style_of(cx.styled, b.style);
@@ -211,9 +224,11 @@ impl Grid {
         tree.grid_work += places.count[X] as usize + places.count[Y] as usize;
         let columns = sets(axes[X], style.auto_columns.as_deref(), &places, &mut items);
         let rows = sets(axes[Y], style.auto_rows.as_deref(), &places, &mut items);
+        // Tracks that are alike are sized as one, and all others take more time.
+        tree.grid_work += 4 * (columns.len() + rows.len());
         // What sizes the tracks goes through those of each item. In one grid `MAX_SPANS` bounds that.
         tree.grid_work += items.iter().flat_map(|i| i.range).map(|[first, last]| last - first).sum::<usize>();
-        Grid { gaps, content, sets: [columns, rows], tracks: [(vec![], 0), (vec![], 0)], items }
+        Grid { gaps, content, sets: [columns, rows], tracks: [(vec![], 0), (vec![], 0)], items, turns }
     }
 
     /// Size the tracks of an axis. Returns the size of all.
@@ -270,11 +285,13 @@ impl Grid {
         needs
     }
 
-    /// Find the heights and the baselines of the items by themselves, in the width of their areas.
+    /// Find the heights and the baselines of the items by themselves, in the width of their areas. Returns whether some
+    /// were measured before, in another width that the rows gave them.
     // shortcut: a height in percent or of the area is not known here. A line that stretches with it, as one in the
     // middle of a flex container, is moved, and the others in the row or around the grid are not aligned with that.
     // Measure again if a page needs it, but not twice at each level of nesting.
-    fn measure<M: TextMeasurer>(&mut self, tree: &mut BoxTree, cx: &Cx<M>) {
+    fn measure<M: TextMeasurer>(&mut self, tree: &mut BoxTree, cx: &Cx<M>) -> bool {
+        let mut is_again = false;
         for item in &mut self.items {
             if tree.get(item.id).kind == BoxKind::Image {
                 item.height = box_size(tree, item.id, item.area[X], Given::default(), cx).d.content.height;
@@ -282,9 +299,15 @@ impl Grid {
             }
             let width = width_in(tree, item, cx);
             let key = MeasureKey { pass: Pass::Measure, width, cb_width: item.area[X], cb_height: None };
+            if self.turns && tree.memo[item.id.index()].measured.is_some_and(|(known, _)| known != key) {
+                // A few boxes can take a lot of time, so what each level measures again is soon too much, however small.
+                tree.grid_work += weight(tree, item.id) << (4 * tree.grids_again);
+                is_again = true;
+            }
             let measured = measure(tree, item.id, key, cx);
             (item.height, item.line) = (measured.height, measured.first);
         }
+        is_again
     }
 
     /// Find how far the items that are aligned by their baselines go down to that of their first row. `height` is that
@@ -324,6 +347,17 @@ impl Grid {
         }
         needs
     }
+}
+
+/// How much of `MAX_WORK` it is to lay out the box `id` again: up to 1 MB of text can be so once or twice.
+fn weight(tree: &BoxTree, id: BoxId) -> usize {
+    let (mut work, mut boxes) = (0, vec![id]);
+    while let Some(id) = boxes.pop() {
+        let b = tree.get(id);
+        work += 64 + 16 * b.text.as_ref().map_or(0, String::len);
+        boxes.extend(&b.children);
+    }
+    work
 }
 
 /// The baseline of `item` from the top of its margin box. As in Chrome there is none if it is the bottom of a height
@@ -384,6 +418,9 @@ fn sets(
     let mut end = before;
     let last = before + explicit;
     for (times, sizes) in list.iter().flat_map(|list| &list.tracks) {
+        if end == last {
+            break;
+        }
         let start = end;
         end = end.saturating_add(of.often(*times).saturating_mul(sizes.len() as u32)).min(last);
         patterns.push((end, start, &sizes[..], fits && *times == 0));

@@ -220,6 +220,8 @@ pub(crate) struct Memo {
     pub after_block: bool,
     /// What `measure` was last asked, and its answer.
     pub measured: Option<(MeasureKey, Measured)>,
+    /// How often a grid had the rows of its `auto-fill` when it was last laid out, 0 before that.
+    pub row_repeats: u32,
     /// `Positioned`: which point of the box is at its static position (0 is the left or top edge,
     /// 0.5 the middle, 1 the right or bottom one). Only flex sets another than 0.
     pub static_align: [f32; 2],
@@ -253,9 +255,11 @@ pub struct BoxTree {
     pub(crate) page_height: f32,
     /// `content_widths` is at work on what is in a `Memo::sizes_table`.
     pub(crate) in_sized: bool,
-    /// How many tracks the grids have had so far, and how many rows were gone through to place their items, each time
-    /// that one was laid out.
+    /// How many tracks the grids have had so far, how many rows were gone through to place their items, each time that
+    /// one was laid out, and what was measured again.
     pub(crate) grid_work: usize,
+    /// How many of the grids around the box that is placed have measured their items again.
+    pub(crate) grids_again: u32,
     /// How many `InlineBox`es layout made.
     pub(crate) fragments: usize,
     /// The `<body>`, if its `overflow` is that of the viewport, as the root has none (CSS Overflow 3
@@ -276,6 +280,7 @@ impl BoxTree {
             page_height: 0.0,
             in_sized: false,
             grid_work: 0,
+            grids_again: 0,
             fragments: 0,
             body: None,
             held: BTreeMap::new(),
